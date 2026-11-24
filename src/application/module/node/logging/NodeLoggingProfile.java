@@ -1,5 +1,4 @@
 package application.module.node.logging;
-import application.AppInfo;
 import application.utils.config.ModuleIds;
 
 import application.utils.logging.ModuleLoggingProfile;
@@ -26,7 +25,8 @@ public class NodeLoggingProfile extends ModuleLoggingProfile {
     private static final Logger LOGGER = LoggerFactory.getLogger(NodeLoggingProfile.class);
 
     public static final String MODULE_ID = ModuleIds.NODE;
-    public static final String DISPLAY_NAME = AppInfo.NAME + " Node";
+    /** The display name shown as the Logging module's tab title (F0 of the module tab simplification plan). */
+    public static final String DISPLAY_NAME = "Node";
     public static final String DESCRIPTION = "Controls logging for the core Signum node: blockchain, peers, HTTP API, console, and file handlers.";
 
     // ── Abstract overrides ────────────────────────────────────────────

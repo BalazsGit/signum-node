@@ -406,11 +406,12 @@ public final class PropertiesProfileLoader {
     /**
      * Convenience: ensures both module and logging placeholders when no profiles exist.
      *
-     * @param confRoot      base configuration root
-     * @param moduleId      module identifier
-     * @param reservedNames set of reserved names
-     * @param profilePlaceholder  placeholder name for profiles category
-     * @param loggingPlaceholder  placeholder name for logging category
+     * @param confRoot             base configuration root
+     * @param moduleId             module identifier
+     * @param reservedNames        set of reserved names
+     * @param profilePlaceholder   placeholder name for profiles category
+     * @param loggingPlaceholder   placeholder name for logging category, or {@code null} to
+     *                             skip the logging placeholder entirely
      */
     public static void ensureEmptyPlaceholdersForModule(String confRoot, String moduleId,
             Set<String> reservedNames,
@@ -418,8 +419,10 @@ public final class PropertiesProfileLoader {
 
         ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_PROFILES,
                 reservedNames, profilePlaceholder);
-        ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
-                reservedNames, loggingPlaceholder);
+        if (loggingPlaceholder != null) {
+            ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
+                    reservedNames, loggingPlaceholder);
+        }
     }
 
     // ── Module Initialization (Centralized Bootstrap) ────────────────────
@@ -449,7 +452,11 @@ public final class PropertiesProfileLoader {
      * @param moduleId           module identifier (e.g., "node", "database", "system")
      * @param reservedNames      set of reserved profile names to exclude from discovery
      * @param profilePlaceholder fallback profile name for profiles category
-     * @param loggingPlaceholder fallback profile name for logging category
+     * @param loggingPlaceholder fallback profile name for logging category, or {@code null}
+     *                           to skip the logging placeholder entirely. Pass {@code null}
+     *                           when logging profiles fall back to the module's L0 built-in
+     *                           defaults while none exist, so an empty {@code logging.properties}
+     *                           must NOT be created automatically (the user creates one on demand).
      * @throws RuntimeException if any initialization step fails irrecoverably
      */
     public static void initializeModule(String confRoot, String moduleId,
@@ -473,11 +480,16 @@ public final class PropertiesProfileLoader {
         syncDefaultFileFromClasspath(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
                 DEFAULT_LOGGING_DEFAULT_FILENAME, loggingDefaultResource);
 
-        // Step 3: Create fallback placeholder profiles if no user profiles discovered
+        // Step 3: Create the fallback profile placeholder if no user profiles discovered.
+        // The logging placeholder is OPTIONAL (only created when a non-null name is given):
+        // logging profiles fall back to the L0 built-in defaults while none exist, so an
+        // empty logging.properties must not be created automatically.
         ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_PROFILES,
                 reservedNames, profilePlaceholder);
-        ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
-                reservedNames, loggingPlaceholder);
+        if (loggingPlaceholder != null) {
+            ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
+                    reservedNames, loggingPlaceholder);
+        }
     }
 
     // ── Directory Management ───────────────────────────────────────────

@@ -84,7 +84,8 @@ import javax.swing.text.JTextComponent;
  * Instantiated once per registered logging provider (Node, Database, …) and shown as a tab in
  * the {@link LoggingPanel}. The layout (top to bottom): the icon-only CRUD toolbar
  * (New / Save / Apply / Rename / Delete / Refresh / Reset / Help — the Refresh is the
- * merged reload + refresh action), the search row
+ * merged reload + refresh action; the Apply button is absent in the two-state module mode),
+ * the search row
  * (the "Show values" row-state filter — the Unsaved / Saved / Applied visibility
  * checkboxes plus the color-legend help button — the profile selector at its natural
  * width DIRECTLY TO THE LEFT of the live row search box, and the reserved host strip),
@@ -97,7 +98,30 @@ import javax.swing.text.JTextComponent;
  * only the row's state-based baselines, every value painted by its own row state).
  * </p>
  * <p>
- * <h3>Row states</h3>
+ * <h3>Construction modes</h3>
+ * The panel runs in one of two modes, selected at construction:
+ * </p>
+ * <ul>
+ * <li><b>Full mode</b> (the default, the {@code (context, provider)} constructors):
+ *     the six-state {@link RowState} model (see {@link RowStateResolver}) with the
+ *     applied comparison baseline (the module's applied marker / a host-provided
+ *     per-node effective profile) and the per-profile initialization snapshot,
+ *     the Apply toolbar button, and the applied check in the profile menu.
+ *     Node-hosted panels (e.g. {@code NodeLoggingPanel}) use this mode.</li>
+ * <li><b>Two-state module mode</b> (the {@code (context, provider, true)}
+ *     constructor — used by the {@link LoggingPanel} module tabs): the profile
+ *     is only a DEFINITION (a properties file), so it has no Apply concept —
+ *     no Apply button, no applied marker read or write, no applied check in
+ *     the profile menu, no initialization snapshot — and every row carries
+ *     only the {@link RowState#UNSAVED} / {@link RowState#SAVED} states
+ *     ({@link RowStateResolver#resolveTwoState}): unsaved = the editor differs
+ *     from the selected profile's saved content, saved = it matches it. The
+ *     "Show values" filter shows only the two matching checkboxes, and the
+ *     default selection is the first listed profile (there is no applied
+ *     pre-selection).</li>
+ * </ul>
+ * <p>
+ * <h3>Row states (full mode)</h3>
  * Every row carries a derived {@link RowState} with the shared four-state
  * model plus the logging-only Unsaved Init and Saved Init states (see
  * {@link RowStateResolver}): <b>unsaved</b>
@@ -152,6 +176,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private final ModuleLoggingProvider provider;
     private final LoggingProfileRepository repo;
     private final String moduleId;
+    /**
+     * The two-state module mode (see the class Javadoc): when true the panel
+     * is a pure profile DEFINITION editor — no Apply button, no applied
+     * marker read or write, no applied check in the profile menu, no
+     * initialization snapshot, and only the UNSAVED / SAVED row states. Set
+     * before any UI is built; immutable for the panel's lifetime.
+     */
+    private final boolean twoStateModuleMode;
 
     private JComboBox<String> profileCombo;
     /** key → editor (a CLASSIC — non-editable — {@code JComboBox} over the fixed
@@ -205,8 +237,25 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private JPanel searchBoxHolder;
     /** The shared match-navigation state of the row search (chevron/Enter stepping). */
     private final SearchMatchNavigator searchNav = new SearchMatchNavigator();
-    /** The keys of the currently visible rows matching the query (navigation order). */
-    private final List<String> searchMatches = new java.util.ArrayList<>();
+    /**
+     * The occurrences of the current query in the visible rows' name and value
+     * (navigation order) — one entry per occurrence, so a row carrying the
+     * query twice counts as two matches (the console search's counting model,
+     * see {@code application.utils.gui.console.SearchHighlighter}).
+     */
+    private final List<RowSearchMatch> searchMatches = new java.util.ArrayList<>();
+
+    /**
+     * One occurrence of the search query in a row's visible text.
+     *
+     * @param key     the row's property key
+     * @param inValue {@code true} when the occurrence is in the value text,
+     *                {@code false} when it is in the row's name (label)
+     * @param offset  the zero-based start offset of the occurrence in that text
+     * @param length  the number of characters in the occurrence (the query length)
+     */
+    private record RowSearchMatch(String key, boolean inValue, int offset, int length) {
+    }
     /**
      * The original cell renderers of the non-editable combos whose renderer
      * was swapped for a {@link ComboSearchHighlightRenderer} by the search —
@@ -329,8 +378,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private boolean usesDefaultHelp = true;
 
     /**
-     * Creates a generic per-module logging profile editor WITHOUT a host {@link ModuleContext}.
-     * The Apply action persists via the repository and then invokes the hook registered through
+     * Creates a generic per-module logging profile editor WITHOUT a host {@link ModuleContext},
+     * in FULL mode (the six-state model with the Apply button — see the class Javadoc). The
+     * Apply action persists via the repository and then invokes the hook registered through
      * {@link #setApplyHook}; if none is set it only marks the profile applied and informs the user.
      * Use this constructor for host panels that own their own
      * restart/apply behaviour (e.g. the node tab).
@@ -338,10 +388,38 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * @param provider the module's logging provider (id, defaults); must not be null
      */
     public ModuleLoggingProfilePanel(ModuleLoggingProvider provider) {
-        this(null, provider);
+        this(null, provider, false);
     }
 
+    /**
+     * Creates a generic per-module logging profile editor in FULL mode (the six-state model
+     * with the Apply button — see the class Javadoc).
+     *
+     * @param context  the host module context (may be null for standalone hosts)
+     * @param provider the module's logging provider (id, defaults); must not be null
+     */
     public ModuleLoggingProfilePanel(ModuleContext context, ModuleLoggingProvider provider) {
+        this(context, provider, false);
+    }
+
+    /**
+     * Creates a generic per-module logging profile editor, selecting the construction mode
+     * (see the class Javadoc, "Construction modes"):
+     * <ul>
+     * <li>{@code twoStateModuleMode = false} — full mode: the six-state model, the Apply
+     *     button, the applied marker and the initialization snapshot (the default);</li>
+     * <li>{@code twoStateModuleMode = true} — the two-state module mode used by the
+     *     {@link LoggingPanel} module tabs: the profile is only a definition, so there is
+     *     no Apply button, no applied marker read or write, no initialization snapshot,
+     *     and the rows carry only the UNSAVED / SAVED states.</li>
+     * </ul>
+     *
+     * @param context            the host module context (may be null for standalone hosts)
+     * @param provider           the module's logging provider (id, defaults); must not be null
+     * @param twoStateModuleMode true for the two-state module mode, false for full mode
+     */
+    public ModuleLoggingProfilePanel(ModuleContext context, ModuleLoggingProvider provider,
+            boolean twoStateModuleMode) {
         // Defensive icon-font registration (the app registers it at startup in
         // AppearanceModule#init; this covers standalone/test construction).
         IconFontSwing.register(FontAwesome.getIconFont());
@@ -352,6 +430,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         this.provider = provider;
         this.moduleId = provider.getModuleId();
         this.repo = new LoggingProfileRepository();
+        this.twoStateModuleMode = twoStateModuleMode;
 
         // No outer padding of its own (the node configuration panel has none
         // either): the margins are carried by the rows — the toolbar wrapper's
@@ -372,7 +451,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // selection is the module's APPLIED profile (the profile the user applied
         // last) — the applied state is visible the moment the panel opens. With no
         // applied profile (or a stale marker), the virtual "Default" entry (the
-        // first combo item) stays selected.
+        // first combo item) stays selected. (Two-state module mode: there is no
+        // applied marker — the first combo item is always the default selection.)
         // The same box-height unification the node configuration panel's search
         // row applies (ConfigurationUtils#unifyTitledBoxHeights — the standard
         // combo height, measured with all search children shown): the two
@@ -491,6 +571,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
         showAppliedBox.setToolTipText(
                 "Show / hide the values that are saved in the selected profile AND match exactly the "
                         + "applied baseline.");
+        // The two-state module mode has no applied reference and no init
+        // snapshot: only the Unsaved / Saved states are reachable, so the
+        // other four checkboxes are hidden (the node-hosted panels hide their
+        // unreachable init boxes the same way, via the getters).
+        if (twoStateModuleMode) {
+            showUnsavedAppliedBox.setVisible(false);
+            showUnsavedInitBox.setVisible(false);
+            showSavedInitBox.setVisible(false);
+            showAppliedBox.setVisible(false);
+        }
         // The color-legend help button — its legend covers the shared states
         // and both logging-profile init states.
         JButton colorHelpBtn = new HelpButton();
@@ -506,6 +596,25 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * four-state model plus the logging-profile init comparisons.
      */
     private void showColorLegendHelp() {
+        if (twoStateModuleMode) {
+            String msg = "<html><body style='width: 350px'>" +
+                    "<h3>Color Coding Legend</h3>" +
+                    "<p>The logger rows are color-coded to indicate their current status. Each value is " +
+                    "compared against the selected profile's saved (on-disk) content — the profile is a " +
+                    "definition only: it has no applied state and no initialization snapshot.</p>" +
+                    "<ul>" +
+                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved())
+                    + "'>\u25A0 Unsaved Values:</font></b> " +
+                    "These values differ from the selected profile's saved content. Unsaved rows are " +
+                    "additionally marked with a trailing <b>*</b> star on their label.</li>" +
+                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved())
+                    + "'>\u25A0 Saved Values:</font></b> " +
+                    "These values match the selected profile's saved content.</li>" +
+                    "</ul>" +
+                    "</body></html>";
+            JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         String baselineScope = appliedBaselineScopeDescription();
         boolean moduleScope = appliedProfileNameSupplier == null;
         String comparison = moduleScope
@@ -592,11 +701,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * Profile combo renderer: the profile currently marked <b>applied</b> for
-     * this module is painted in the applied (green) color with a leading check
-     * icon, so the active profile is recognizable at a glance. The virtual
-     * "Default" entry counts as applied when no explicit profile (or the
-     * reserved sample config) is the applied marker.
+     * Profile combo renderer: in full mode the profile currently marked
+     * <b>applied</b> for this module is painted in the applied (green) color
+     * with a leading check icon (the two-state module mode has no applied
+     * profile — {@link #isAppliedProfile(String)} is always false there), and
+     * the profile currently <b>loaded</b> into the editor (the combo's
+     * selection) is painted in the saved (yellow) color, so both are
+     * recognizable at a glance. The virtual "Default" entry counts as applied
+     * when no explicit profile (or the reserved sample config) is the applied
+     * marker. The status colors (applied green / saved yellow) stay visible
+     * even while the item is highlighted by the mouse in the open dropdown —
+     * the database/Sqlite profile combo convention (see
+     * {@link ConfigurationUtils#createProfileComboBoxRenderer}): only the
+     * background follows the selection state.
      * <p>
      * Extends {@link DefaultListCellRenderer} (the L&F-standard cell renderer)
      * rather than a plain {@link JLabel}: the combo measures its size through
@@ -623,7 +740,15 @@ public class ModuleLoggingProfilePanel extends JPanel {
             if (name != null && isAppliedProfile(name)) {
                 setIcon(appliedIcon);
                 setIconTextGap(4);
-                setForeground(isSelected ? list.getSelectionForeground() : GuiColors.getApplied());
+                // The applied (green) status color is applied in BOTH the
+                // selected and the unselected state — it stays visible even
+                // while the item is highlighted in the open dropdown (only the
+                // background follows the selection state).
+                setForeground(GuiColors.getApplied());
+            } else if (name != null && name.equals(currentProfileName)) {
+                // The profile loaded into the editor (the combo's selection) is
+                // the saved (yellow) one — also while highlighted.
+                setForeground(GuiColors.getSaved());
             } else {
                 setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
             }
@@ -632,9 +757,17 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
     }
 
-    /** @return true when the given profile entry is the one currently applied for this module. */
+    /**
+     * @return true when the given profile entry is the one currently applied
+     *         for this module. In the two-state module mode there is no
+     *         applied concept at all (the profile is a definition only), so
+     *         this is always false.
+     */
     private boolean isAppliedProfile(String name) {
-        if (name == null || DEFAULT_PROFILE_ENTRY.equals(name)) {
+        if (twoStateModuleMode || name == null) {
+            return false;
+        }
+        if (DEFAULT_PROFILE_ENTRY.equals(name)) {
             // A default marker (missing/blank, canonical "default" or the legacy
             // "logging-default") means the built-in Default is applied: all
             // these marker values are equivalent.
@@ -977,7 +1110,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
         Properties selectedProps = selectedIsDefault
                 ? loadProfilePropsSafely(LoggingProfileRepository.RESERVED_PROFILE_NAME)
                 : loadProfilePropsSafely(selected);
-        Properties selectedInitProps = selectedIsDefault ? selectedProps : initSnapshotFor(selected);
+        // The two-state module mode keeps no initialization snapshot: the init
+        // baseline shares the saved source (the init dimension is unused there —
+        // the rows derive UNSAVED / SAVED only, see resolveRowState).
+        Properties selectedInitProps = (twoStateModuleMode || selectedIsDefault)
+                ? selectedProps
+                : initSnapshotFor(selected);
 
         for (String key : rowKeys()) {
             String value = editorValueOf(key);
@@ -1003,9 +1141,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 applied = def;
             }
 
-            RowState state = !selectedIsDefault
-                    ? RowStateResolver.resolve(value, saved, applied, init)
-                    : RowStateResolver.resolve(value, saved, applied);
+            RowState state = resolveRowState(key, value, saved, init, applied, selectedIsDefault);
             rowStates.put(key, state);
             // The baselines stay available for the value combos' per-item
             // dropdown coloring (each entry is judged against THIS row's
@@ -1014,6 +1150,41 @@ public class ModuleLoggingProfilePanel extends JPanel {
             rowInitValues.put(key, init);
             rowAppliedValues.put(key, applied);
         }
+    }
+
+    /**
+     * Derives the per-row state from the editor value and the row's reference
+     * baselines (all already default-fallbacked: a key the selected profile
+     * does not define reads its built-in default here). The two-state module
+     * mode uses {@link RowStateResolver#resolveTwoState} (the profile is a
+     * definition only — no applied baseline, no init snapshot). In full mode
+     * the generic module panel uses the full six-state model
+     * ({@link RowStateResolver}); the virtual Default entry keeps the original
+     * four-state resolver (its saved and init baselines share one source, so
+     * the init comparison adds nothing).
+     * <p>
+     * Node-hosted panels override this with their own state model (e.g. the
+     * node profile logging panel's four-state matrix, which keeps no init
+     * snapshot). Whether an applied baseline exists at all is reported by
+     * {@link #hasAppliedBaseline()}.
+     * </p>
+     *
+     * @param key               the row key
+     * @param editorValue       the value currently in the row's editor
+     * @param savedValue        the selected profile's saved (on-disk) value (never null, default-fallbacked)
+     * @param initValue         the value captured when the profile editor initialized (never null, default-fallbacked)
+     * @param appliedValue      the applied comparison value (never null, default-fallbacked when the loaded baseline lacks the key)
+     * @param selectedIsDefault whether the virtual Default entry is selected
+     * @return the row's derived {@link RowState}
+     */
+    protected RowState resolveRowState(String key, String editorValue, String savedValue, String initValue,
+            String appliedValue, boolean selectedIsDefault) {
+        if (twoStateModuleMode) {
+            return RowStateResolver.resolveTwoState(editorValue, savedValue);
+        }
+        return selectedIsDefault
+                ? RowStateResolver.resolve(editorValue, savedValue, appliedValue)
+                : RowStateResolver.resolve(editorValue, savedValue, appliedValue, initValue);
     }
 
     /**
@@ -1049,6 +1220,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
+     * Whether the row label appends the initially loaded value in parentheses
+     * ({@code " (=value)"}) as a standing reference. The generic module panel
+     * (full mode) shows it; the two-state module mode and the node-hosted
+     * panels hide it (they keep no init snapshot, so the loaded value is
+     * redundant with the editor).
+     *
+     * @return true to append the initial value to the row label
+     */
+    protected boolean showInitialValueInRowLabel() {
+        return !twoStateModuleMode;
+    }
+
+    /**
      * @return the row label text for the editor grid: the human-readable
      *         label, the initially loaded value in parentheses (always, as a
      *         standing reference of the value the profile loaded with — the
@@ -1065,7 +1249,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // value is visible in the editor while this keeps the loaded baseline
         // for comparison.
         String init = rowInitValues.get(key);
-        if (init != null && !init.isBlank()) {
+        if (showInitialValueInRowLabel() && init != null && !init.isBlank()) {
             text += " (=" + init + ")";
         }
         return isRowUnsaved(key) ? text + " *" : text;
@@ -1080,8 +1264,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private String unsavedTooltip(String key) {
         RowState state = rowStates.get(key);
         String tooltip = "<html>" + key;
+        // The initially loaded value reference is part of the init snapshot —
+        // the two-state module mode keeps none, so the line is omitted there.
         String init = rowInitValues.get(key);
-        if (init != null && !init.isBlank()) {
+        if (!twoStateModuleMode && init != null && !init.isBlank()) {
             tooltip += "<br><br>Initially loaded and used value: " + init;
         }
         if (state != null) {
@@ -1409,19 +1595,22 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * Recomputes the live row-search state for the current query — the same
-     * behavior as the node configuration panel's search:
+     * Recomputes the live row-search state for the current query — the
+     * console search's counting model (see
+     * {@code application.utils.gui.console.SearchHighlighter}): every
+     * <b>occurrence</b> of the query is a match, so a row carrying the query
+     * twice counts as two:
      * <ul>
-     *  <li>the match set is the (host-state-filtered) rows whose label, key,
-     *      or value contains the query (case-insensitive) — {@link
-     *      #renderEditorRows()} shows exactly these rows while the query is
-     *      not empty;</li>
-     *  <li>the matching parts get their highlight bands (label/key via the
-     *      {@link SearchMatchLabel}, the value's first occurrence via its
-     *      document highlighter, and — for a non-editable combo — the selected
-     *      value via the swapped {@link ComboSearchHighlightRenderer}); the
-     *      ACTIVE match uses the strong palette
-     *      color, the others the soft one;</li>
+     *  <li>{@link #renderEditorRows()} still shows the (host-state-filtered)
+     *      rows whose name, key, or value contains the query (case-
+     *      insensitive) while the query is not empty;</li>
+     *  <li>the match set is every occurrence of the query in the visible
+     *      rows' name and value (navigation order); each occurrence gets its
+     *      highlight band (name via the {@link SearchMatchLabel}, the value
+     *      via its document highlighter, and — for a non-editable combo — the
+     *      selected value via the swapped {@link
+     *      ComboSearchHighlightRenderer}); the ACTIVE occurrence uses the
+     *      strong palette color, the others the soft one;</li>
      *  <li>the "current/total" counter and the chevron navigation are shown
      *      while the query has a match (hidden otherwise — an empty query
      *      is a plain list, not a search);</li>
@@ -1445,23 +1634,27 @@ public class ModuleLoggingProfilePanel extends JPanel {
             searchPanel.setMatchIndicatorText(null);
             return;
         }
-        // Match set (row order): the rows matching the query that the host's
-        // state filter still shows.
+        // Match set (occurrence order): every occurrence of the query in the
+        // visible rows' name and value — the console search's counting model,
+        // so a row carrying the query twice counts as two matches.
         searchMatches.clear();
         for (String key : rowEditors.keySet()) {
-            if (rowMatchesQuery(key, rowLabels.getOrDefault(key, key), query) && isRowVisible(key)) {
-                searchMatches.add(key);
+            if (!isRowVisible(key)) {
+                continue;
+            }
+            for (int offset : findOccurrences(rowLabels.getOrDefault(key, key), query)) {
+                searchMatches.add(new RowSearchMatch(key, false, offset, query.length()));
+            }
+            for (int offset : findOccurrences(rowValueText(key), query)) {
+                searchMatches.add(new RowSearchMatch(key, true, offset, query.length()));
             }
         }
         searchNav.setMatchCount(searchMatches.size());
         searchPanel.setChevronsVisible(searchNav.hasMatches());
         String indicator = searchNav.indicator();
         searchPanel.setMatchIndicatorText(indicator.isEmpty() ? null : indicator);
-        // The matching part of every matching row (the active one in strong).
-        String activeKey = searchNav.hasMatches() ? searchMatches.get(searchNav.activeIndex()) : null;
-        for (String key : searchMatches) {
-            paintRowMatch(key, rowLabels.getOrDefault(key, key), query, key.equals(activeKey));
-        }
+        // Every occurrence gets its band (the active one in strong, the rest soft).
+        paintAllSearchMatches();
         if (scrollToActive && searchNav.hasMatches()) {
             showActiveSearchMatch();
         }
@@ -1493,6 +1686,55 @@ public class ModuleLoggingProfilePanel extends JPanel {
         return false;
     }
 
+    /**
+     * All (non-overlapping) start offsets of {@code lowerQuery} in {@code text}
+     * (case-insensitive), in document order — the same scan the console
+     * {@code SearchHighlighter} uses, so the row search counts every
+     * occurrence rather than one per row.
+     *
+     * @param text       the text to scan (null treated as empty)
+     * @param lowerQuery the lower-cased query (empty yields no offsets)
+     * @return the start offsets of every occurrence, in document order
+     */
+    private static List<Integer> findOccurrences(String text, String lowerQuery) {
+        List<Integer> offsets = new java.util.ArrayList<>();
+        if (text == null || lowerQuery == null || lowerQuery.isEmpty()) {
+            return offsets;
+        }
+        String haystack = text.toLowerCase(Locale.ROOT);
+        int from = 0;
+        while (from <= haystack.length() - lowerQuery.length()) {
+            int idx = haystack.indexOf(lowerQuery, from);
+            if (idx < 0) {
+                break;
+            }
+            offsets.add(idx);
+            from = idx + lowerQuery.length();
+        }
+        return offsets;
+    }
+
+    /**
+     * The visible value text of a row: a text field's text, an editable
+     * combo's editor text, or a non-editable combo's selected item. Empty for
+     * non-text inputs (they have no displayed value to match).
+     *
+     * @param key the row's property key
+     * @return the value text (never null)
+     */
+    private String rowValueText(String key) {
+        JComponent editor = rowEditors.get(key);
+        if (editor instanceof JTextField textField) {
+            return textField.getText();
+        }
+        if (editor instanceof JComboBox<?> comboBox) {
+            return comboBox.isEditable()
+                    ? editableComboText(comboBox)
+                    : (comboBox.getSelectedItem() == null ? "" : comboBox.getSelectedItem().toString());
+        }
+        return "";
+    }
+
     /** The displayed text of an editable combo (its editor text field, the row's actual value). */
     private static String editableComboText(JComboBox<?> combo) {
         JComponent editorComponent = (JComponent) combo.getEditor().getEditorComponent();
@@ -1501,32 +1743,47 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * Highlights the exact matching part of one row (the same priority as
-     * the node configuration panel): the label name wins over the key line;
-     * the value's first occurrence gets its document band. The active match
-     * uses the strong palette color, the others the soft one.
+     * Paints every occurrence of the current query (the active one in the
+     * strong palette color, the rest in the soft one) — the console search's
+     * "highlight every match" model. A row can carry several occurrences; the
+     * chevron navigation steps between them.
      */
-    private void paintRowMatch(String key, String label, String lowerQuery, boolean active) {
-        Color color = active ? GuiColors.getSearchActiveMatch() : GuiColors.getSearchMatch();
+    private void paintAllSearchMatches() {
+        int activeIndex = searchNav.hasMatches() ? searchNav.activeIndex() : -1;
+        Set<String> keys = new LinkedHashSet<>();
+        for (RowSearchMatch match : searchMatches) {
+            keys.add(match.key());
+        }
+        for (String key : keys) {
+            paintRowSearchMatches(key, activeIndex);
+        }
+    }
+
+    /**
+     * Paints every occurrence of the query in one row: all the name bands
+     * (soft, strong for the active match) and all the value bands (a
+     * non-editable combo carries a single first-occurrence band via its
+     * swapped renderer).
+     */
+    private void paintRowSearchMatches(String key, int activeIndex) {
+        List<SearchMatchLabel.HighlightBand> nameBands = new java.util.ArrayList<>();
+        for (int i = 0; i < searchMatches.size(); i++) {
+            RowSearchMatch match = searchMatches.get(i);
+            if (!match.key().equals(key) || match.inValue()) {
+                continue;
+            }
+            Color color = i == activeIndex
+                    ? GuiColors.getSearchActiveMatch() : GuiColors.getSearchMatch();
+            nameBands.add(new SearchMatchLabel.HighlightBand(match.offset(), match.length(), color));
+        }
         JLabel labelComponent = rowLabelComponents.get(key);
         if (labelComponent instanceof SearchMatchLabel searchLabel) {
-            int nameIdx = label.toLowerCase(Locale.ROOT).indexOf(lowerQuery);
-            String keyText = searchLabel.getKeyText();
-            int keyIdx = keyText == null ? -1 : keyText.toLowerCase(Locale.ROOT).indexOf(lowerQuery);
-            if (nameIdx >= 0) {
-                searchLabel.setHighlightRange(nameIdx, lowerQuery.length());
-                searchLabel.setHighlightColor(color);
-            } else if (keyIdx >= 0) {
-                searchLabel.setKeyHighlightRange(keyIdx, lowerQuery.length());
-                searchLabel.setHighlightColor(color);
-            } else {
-                searchLabel.clearHighlight();
-                searchLabel.clearKeyHighlight();
-            }
+            searchLabel.setHighlightBands(nameBands);
+            searchLabel.clearKeyHighlight();
         }
         JComponent editor = rowEditors.get(key);
-        // The value band lives in the row's visible text: a plain text
-        // field, or the EDITOR TEXT of an editable value combo.
+        // The value band lives in the row's visible text: a plain text field,
+        // or the EDITOR TEXT of an editable value combo.
         JTextField valueField = null;
         if (editor instanceof JTextField textField) {
             valueField = textField;
@@ -1534,17 +1791,27 @@ public class ModuleLoggingProfilePanel extends JPanel {
             valueField = editorTextField((JComponent) combo.getEditor().getEditorComponent());
         }
         if (valueField != null) {
-            int idx = valueField.getText().toLowerCase(Locale.ROOT).indexOf(lowerQuery);
-            if (idx >= 0) {
+            for (int i = 0; i < searchMatches.size(); i++) {
+                RowSearchMatch match = searchMatches.get(i);
+                if (!match.key().equals(key) || !match.inValue()) {
+                    continue;
+                }
                 try {
-                    valueField.getHighlighter().addHighlight(idx, idx + lowerQuery.length(),
-                            active ? SearchValueHighlight.PAINTER_ACTIVE : SearchValueHighlight.PAINTER);
+                    valueField.getHighlighter().addHighlight(match.offset(), match.offset() + match.length(),
+                            i == activeIndex ? SearchValueHighlight.PAINTER_ACTIVE : SearchValueHighlight.PAINTER);
                 } catch (BadLocationException ignored) {
                     // the value changed between the lookup and the paint — nothing to band
                 }
             }
         } else if (editor instanceof JComboBox<?> comboBox && !comboBox.isEditable()) {
-            highlightComboValueMatch(comboBox, lowerQuery, color);
+            // A non-editable combo has no document to highlight — the band is
+            // painted by the swapped renderer (a single first-occurrence band,
+            // strong when this row's active match is a value occurrence).
+            boolean activeInValue = activeIndex >= 0
+                    && searchMatches.get(activeIndex).key().equals(key)
+                    && searchMatches.get(activeIndex).inValue();
+            highlightComboValueMatch(comboBox, currentFilter(),
+                    activeInValue ? GuiColors.getSearchActiveMatch() : GuiColors.getSearchMatch());
         }
     }
 
@@ -1611,21 +1878,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * Moves the active (strong) highlight to the next/previous match
-     * (wrapping) and follows it — the chevron behavior the node
-     * configuration panel's search uses. Only a real (non-empty) search
-     * supports navigation; an empty query is a no-op.
+     * Moves the active (strong) highlight to the next/previous occurrence
+     * (wrapping) and follows it — the chevron behavior of the console search.
+     * Only a real (non-empty) search supports navigation; an empty query is a
+     * no-op.
      */
     private void navigateSearch(boolean next) {
         String query = currentFilter();
         if (query.isEmpty() || !searchNav.hasMatches() || searchMatches.isEmpty()) {
             return;
         }
-        String oldKey = searchMatches.get(searchNav.activeIndex());
         searchNav.navigate(next);
-        String newKey = searchMatches.get(searchNav.activeIndex());
-        paintRowMatch(oldKey, rowLabels.getOrDefault(oldKey, oldKey), query, false);
-        paintRowMatch(newKey, rowLabels.getOrDefault(newKey, newKey), query, true);
+        clearValueHighlights();
+        paintAllSearchMatches();
         searchPanel.setMatchIndicatorText(searchNav.indicator());
         showActiveSearchMatch();
     }
@@ -1640,7 +1905,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (!searchNav.hasMatches() || searchMatches.isEmpty()) {
             return;
         }
-        JLabel label = rowLabelComponents.get(searchMatches.get(searchNav.activeIndex()));
+        JLabel label = rowLabelComponents.get(searchMatches.get(searchNav.activeIndex()).key());
         if (label == null || label.getParent() == null) {
             return;
         }
@@ -1759,7 +2024,22 @@ public class ModuleLoggingProfilePanel extends JPanel {
         };
     }
 
-    private RowState valueState(String key, String value) {
+    /**
+     * Derives the {@link RowState} of a single dropdown ITEM (each entry of a
+     * value combo is judged against THIS row's saved / applied baselines) for
+     * the per-item dropdown coloring. The two-state module mode uses
+     * {@link RowStateResolver#resolveTwoState}; in full mode the generic module
+     * panel uses the same six-state model as {@link #recomputeRowStates()};
+     * node-hosted panels override this with their own state model.
+     *
+     * @param key   the row key
+     * @param value the dropdown item value
+     * @return the item's derived {@link RowState}
+     */
+    protected RowState valueState(String key, String value) {
+        if (twoStateModuleMode) {
+            return RowStateResolver.resolveTwoState(value, rowSavedValues.getOrDefault(key, ""));
+        }
         String selected = selectedProfileName();
         return selected == null || DEFAULT_PROFILE_ENTRY.equals(selected)
                 ? RowStateResolver.resolve(value,
@@ -1805,11 +2085,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (!saved.isBlank() && !saved.equals(current)) {
             items.add(saved);
         }
+        // The two-state module mode has no init snapshot and no applied
+        // baseline: only the saved baseline is offered for revert.
         String selected = selectedProfileName();
-        if (selected != null && !DEFAULT_PROFILE_ENTRY.equals(selected) && !init.isBlank() && !init.equals(current)) {
+        if (!twoStateModuleMode && selected != null && !DEFAULT_PROFILE_ENTRY.equals(selected)
+                && !init.isBlank() && !init.equals(current)) {
             items.add(init);
         }
-        if (!applied.isBlank() && !applied.equals(current)) {
+        if (!twoStateModuleMode && !applied.isBlank() && !applied.equals(current)) {
             items.add(applied);
         }
         boolean prevFlag = isProgrammaticChange;
@@ -1891,12 +2174,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
         saveBtn.addActionListener(e -> saveCurrentProfile());
         panel.add(saveBtn);
 
-        JButton applyBtn = new JButton();
-        applyBtn.setToolTipText(ConfigurationUtils.profileTooltip("Apply<br><br>Marks the selected profile as applied.<br><br>Sets "
-                + "this profile's initial values as the module's applied reference (the cross-profile comparison baseline) and "
-                + "makes it the default for newly created node profiles."));
-        applyBtn.addActionListener(e -> applyProfile());
-        panel.add(applyBtn);
+        // The two-state module mode has no Apply concept (the profile is a
+        // definition only): the button is not created at all, and the
+        // applyButton reference stays null (the state-dependent enablement is
+        // guarded for it).
+        if (!twoStateModuleMode) {
+            JButton applyBtn = new JButton();
+            applyBtn.setToolTipText(ConfigurationUtils.profileTooltip("Apply<br><br>Marks the selected profile as applied.<br><br>Sets "
+                    + "this profile's initial values as the module's applied reference (the cross-profile comparison baseline) and "
+                    + "makes it the default for newly created node profiles."));
+            applyBtn.addActionListener(e -> applyProfile());
+            panel.add(applyBtn);
+            this.applyButton = applyBtn;
+        }
 
         // The MERGED Reload + Refresh action: it re-scans the profiles on
         // disk AND re-reads the selected profile from disk (the standalone
@@ -1931,9 +2221,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
         panel.add(buildProfileSelector());
 
         // Keep references to the buttons whose validity depends on the SELECTED
-        // profile / the current row states.
+        // profile / the current row states. (applyButton was already kept above
+        // — it is null in the two-state module mode.)
         this.saveButton = saveBtn;
-        this.applyButton = applyBtn;
         this.renameButton = toolbarRenameButton;
         this.deleteButton = toolbarDeleteButton;
 
@@ -1979,7 +2269,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // The combo lists only file-backed profiles discovered on disk.
             // The virtual "Default" (L0 built-in values) is no longer a
             // selectable entry — it remains as the internal baseline for
-            // the init snapshot and the "Reset to Defaults" action.
+            // the init snapshot (full mode only) and the "Reset to Defaults"
+            // action. (Two-state module mode: the init snapshot is not kept.)
             profileCombo.removeAllItems();
             for (String name : profiles) {
                 profileCombo.addItem(name);
@@ -2003,6 +2294,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     private void updateInitSnapshots(List<String> profiles) {
+        if (twoStateModuleMode) {
+            return; // no initialization snapshot in the two-state module mode
+        }
         Set<String> availableProfiles = new HashSet<>(profiles);
         initProfileValues.keySet().retainAll(availableProfiles);
         for (String name : profiles) {
@@ -2057,10 +2351,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // one (assign it — including the "nothing applied yet" case), when
         // saved changes wait for activation, or when the editor holds unsaved
         // changes — Apply then acts as Save and Apply (the editor content is
-        // persisted to the selected profile before it is applied).
-        boolean selectedIsApplied = hasSelection
-                && selected.toString().equals(appliedProfileName);
-        applyButton.setEnabled(!selectedIsApplied || hasUnsavedRows() || hasSavedNotAppliedRows());
+        // persisted to the selected profile before it is applied). (The
+        // two-state module mode has no Apply button — applyButton is null.)
+        if (applyButton != null) {
+            boolean selectedIsApplied = hasSelection
+                    && selected.toString().equals(appliedProfileName);
+            applyButton.setEnabled(!selectedIsApplied || hasUnsavedRows() || hasSavedNotAppliedRows());
+        }
         renameButton.setEnabled(hasSelection);
         deleteButton.setEnabled(hasSelection);
     }
@@ -2235,8 +2532,22 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * (e.g. the node tab's per-node effective profile) wins, otherwise the
      * shared module marker from the repository. Then re-reads the applied
      * baseline for the resolved profile.
+     * <p>
+     * The two-state module mode has no applied concept: this keeps no applied
+     * profile name and no applied baseline (the module marker is neither read
+     * nor written by that mode), so the call is a light reset there.
+     * </p>
+     * <p>
+     * Node-hosted panels may override this to customize the applied baseline
+     * resolution.
+     * </p>
      */
-    private void refreshAppliedMarker() {
+    protected void refreshAppliedMarker() {
+        if (twoStateModuleMode) {
+            appliedProfileName = null;
+            appliedValues.clear();
+            return;
+        }
         if (!legacyAppliedSnapshotsCleaned) {
             repo.cleanupLegacyAppliedSnapshots(moduleId);
             legacyAppliedSnapshotsCleaned = true;
@@ -2260,6 +2571,31 @@ public class ModuleLoggingProfilePanel extends JPanel {
             }
         }
         refreshAppliedBaseline();
+    }
+
+    /**
+     * Overrides the applied comparison baseline with the given values, replacing
+     * whatever {@link #refreshAppliedMarker()} had resolved. Used by node-hosted
+     * panels whose runtime "applied" reference is not a disk profile: after a
+     * runtime Apply (which pushes the current editor values to the running node
+     * without saving or changing the assignment), the applied baseline is exactly
+     * the editor values that were pushed, so the four-state coloring reflects the
+     * running node (saved rows read saved-applied, dirty rows read
+     * unsaved-applied). Call {@link #reevaluateRowStates()} afterwards so the rows
+     * re-color against the new baseline.
+     *
+     * @param values the new applied baseline (key -\u003e value); empty to clear it
+     */
+    protected void overrideAppliedBaseline(Properties values) {
+        appliedValues.clear();
+        if (values != null) {
+            for (String key : values.stringPropertyNames()) {
+                String value = values.getProperty(key);
+                if (value != null) {
+                    appliedValues.put(key, value);
+                }
+            }
+        }
     }
 
     /**
@@ -2299,6 +2635,62 @@ public class ModuleLoggingProfilePanel extends JPanel {
         } catch (Exception e) {
             LOGGER.warn("Failed to read the applied values for '{}': {}", appliedProfileName, e.getMessage());
         }
+    }
+
+    /**
+     * @return true when an applied comparison baseline is currently loaded (the
+     *         rows can derive applied states); false when no baseline exists at
+     *         all (only saved/unsaved states are reachable)
+     */
+    protected boolean hasAppliedBaseline() {
+        return !appliedValues.isEmpty();
+    }
+
+    /**
+     * @param key the row key
+     * @return the row's saved (on-disk) baseline value recorded by the last
+     *         {@link #recomputeRowStates()} (default-fallbacked, never null),
+     *         or the empty string when the row is unknown
+     */
+    protected String savedBaselineFor(String key) {
+        return rowSavedValues.getOrDefault(key, "");
+    }
+
+    /**
+     * @param key the row key
+     * @return the row's applied comparison value recorded by the last
+     *         {@link #recomputeRowStates()} (default-fallbacked when the
+     *         loaded baseline lacks the key, never null), or the empty string
+     *         when the row is unknown
+     */
+    protected String appliedBaselineFor(String key) {
+        return rowAppliedValues.getOrDefault(key, "");
+    }
+
+    /**
+     * @param profileName the profile name (may be null)
+     * @return true when the profile has unsaved editor edits (the dirty star
+     *         shown next to it in the profile menu)
+     */
+    protected boolean hasDirtyProfileEdits(String profileName) {
+        return profileName != null && dirtyProfiles.contains(profileName);
+    }
+
+    /**
+     * @return the "Saved Init" show-values filter checkbox (node-hosted panels
+     *         hide it — the init states are unreachable in their state model)
+     */
+    protected JCheckBox getSavedInitFilterCheckbox() {
+        return showSavedInitBox;
+    }
+
+    /**
+     * @return the "Unsaved Init" show-values filter checkbox (node-hosted
+     *         panels hide it — the init states are unreachable in their state
+     *         model)
+     */
+    protected JCheckBox getUnsavedInitFilterCheckbox() {
+        return showUnsavedInitBox;
     }
 
     private Properties collectEditorProps() {
@@ -2694,8 +3086,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private void showHelp() {
         if (usesDefaultHelp || helpSupplier == null) {
             // The core's own structured default help (compact HelpDialog, palette colors,
-            // real toolbar icons) — no host supplier needed.
-            HelpDialog.show(this, "Logging Profile Help", buildDefaultHelpContent());
+            // real toolbar icons) — no host supplier needed. The two-state module mode
+            // shows its own variant (no Apply action, two-state legend).
+            JComponent content = twoStateModuleMode
+                    ? buildTwoStateDefaultHelpContent()
+                    : buildDefaultHelpContent();
+            HelpDialog.show(this, "Logging Profile Help", content);
             return;
         }
         String html = helpSupplier.get();
@@ -2764,6 +3160,66 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "Restart is optional. "
                         + "Active while the selected profile is not the applied one or there are unsaved or "
                         + "saved, not yet applied changes. Apply does not save unsaved editor changes."));
+        content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
+                "Renames the selected on-disk profile. The built-in Default entry cannot be renamed."));
+        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Defaults",
+                "Copies this module's hardcoded default logging values into the current editor "
+                        + "(unsaved). Press Save to persist the reset values to this profile."));
+        content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
+                "Copies another profile's values into this editor as unsaved changes; current unsaved edits "
+                        + "are discarded."));
+        content.add(HelpDialog.actionRow(FontAwesome.FILES_O, iconColor, "Clone Configuration",
+                "Creates a new profile from the current (unsaved, editor) effective state."));
+        content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
+                "Re-scans the profiles on disk and re-reads the selected profile (discards unsaved edits)."));
+        content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
+                "Permanently deletes the selected on-disk profile. The built-in Default entry cannot be deleted."));
+        content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
+                "Opens this guide to logging settings, row states and profile actions."));
+        return content;
+    }
+
+    /**
+     * Builds the two-state module mode's structured default help content (the
+     * {@link LoggingPanel} module tabs): the same compact {@link HelpDialog}
+     * frame as {@link #buildDefaultHelpContent()} but without the Apply
+     * concept — the profile is a definition only (no applied reference, no
+     * initialization snapshot), so the legend carries only the two reachable
+     * states (Unsaved / Saved) and the toolbar action list has no Apply row.
+     */
+    private JComponent buildTwoStateDefaultHelpContent() {
+        Color iconColor = GuiColors.getButtonIcon();
+        JComponent content = HelpDialog.content();
+        content.add(HelpDialog.title("Logging Profile Help"));
+        content.add(Box.createVerticalStrut(10));
+        content.add(HelpDialog.paragraph(
+                "This panel edits the logging profiles of the current module. Each row is a "
+                        + "<b>key/value setting</b> consumed by that module's logging configuration. "
+                        + "Logger level rows use the supported level dropdown; other settings accept text. "
+                        + "Save writes the profile. A profile is a definition only — this panel has no "
+                        + "Apply action and does not monitor any applied or initial state: every value is "
+                        + "compared against the selected profile's saved (on-disk) content."));
+        content.add(HelpDialog.separator());
+        content.add(HelpDialog.heading("Row colors"));
+        content.add(HelpDialog.legendRow(GuiColors.getUnsaved(), "Unsaved",
+                "The value differs from the selected profile's saved content (a dirty edit). Unsaved rows are "
+                        + "marked with a trailing <b>*</b> on their label."));
+        content.add(HelpDialog.legendRow(GuiColors.getSaved(), "Saved",
+                "The value matches the selected profile's saved content."));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.paragraph(
+                "The <b>\u201CShow values\u201D</b> checkboxes show or hide rows by state. The "
+                        + "<b>Search</b> box matches the logger label, setting key or value. A key's "
+                        + "dropdown contains the row's saved baseline value; selecting it changes "
+                        + "the editor value but does not save it."));
+        content.add(HelpDialog.separator());
+        content.add(HelpDialog.heading("Toolbar actions"));
+        content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
+                "New Profile",
+                "Creates a new logging profile initialized with this module's default logger settings."));
+        content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
+                "Saves the current editor state to the selected profile. "
+                        + "Active only while there are unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
                 "Renames the selected on-disk profile. The built-in Default entry cannot be renamed."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Defaults",

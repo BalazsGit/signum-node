@@ -60,6 +60,35 @@ class ConfigurationUtilsTest {
     }
 
     @Test
+    @DisplayName("profile combo renderer: the running/active status color persists while the item is selected (hovered)")
+    void profileRendererStatusColorPersistsWhileSelected() throws Exception {
+        ListCellRenderer<Object> renderer = ConfigurationUtils.createProfileComboBoxRenderer(
+                () -> "running", () -> "active", null);
+
+        final Object[] colors = new Object[6];
+        SwingUtilities.invokeAndWait(() -> {
+            JList<Object> list = new JList<>(new Object[] {"active", "running", "other"});
+            colors[0] = renderer.getListCellRendererComponent(list, "active", 0, false, false).getForeground();
+            colors[1] = renderer.getListCellRendererComponent(list, "active", 0, true, false).getForeground();
+            colors[2] = renderer.getListCellRendererComponent(list, "active", 0, true, false).getBackground();
+            colors[3] = renderer.getListCellRendererComponent(list, "running", 1, true, false).getForeground();
+            colors[4] = renderer.getListCellRendererComponent(list, "other", 2, false, false).getForeground();
+            colors[5] = list.getSelectionBackground();
+        });
+
+        assertEquals(GuiColors.getSaved(), colors[0],
+                "the active (loaded) profile is saved (yellow) when not selected");
+        assertEquals(GuiColors.getSaved(), colors[1],
+                "the active (loaded) profile stays saved (yellow) while highlighted by the mouse");
+        assertEquals(colors[5], colors[2],
+                "the highlighted item keeps the selection background (the hover stays visible)");
+        assertEquals(GuiColors.getApplied(), colors[3],
+                "the running profile stays applied (green) while highlighted by the mouse");
+        assertEquals(GuiColors.getUnsaved(), colors[4],
+                "a non-status profile keeps the plain foreground when not selected");
+    }
+
+    @Test
     @DisplayName("property values with control characters round-trip through visible escapes")
     void propertyControlCharactersUseVisibleEscapes() {
         String original = "tab\tline\nreturn\rformfeed\fvertical" + (char) 0x000B + "backslash\\text";

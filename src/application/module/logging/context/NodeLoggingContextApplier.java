@@ -253,13 +253,25 @@ public final class NodeLoggingContextApplier {
     }
 
     /**
-     * L1-system: the system-level (JVM-global) user-editable layer
-     * ({@code {confRoot}/system/logging/default.properties}, SSOT:
-     * {@link application.utils.config.LoggingPaths#systemL1File(String)}).
+     * L1-system: the system-level (JVM-global) user-editable layer. The system
+     * has NO fixed {@code default.properties} file: its L1 is the logging profile
+     * currently ASSIGNED to the system (the applied marker,
+     * {@code conf/system/logging/profile.json}). When no profile is assigned the
+     * system runs with the built-in L0 defaults (an empty L1), so a "default"
+     * named profile is just a regular profile — there is no reserved name.
      */
     static Properties loadL1System(Path confRoot) {
-        return readPropertiesQuietly(application.utils.config.LoggingPaths
-                .systemL1File(confRoot.toString()));
+        try {
+            final LoggingProfileRepository repository = new LoggingProfileRepository(confRoot.toString());
+            final String applied = repository.getApplied(ModuleIds.SYSTEM);
+            if (applied != null && !applied.isBlank()
+                    && repository.hasProfile(ModuleIds.SYSTEM, applied)) {
+                return readPropertiesQuietly(repository.getProfileFile(ModuleIds.SYSTEM, applied));
+            }
+        } catch (Exception ignored) {
+            // No readable marker / profile: fall through to the L0-only L1 below.
+        }
+        return new Properties();
     }
 
     /**

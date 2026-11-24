@@ -522,13 +522,15 @@ public final class NodeProfileRepository {
     }
 
     /**
-     * Ensures empty placeholder files exist for both profiles and logging
-     * categories when no user profiles are discovered.
+     * Ensures empty placeholder files exist for the profiles category when no user
+     * profiles are discovered. No logging placeholder is created: logging profiles
+     * fall back to the built-in L0 defaults while none exist, so an empty
+     * {@code logging.properties} must never be auto-created.
      */
     public static void ensureEmptyPlaceholdersIfNeeded() {
         PropertiesProfileLoader.ensureEmptyPlaceholdersForModule(
                 NodeProfile.CONF_ROOT, NodeProfile.MODULE_ID, NodeProfile.RESERVED_PROFILE_NAMES,
-                ModuleIds.NODE, ModuleIds.CATEGORY_LOGGING);
+                ModuleIds.NODE, null);
     }
 
     /**
@@ -538,11 +540,16 @@ public final class NodeProfileRepository {
      * longer exist. Templates are synced into {@code template/} subdirectories
      * (outside the profile discovery scope).
      * <p>
+     * The logging placeholder is intentionally {@code null}: no empty
+     * {@code logging.properties} is created when the user has no logging
+     * profiles (logging falls back to the L0 built-in defaults; the user
+     * creates a logging profile on demand).
+     * <p>
      * Call this once during application startup, before any profile loading occurs.
      */
     public static void initialize() {
         PropertiesProfileLoader.initializeModule(
                 NodeProfile.CONF_ROOT, NodeProfile.MODULE_ID, NodeProfile.RESERVED_PROFILE_NAMES,
-                ModuleIds.NODE, ModuleIds.CATEGORY_LOGGING);
+                ModuleIds.NODE, null);
     }
 }

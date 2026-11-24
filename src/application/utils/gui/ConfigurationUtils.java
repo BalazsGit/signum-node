@@ -615,7 +615,10 @@ public class ConfigurationUtils {
      * The profile combo renderer with the unsaved-changes marker: in addition to
      * the running / active highlighting, a profile whose name is in the supplied
      * unsaved set is displayed with a trailing {@code " *"} — the node / logging
-     * panel convention for profiles that carry unsaved (editor) changes.
+     * panel convention for profiles that carry unsaved (editor) changes. The
+     * running / active status colors are applied even while the item is selected
+     * (hovered in the open dropdown) — only the background follows the selection
+     * state, so the user always sees which profile is running / loaded.
      *
      * @param runningProfileSupplier   Supplier for the name of the currently running
      *                                 profile.
@@ -642,15 +645,17 @@ public class ConfigurationUtils {
 
                     if (isRunning || isActive) {
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
-                    }
-                    if (!isSelected) {
-                        if (isRunning) {
-                            c.setForeground(GuiColors.getApplied());
-                        } else if (isActive) {
-                            c.setForeground(GuiColors.getSaved());
-                        } else {
-                            c.setForeground(GuiColors.getUnsaved());
-                        }
+                        // The running (applied, green) / active (saved, yellow) status
+                        // colors must stay visible even while the item is highlighted by
+                        // the mouse in the open dropdown (isSelected): only the background
+                        // follows the selection state, the status color is applied in both
+                        // states so the user always sees which profile is running / loaded.
+                        c.setForeground(isRunning ? GuiColors.getApplied() : GuiColors.getSaved());
+                    } else if (!isSelected) {
+                        // A non-status profile keeps the plain foreground when not
+                        // highlighted; while highlighted it keeps super's selection
+                        // foreground.
+                        c.setForeground(GuiColors.getUnsaved());
                     }
                     // A profile with unsaved (editor) changes carries the trailing
                     // star — the node / logging panel convention.

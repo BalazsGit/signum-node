@@ -746,6 +746,28 @@ class PropertiesProfileLoaderTest {
             Path fallbackFile = profilesDir.resolve("fallback.properties");
             assertTrue(Files.exists(fallbackFile), "Fallback profile should be created");
         }
+
+        @Test
+        @DisplayName("does not create a logging placeholder when loggingPlaceholder is null")
+        void initializeModule_GivenNullLoggingPlaceholder_SkipsLoggingPlaceholder() throws Exception {
+            // Arrange
+            String confRoot = tempDir.toString();
+            String moduleId = "no-logging-placeholder";
+            Set<String> reserved = RESERVED;
+
+            // Act
+            PropertiesProfileLoader.initializeModule(confRoot, moduleId, reserved, "fallback", null);
+
+            // Assert - the profile placeholder is still created, the logging directory still
+            // exists (step 1), but NO logging.properties placeholder is created.
+            Path profilesDir = tempDir.resolve(moduleId + "/profiles");
+            Path loggingDir = tempDir.resolve(moduleId + "/logging");
+            assertTrue(Files.exists(profilesDir.resolve("fallback.properties")),
+                    "the fallback profile placeholder should still be created");
+            assertTrue(Files.exists(loggingDir), "the logging directory should still exist");
+            assertFalse(Files.exists(loggingDir.resolve("logging.properties")),
+                    "no logging.properties must be created when loggingPlaceholder is null");
+        }
     }
 
     // =====================================================================

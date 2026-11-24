@@ -24,7 +24,6 @@ import javax.swing.border.TitledBorder;
 import java.awt.Component;
 import java.awt.Container;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -188,6 +187,8 @@ class NodeLoggingPanelTest {
                 "the changed row carries the trailing star; labels=" + labels);
         assertFalse(labels.stream().anyMatch(l -> l != null && l.startsWith("node.fileLog.max") && l.endsWith("*")),
                 "an untouched row must not be starred; labels=" + labels);
+        assertFalse(labels.stream().anyMatch(l -> l != null && l.contains(" (=")),
+                "the node tab row labels omit the '(=value)' suffix (the four-state model keeps no init snapshot); labels=" + labels);
     }
 
     @Test
@@ -220,22 +221,28 @@ class NodeLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("without any applied profile the virtual 'Default' entry stays the default selection")
+    @DisplayName("without any applied profile the reserved 'default' profile is the selection")
     void defaultEntrySelectedWhenNothingApplied() {
-        // Guard: the assertion only holds when no CUSTOM node logging profile is applied
-        // in the runtime conf (a custom applied marker would be the legitimate selection).
-        try {
-            String applied = new LoggingProfileRepository().getApplied(ModuleIds.NODE);
-            if (!application.utils.config.ReservedNames.isDefaultMarker(applied)) {
+        // A fresh node profile (no per-node assignment): the selection is the
+        // reserved 'default' profile (the built-in default's on-disk entry —
+        // the two-layer architecture has no virtual "Default" menu entry).
+        // Guard: the reserved profile must be listed in this environment.
+        String node = "zz-default-sel-node-" + System.nanoTime();
+        final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+        onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
+        JComboBox<String> combo = holder[0].getProfileCombo();
+        String reserved = LoggingProfileRepository.RESERVED_PROFILE_NAME;
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (reserved.equals(combo.getItemAt(i))) {
+                assertEquals(reserved, combo.getSelectedItem(),
+                        "nothing applied — the reserved 'default' profile (the built-in default's on-disk entry) is selected");
                 return;
             }
-        } catch (Exception ignored) {
-            // unreadable marker — keep asserting the default
         }
-        NodeLoggingPanel panel = newPanel();
-        assertEquals(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY,
-                panel.getProfileCombo().getSelectedItem(),
-                "nothing applied — the virtual 'Default' entry stays selected");
+        if (combo.getItemCount() > 0) {
+            assertEquals(combo.getItemAt(0), combo.getSelectedItem(),
+                    "the reserved profile is not listed — the first listed profile stands (no module-marker leak)");
+        }
     }
 
     @Test
@@ -262,24 +269,41 @@ class NodeLoggingPanelTest {
             onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
             NodeLoggingPanel panel = holder[0];
 
-            // ...but the node tab (no per-node assignment) shows the built-in default.
-            assertEquals(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY,
+            // ...but the node tab (no per-node assignment) shows the built-in
+            // default: the reserved 'default' profile (the two-layer
+            // architecture has no virtual "Default" menu entry).
+            String reserved = LoggingProfileRepository.RESERVED_PROFILE_NAME;
+            boolean reservedListed = false;
+            for (int i = 0; i < panel.getProfileCombo().getItemCount(); i++) {
+                if (reserved.equals(panel.getProfileCombo().getItemAt(i))) {
+                    reservedListed = true;
+                    break;
+                }
+            }
+            assertEquals(reservedListed ? reserved : panel.getProfileCombo().getItemAt(0),
                     panel.getProfileCombo().getSelectedItem(),
-                    "an unassigned node profile keeps the virtual 'Default' entry selected — "
+                    "an unassigned node profile keeps the built-in default selected — "
                             + "the module's applied profile is NOT pre-selected");
 
+            // NB: the renderer is a DefaultListCellRenderer (itself a JLabel) —
+            // every render call returns the SAME label, so each assertion must
+            // run immediately after its render call.
             @SuppressWarnings("unchecked")
             ListCellRenderer<String> renderer = (ListCellRenderer<String>) panel.getProfileCombo().getRenderer();
             JList<String> list = new JList<>();
-            JLabel defaultCell = (JLabel) renderer.getListCellRendererComponent(
-                    list, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY, -1, false, false);
+            JLabel defaultCell = (JLabel) renderer.getListCellRendererComponent(list, reserved, -1, false, false);
             assertNotNull(defaultCell.getIcon(),
-                    "the virtual 'Default' entry is marked applied (the node runs with the built-in logging-default)");
+                    "the reserved 'default' entry is marked assigned (the node runs with the built-in default)");
             assertEquals(GuiColors.getApplied(), defaultCell.getForeground(),
-                    "the 'Default' entry is painted with the applied color");
+                    "the assigned 'default' entry is painted with the applied color");
+            javax.swing.Icon assignedGlyph = defaultCell.getIcon();
             JLabel moduleAppliedCell = (JLabel) renderer.getListCellRendererComponent(list, profile, -1, false, false);
-            assertNull(moduleAppliedCell.getIcon(),
-                    "the module's applied profile is NOT marked applied on the node tab");
+            assertNotNull(moduleAppliedCell.getIcon(),
+                    "every entry carries its assignment icon (a gray circle while unassigned)");
+            assertNotEquals(assignedGlyph, moduleAppliedCell.getIcon(),
+                    "the module's applied profile is NOT marked assigned on the node tab");
+            assertNotEquals(GuiColors.getApplied(), moduleAppliedCell.getForeground(),
+                    "the unassigned module-applied profile is not painted with the applied color");
         } finally {
             try {
                 repo.setApplied(ModuleIds.NODE, hadMarker ? previousMarker : null);
@@ -327,6 +351,261 @@ class NodeLoggingPanelTest {
     }
 
     @Test
+    @DisplayName("profile menu: the selected profile is saved (yellow) — also while highlighted; assigned stays green while highlighted")
+    void profileMenuKeepsStatusColorsWhileHighlighted() throws Exception {
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-menu-color-node-" + System.nanoTime();
+        String target = "zz-menu-color-target-" + System.nanoTime();
+        String other = "zz-menu-color-other-" + System.nanoTime();
+        try {
+            repository.create(ModuleIds.NODE, target, new Properties());
+            repository.create(ModuleIds.NODE, other, new Properties());
+
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(other));
+
+            @SuppressWarnings("unchecked")
+            ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
+            JList<String> list = new JList<>();
+            JList<String> options = new JList<>();
+
+            JLabel selectedUnhighlighted = (JLabel) renderer.getListCellRendererComponent(list, other, -1, false, false);
+            assertEquals(GuiColors.getSaved(), selectedUnhighlighted.getForeground(),
+                    "the selected (loaded) profile is painted saved (yellow)");
+            JLabel selectedHighlighted = (JLabel) renderer.getListCellRendererComponent(options, other, -1, true, false);
+            assertEquals(GuiColors.getSaved(), selectedHighlighted.getForeground(),
+                    "the selected profile keeps its saved (yellow) color while highlighted");
+            assertEquals(options.getSelectionBackground(), selectedHighlighted.getBackground(),
+                    "the highlighted selected profile keeps the normal selection background");
+
+            // The assigned entry (no explicit assignment: the reserved
+            // 'default') keeps its applied (green) color while highlighted
+            // (the database/Sqlite convention).
+            String reserved = LoggingProfileRepository.RESERVED_PROFILE_NAME;
+            JLabel assignedHighlighted = (JLabel) renderer.getListCellRendererComponent(options, reserved, -1, true, false);
+            assertEquals(GuiColors.getApplied(), assignedHighlighted.getForeground(),
+                    "the assigned profile keeps its applied (green) color while highlighted");
+        } finally {
+            try {
+                repository.delete(ModuleIds.NODE, target);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, other);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                new LoggingAssignmentStore().clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("the profile menu's icon zone toggles the assignment without changing the selection (auto-apply + tooltip)")
+    void iconClickTogglesAssignmentWithoutChangingSelection() throws Exception {
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-icon-toggle-node-" + System.nanoTime();
+        String target = "zz-icon-toggle-target-" + System.nanoTime();
+        String other = "zz-icon-toggle-other-" + System.nanoTime();
+        int[] applyCount = { 0 };
+        try {
+            repository.create(ModuleIds.NODE, target, new Properties());
+            repository.create(ModuleIds.NODE, other, new Properties());
+
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> applyCount[0]++));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+
+            // The click handling lives on the popup's list (the cell renderer
+            // is one shared component for every row — a per-cell listener
+            // would accumulate on every render and hit the wrong row). The
+            // constructor already bound it (no L&F change in the test).
+            final JList<?>[] listHolder = new JList<?>[1];
+            onEdt(() -> {
+                JList<?> list = panel.getBoundAssignmentIconClickList();
+                assertNotNull(list, "the popup list must be reachable for the app's L&F");
+                // a laid-out size (tall enough for every row) so the list's
+                // locationToIndex works headless
+                list.setSize(200, 10000);
+                listHolder[0] = list;
+            });
+            JList<?> list = listHolder[0];
+
+            onEdt(() -> combo.setSelectedItem(other));
+            int targetRow = indexOfItem(combo, target);
+            int otherRow = indexOfItem(combo, other);
+            assertNotEquals(-1, targetRow, "the created profile is listed in the menu");
+            assertNotEquals(-1, otherRow, "the created profile is listed in the menu");
+
+            // The tooltip follows the render (the shared cell label is
+            // re-rendered per row).
+            @SuppressWarnings("unchecked")
+            ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
+            @SuppressWarnings("rawtypes")
+            JList rawList = list;
+            JLabel cell = (JLabel) renderer.getListCellRendererComponent(rawList, target, targetRow, false, false);
+            assertTrue(cell.getToolTipText().contains("assign this logging profile to this node profile"),
+                    "an unassigned profile offers 'Assign' in the icon tooltip");
+            assertTrue(cell.getToolTipText().contains("built-in default logging levels are applied"),
+                    "the unassigned icon tooltip states that with no assignment the default logging levels are applied");
+
+            int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            java.awt.Rectangle targetBounds = list.getCellBounds(targetRow, targetRow);
+            assertNotNull(targetBounds, "the popup list must lay out the rows after setSize");
+            int y = targetBounds.y + targetBounds.height / 2;
+
+            // A press+click INSIDE the icon zone toggles the assignment…
+            clickRow(list, iconX, y);
+            assertEquals(target, new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "the icon click records the per-node assignment in the SSOT");
+            assertEquals(1, applyCount[0], "the icon click auto-applies the new effective profile");
+            assertEquals(other, combo.getSelectedItem(),
+                    "the icon click does NOT change the profile selection");
+            assertNotEquals(targetRow, list.getSelectedIndex(),
+                    "an icon click does NOT select the row (the press is consumed before the basic list UI selects it)");
+            cell = (JLabel) renderer.getListCellRendererComponent(rawList, target, targetRow, false, false);
+            assertTrue(cell.getToolTipText().contains("Assigned to this node profile (applied)"),
+                    "the assigned profile states it is applied in the icon tooltip");
+            assertTrue(cell.getToolTipText().contains("remove the assignment"),
+                    "the assigned profile offers 'Remove' in the icon tooltip");
+
+            // …and a second icon click removes the assignment (back to the built-in default).
+            clickRow(list, iconX, y);
+            assertNull(new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "the second icon click clears the assignment (the node runs with the built-in default)");
+            assertEquals(2, applyCount[0], "leassigning auto-applies too (the effective profile changed back)");
+            assertEquals(other, combo.getSelectedItem(),
+                    "removing the assignment does not change the profile selection either");
+
+            // A click OUTSIDE the icon zone keeps the core's normal selection behavior.
+            // The panel's handler deliberately does nothing for the name zone (the L&F's own
+            // row selection proceeds), so the only side effects it must NOT introduce are the
+            // icon-toggle ones: no SSOT assignment change and no auto-apply. The L&F's own
+            // visual row-selection on a name click is exercised in the visible app (a synthetic
+            // click on a non-showing popup list is not processed by the L&F headlessly).
+            clickRow(list, list.getInsets().left + 100, y);
+            assertNull(new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "a click on the profile name (outside the icon zone) does not touch the assignment");
+            assertEquals(2, applyCount[0], "a name click does not auto-apply");
+            assertEquals(other, combo.getSelectedItem(),
+                    "a name click (outside the icon zone) does not switch the profile selection");
+        } finally {
+            try {
+                new LoggingAssignmentStore().clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, target);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, other);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("the collapsed profile combo's icon zone toggles the selected profile's assignment (check on/off) without opening the dropdown")
+    void collapsedComboIconZoneTogglesSelectedAssignment() throws Exception {
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-collapsed-icon-node-" + System.nanoTime();
+        String target = "zz-collapsed-icon-target-" + System.nanoTime();
+        int[] applyCount = { 0 };
+        try {
+            repository.create(ModuleIds.NODE, target, new Properties());
+
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> applyCount[0]++));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+
+            // The collapsed-combo toggle is bound by the constructor; re-bind
+            // explicitly so the test also proves the re-bind is clean (nothing
+            // accumulates and the selected profile is what gets toggled).
+            onEdt(() -> panel.bindCollapsedComboIconToggle(combo));
+
+            // Select the profile whose assignment we toggle on the collapsed combo.
+            onEdt(() -> combo.setSelectedItem(target));
+            assertEquals(target, combo.getSelectedItem(),
+                    "the target profile is selected on the collapsed combo");
+
+            int iconX = combo.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            int y = 5;
+
+            // A press+click INSIDE the collapsed combo's icon zone assigns the
+            // selected profile and does NOT change the selection (the dropdown
+            // stays closed — the press is consumed before the L&F opens it).
+            clickCombo(combo, iconX, y);
+            assertEquals(target, new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "the collapsed icon click records the per-node assignment in the SSOT");
+            assertEquals(1, applyCount[0], "the collapsed icon click auto-applies the new effective profile");
+            assertEquals(target, combo.getSelectedItem(),
+                    "the collapsed icon click does NOT change the profile selection");
+
+            // A second icon click removes the assignment (back to the built-in default).
+            clickCombo(combo, iconX, y);
+            assertNull(new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "the second collapsed icon click clears the assignment (built-in default)");
+            assertEquals(2, applyCount[0], "de-assigning auto-applies too (the effective profile changed back)");
+            assertEquals(target, combo.getSelectedItem(),
+                    "removing the assignment does not change the profile selection either");
+        } finally {
+            try {
+                new LoggingAssignmentStore().clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, target);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    /** The index of the given item in the combo's model (JComboBox has no indexOf). */
+    private static int indexOfItem(JComboBox<String> combo, String item) {
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (item.equals(combo.getItemAt(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** A press + release + click on the popup list (the L&F's and the panel's handlers all see it). */
+    private static void clickRow(JList<?> list, int x, int y) {
+        long when = System.currentTimeMillis();
+        onEdt(() -> {
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_PRESSED, when, 0, x, y, 1, false));
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_RELEASED, when, 0, x, y, 1, false));
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_CLICKED, when, 0, x, y, 1, false));
+        });
+    }
+
+    /** A press + release + click at (x, y) on the collapsed profile combo. */
+    private static void clickCombo(JComboBox<String> combo, int x, int y) {
+        long when = System.currentTimeMillis();
+        onEdt(() -> {
+            combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_PRESSED, when, 0, x, y, 1, false));
+            combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_RELEASED, when, 0, x, y, 1, false));
+            combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_CLICKED, when, 0, x, y, 1, false));
+        });
+    }
+
+    @Test
     @DisplayName("the per-node assigned profile values are applied-colored regardless of a shared baseline")
     void assignedProfileUsesItsSavedValuesAsAppliedBaseline() throws Exception {
         LoggingAssignmentStore store = new LoggingAssignmentStore();
@@ -368,13 +647,13 @@ class NodeLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("init states are visible and colored in node-profile logging dropdowns")
-    void savedInitIsShownForNodeProfileAndHighlightedInDropdown() throws Exception {
+    @DisplayName("node-profile dropdowns use the four-state model: no init states, no init filters")
+    void nodeProfileDropdownsUseTheFourStateModel() throws Exception {
         LoggingAssignmentStore store = new LoggingAssignmentStore();
         LoggingProfileRepository repository = new LoggingProfileRepository();
-        String node = "zz-saved-init-node-" + System.nanoTime();
-        String appliedProfile = "zz-saved-init-applied-" + System.nanoTime();
-        String savedProfile = "zz-saved-init-saved-" + System.nanoTime();
+        String node = "zz-four-state-node-" + System.nanoTime();
+        String appliedProfile = "zz-four-state-applied-" + System.nanoTime();
+        String savedProfile = "zz-four-state-saved-" + System.nanoTime();
         Properties appliedValues = new Properties();
         appliedValues.setProperty("node.fileLog.level", "INFO");
         Properties savedValues = new Properties();
@@ -391,42 +670,49 @@ class NodeLoggingPanelTest {
             });
             NodeLoggingPanel panel = holder[0];
 
+            // The four-state model keeps no init snapshot: the core's
+            // init-state filter checkboxes are hidden on the node tab.
             JCheckBox savedInitFilter = findCheckBox(panel, "Saved Init");
-            assertNotNull(savedInitFilter, "the node-profile logging filter includes Saved Init");
-            assertTrue(savedInitFilter.isVisible(), "the node-profile Saved Init filter is visible");
+            assertNotNull(savedInitFilter, "the 'Saved Init' checkbox still exists in the tree");
+            assertFalse(savedInitFilter.isVisible(), "the node tab hides the Saved Init filter");
             JCheckBox unsavedInitFilter = findCheckBox(panel, "Unsaved Init");
-            assertNotNull(unsavedInitFilter, "the node-profile logging filter includes Unsaved Init");
+            assertNotNull(unsavedInitFilter, "the 'Unsaved Init' checkbox still exists in the tree");
+            assertFalse(unsavedInitFilter.isVisible(), "the node tab hides the Unsaved Init filter");
 
             JComboBox<?> fileLevel = assertInstanceOf(JComboBox.class, editorForLabel(panel, "node.fileLog.level"));
             @SuppressWarnings("unchecked")
             ListCellRenderer<Object> renderer = (ListCellRenderer<Object>) fileLevel.getRenderer();
+
+            // WARN is saved in the selected profile but the node's effective
+            // profile carries INFO -> SAVED (never the removed Saved Init).
             JLabel warningOption = (JLabel) renderer.getListCellRendererComponent(
                     new JList<>(), "WARN", -1, false, false);
-            assertEquals(GuiColors.getSavedInit(), warningOption.getForeground(),
-                    "the saved init level uses the Saved Init font color in the dropdown");
+            assertEquals(GuiColors.getSaved(), warningOption.getForeground(),
+                    "a value saved in the profile but not in the effective profile is SAVED (no init state)");
             assertEquals(new JList<>().getBackground(), warningOption.getBackground(),
-                    "the Saved Init option keeps the normal dropdown background");
-            JList<String> options = new JList<>();
-            JLabel selectedWarning = (JLabel) renderer.getListCellRendererComponent(
-                    options, "WARN", -1, true, false);
-            assertEquals(GuiColors.getSavedInit(), selectedWarning.getForeground(),
-                    "hovering a Saved Init level preserves its state font color");
-            assertEquals(options.getSelectionBackground(), selectedWarning.getBackground(),
-                    "hovering keeps the normal selection background");
-            assertEquals(GuiColors.getSavedInit(), findLabel(panel, "node.fileLog.level").getForeground(),
-                    "the current row also reflects its Saved Init state");
+                    "the SAVED option keeps the normal dropdown background");
+            assertEquals(GuiColors.getSaved(), findLabel(panel, "node.fileLog.level").getForeground(),
+                    "the current row reflects its SAVED state");
 
+            // INFO is the effective profile's value: not saved in the selected
+            // profile but matching the applied reference -> UNSAVED_APPLIED.
+            assertEquals(GuiColors.getUnsavedApplied(),
+                    ((JLabel) renderer.getListCellRendererComponent(new JList<>(), "INFO", -1, false, false)).getForeground(),
+                    "the effective profile's value is UNSAVED_APPLIED in the selected profile's dropdown");
+
+            // Edit + save a different level, then revert: the value matches
+            // NEITHER baseline -> plain UNSAVED (never the removed Unsaved Init).
             onEdt(() -> fileLevel.setSelectedItem("ERROR"));
             onEdt(findButtonByTooltip(panel, "Save<br>")::doClick);
             onEdt(() -> fileLevel.setSelectedItem("WARN"));
-            assertEquals(GuiColors.getUnsavedInit(), findLabel(panel, "node.fileLog.level *").getForeground(),
-                    "returning to init after saving a different level yields Unsaved Init");
-            assertEquals(GuiColors.getUnsavedInit(), fileLevel.getForeground(),
-                    "the node logging editor uses the Unsaved Init palette color");
-            assertEquals(GuiColors.getUnsavedInit(),
+            assertEquals(GuiColors.getUnsaved(), findLabel(panel, "node.fileLog.level *").getForeground(),
+                    "a value matching neither saved nor applied reference is plain UNSAVED (no init state)");
+            assertEquals(GuiColors.getUnsaved(), fileLevel.getForeground(),
+                    "the node logging editor uses the UNSAVED palette color");
+            assertEquals(GuiColors.getUnsaved(),
                     renderer.getListCellRendererComponent(new JList<>(), "WARN", -1, false, false)
                             .getForeground(),
-                    "the init dropdown option uses the Unsaved Init color after saved diverges");
+                    "the dropdown option uses the UNSAVED color after saved diverges");
         } finally {
             try {
                 store.clearAssignment(node);
@@ -454,40 +740,83 @@ class NodeLoggingPanelTest {
         NodeLoggingPanel panel = holder[0];
 
         String msg = panel.nodeApplyMessage("myprofile", false);
-        assertTrue(msg.startsWith("Apply logging profile 'myprofile' to node profile 'zz-msg-node'?"),
+        assertTrue(msg.startsWith("Apply the current values of logging profile 'myprofile' to node profile 'zz-msg-node'"),
                 "the message asks for confirmation naming the profile and the bound node profile");
+        assertTrue(msg.contains("runtime only"),
+                "the message states the apply is runtime-only");
+        assertTrue(msg.contains("assignment unchanged"),
+                "the message states Apply does not change the node's assignment");
         assertTrue(msg.contains("The node is not running"),
                 "for a non-running node the message states that the node will not be started");
-        assertTrue(msg.contains("the change takes effect the next time the node starts"),
+        assertTrue(msg.contains("the change will not take effect until the node is started"),
                 "the message states when the change takes effect");
 
         String defMsg = panel.nodeApplyMessage(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY, true);
-        assertTrue(defMsg.startsWith("Apply logging profile '"
-                        + ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY + "' to node profile 'zz-msg-node'?"),
+        assertTrue(defMsg.startsWith("Apply the current values of logging profile '"
+                        + ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY + "' to node profile 'zz-msg-node'"),
                 "the 'Default' message uses the same short form");
     }
 
     @Test
-    @DisplayName("the node Apply tooltip states link + saved values applied + live apply without restart (P2.4)")
+    @DisplayName("the node Apply tooltip states runtime apply + no assignment change + check-icon assignment (P2.4)")
     void applyTooltipStatesNodeScope() {
         NodeLoggingPanel panel = newPanel();
         JButton apply = findButtonByTooltip(panel, "Apply<br>");
         assertNotNull(apply, "the Apply button is present");
         String tooltip = apply.getToolTipText();
-        assertTrue(tooltip.contains("Apply<br><br>Links the selected logging profile to this node profile"),
-                "the tooltip opens with the node-scoped link-to-the-node statement");
-        assertTrue(tooltip.contains("applies its saved values to the node"),
-                "the tooltip states that the profile's saved values are applied to the node");
+        assertTrue(tooltip.contains("Apply<br><br>Applies the current logging levels of the selected profile"),
+                "the tooltip opens with the runtime-apply statement");
+        assertTrue(tooltip.contains("without saving and without changing the node's logging assignment"),
+                "the tooltip states the apply is runtime-only and does not change the assignment");
         assertTrue(tooltip.contains("A running node applies the change immediately (no restart)"),
                 "the tooltip states that a running node applies the change live (P2.4: no restart)");
-        assertTrue(tooltip.contains("a stopped node picks it up at the next start"),
-                "the tooltip states when a stopped node picks the change up");
+        assertTrue(tooltip.contains("a stopped node is not started"),
+                "the tooltip states that a stopped node is not started");
+        assertTrue(tooltip.contains("use the check icon in the profile menu"),
+                "the tooltip points to the check icon as the assignment mechanism");
+        assertFalse(tooltip.contains("Links the selected logging profile"),
+                "the old link-to-the-node wording is gone");
         assertFalse(tooltip.contains("restarts the node"),
                 "the P2.4 tooltip no longer promises a restart");
-        assertFalse(tooltip.contains("Marks the selected profile as applied"),
-                "the module-scoped wording is replaced on the node tab");
-        assertFalse(tooltip.contains("module's applied reference"),
-                "the module-centric description is not shown on the node tab");
+    }
+
+    @Test
+    @DisplayName("Apply pushes the current editor values to the applied baseline (runtime only) without changing the assignment")
+    void applySetsAppliedBaselineToEditorValuesWithoutAssigning() throws Exception {
+        LoggingAssignmentStore store = new LoggingAssignmentStore();
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-apply-baseline-node-" + System.nanoTime();
+        String profile = "zz-apply-baseline-profile-" + System.nanoTime();
+        Properties saved = new Properties();
+        saved.setProperty("node.fileLog.level", "INFO");
+        try {
+            repository.create(ModuleIds.NODE, profile, saved);
+            store.setAssignmentForModule(node, ModuleIds.NODE, profile);
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<?> fileLevel = assertInstanceOf(JComboBox.class, editorForLabel(panel, "node.fileLog.level"));
+            // Make the row dirty (unsaved): the editor now differs from the saved INFO value.
+            onEdt(() -> fileLevel.setSelectedItem("WARN"));
+            onEdt(() -> panel.applyLoggingProfile(profile));
+            // After Apply the applied baseline is the editor value (WARN): the dirty row reads
+            // unsaved-applied (not plain unsaved), and the node's assignment is unchanged.
+            assertEquals(GuiColors.getUnsavedApplied(), fileLevel.getForeground(),
+                    "a dirty row reads unsaved-applied after a runtime Apply (the editor value becomes the applied baseline)");
+            assertEquals(profile, new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "Apply does not change the node's logging assignment");
+        } finally {
+            try {
+                store.clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, profile);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
     }
 
     @Test
@@ -851,7 +1180,96 @@ class NodeLoggingPanelTest {
         return null;
     }
 
+    @Test
+    @DisplayName("the profile selector is hidden while empty and reappears as soon as an item is added")
+    void profileSelectorHiddenWhenEmpty() {
+        NodeLoggingPanel panel = newPanel();
+        JComboBox<String> combo = panel.getProfileCombo();
+        onEdt(() -> { }); // drain the initial deferred visibility update
+        // Clear the combo: the selector hides (a blank entry is meaningless).
+        onEdt(() -> combo.removeAllItems());
+        onEdt(() -> { }); // pump the deferred visibility update
+        assertFalse(combo.isVisible(), "an empty profile selector is hidden (no blank entry)");
+        // Add an item: the selector reappears.
+        onEdt(() -> combo.addItem("zz-empty-combo-test"));
+        onEdt(() -> { }); // pump the deferred visibility update
+        assertTrue(combo.isVisible(), "a non-empty profile selector is visible");
+    }
+
+    @Test
+    @DisplayName("the assignment tooltip appears on hover over the check icon (open popup and collapsed combo)")
+    void assignmentTooltipOnHover() throws Exception {
+        LoggingAssignmentStore store = new LoggingAssignmentStore();
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-node-tooltip-node-" + System.nanoTime();
+        String profile = "zz-node-tooltip-profile-" + System.nanoTime();
+        try {
+            repository.create(ModuleIds.NODE, profile, new Properties());
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+
+            // Open popup: hover the icon zone of the created (unassigned) profile's row —
+            // row 0 may be the reserved 'default' entry (which reads "assigned" while
+            // unassigned), so target the created profile's row explicitly.
+            final JList<?>[] listHolder = new JList<?>[1];
+            final int[] rowHolder = new int[1];
+            onEdt(() -> {
+                JList<?> list = panel.getBoundAssignmentIconClickList();
+                assertNotNull(list, "the popup list must be reachable for the app's L&F");
+                list.setSize(200, 10000);
+                listHolder[0] = list;
+                rowHolder[0] = indexOf(combo, profile);
+            });
+            JList<?> list = listHolder[0];
+            int profileRow = rowHolder[0];
+            int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            onEdt(() -> {
+                java.awt.Rectangle bounds = list.getCellBounds(profileRow, profileRow);
+                int y = bounds.y + bounds.height / 2;
+                list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_MOVED,
+                        System.currentTimeMillis(), 0, iconX, y, 0, false));
+            });
+            assertNotNull(list.getToolTipText(), "hovering the icon zone sets the popup list's tooltip");
+            assertTrue(list.getToolTipText().contains("assign this logging profile to this node profile"),
+                    "the unassigned row's tooltip offers 'Assign'; tooltip=" + list.getToolTipText());
+
+            // Collapsed combo: select the created (unassigned) profile, then hover the icon zone.
+            onEdt(() -> combo.setSelectedItem(profile));
+            onEdt(() -> {
+                int x = combo.getInsets().left + 5;
+                combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_MOVED,
+                        System.currentTimeMillis(), 0, x, 10, 0, false));
+            });
+            assertNotNull(combo.getToolTipText(), "hovering the collapsed combo's icon zone sets its tooltip");
+            assertTrue(combo.getToolTipText().contains("assign this logging profile to this node profile"),
+                    "the collapsed combo's tooltip offers 'Assign'; tooltip=" + combo.getToolTipText());
+        } finally {
+            try {
+                store.clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, profile);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
     // ── Test fixture ───────────────────────────────────────────────────
+
+    /** The index of the given item in the combo, or -1. */
+    private static int indexOf(JComboBox<String> combo, String item) {
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (item.equals(combo.getItemAt(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
 
     static final class TestProvider extends ModuleLoggingProvider {
         @Override

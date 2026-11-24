@@ -103,4 +103,25 @@ public final class RowStateResolver {
     public static String normalize(String value) {
         return value == null ? "" : value.trim();
     }
+
+    /**
+     * Derives a row state with the module-level two-state model (the
+     * Logging module's per-module profile tabs): a profile is only ever
+     * compared against its saved (on-disk) content — there is no applied
+     * comparison baseline and no initialization snapshot in this scope.
+     * <pre>
+     *   editor = saved → SAVED
+     *   editor != saved → UNSAVED
+     * </pre>
+     *
+     * @param editorValue the value currently in the row's editor (may be null)
+     * @param savedValue  the selected profile's saved (on-disk) value (may be null)
+     * @return the row's derived {@link RowState} (one of {@link RowState#SAVED},
+     *         {@link RowState#UNSAVED})
+     */
+    public static RowState resolveTwoState(String editorValue, String savedValue) {
+        return normalize(editorValue).equals(normalize(savedValue))
+                ? RowState.SAVED
+                : RowState.UNSAVED;
+    }
 }

@@ -1363,6 +1363,39 @@ class ModuleLoggingProfilePanelTest {
                 "the band renderer is swapped back to the original when the search clears");
     }
 
+    @Test
+    @DisplayName("a search hit that occurs twice in one row counts as two matches (the console occurrence model)")
+    void searchCountsEveryOccurrenceInARow() {
+        ModuleLoggingProfilePanel panel = newPanel();
+        onEdt(panel::enableSearch);
+        List<SearchMatchPanel> searches = findAll(panel, SearchMatchPanel.class);
+        assertFalse(searches.isEmpty(), "the search box is present after enableSearch");
+
+        // Add a row whose NAME carries the query twice ("node.node"); no default
+        // row or value contains "node", so the only matches are the two name hits
+        // in this single row.
+        final String key = "test.node.node";
+        onEdt(() -> {
+            findAddKeyInput(panel).setText(key);
+            findKeyValueInput(panel).setText("free text");
+            findButtonByTooltip(panel, "Add key").doClick();
+        });
+
+        onEdt(() -> searches.get(0).setSearchText("node"));
+        final String[] indicator = new String[1];
+        onEdt(() -> indicator[0] = searches.get(0).getMatchIndicatorText());
+        assertEquals("1/2", indicator[0],
+                "a row carrying the query twice counts as TWO matches (the console occurrence model), not one");
+
+        // The next chevron steps to the second occurrence of the same row.
+        final String[] afterNext = new String[1];
+        onEdt(() -> {
+            searches.get(0).getNextMatchButton().doClick();
+            afterNext[0] = searches.get(0).getMatchIndicatorText();
+        });
+        assertEquals("2/2", afterNext[0], "the next chevron advances to the second occurrence");
+    }
+
     /**
      * The text component carrying the value of the given row: a plain text
      * field, or the EDITOR TEXT of the row's editable combo (the non-level
@@ -1574,6 +1607,47 @@ class ModuleLoggingProfilePanelTest {
         JLabel applied = (JLabel) renderer.getListCellRendererComponent(list, appliedEntry, -1, false, false);
         assertNotNull(applied.getIcon(), "the applied profile shows the check icon");
         assertEquals(GuiColors.getApplied(), applied.getForeground(), "the applied profile is painted green");
+    }
+
+    @Test
+    @DisplayName("combo renderer: the selected profile is saved (yellow) — also while highlighted; applied stays green while highlighted")
+    void comboRendererPaintsSelectedProfileSavedEvenWhileHighlighted() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "selected-saved-color-" + System.nanoTime();
+        Properties initial = new Properties();
+        initial.setProperty("test.handler", "saved.handler");
+        repo.create("test-mod", name, initial);
+        repo.setApplied("test-mod", null);
+        try {
+            ModuleLoggingProfilePanel panel = newPanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(name));
+
+            @SuppressWarnings("unchecked")
+            ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
+            JList<String> list = new JList<>();
+            JLabel unselected = (JLabel) renderer.getListCellRendererComponent(list, name, -1, false, false);
+            assertEquals(GuiColors.getSaved(), unselected.getForeground(),
+                    "the selected (loaded) profile is painted saved (yellow)");
+
+            JList<String> options = new JList<>();
+            JLabel highlighted = (JLabel) renderer.getListCellRendererComponent(options, name, -1, true, false);
+            assertEquals(GuiColors.getSaved(), highlighted.getForeground(),
+                    "the selected profile keeps its saved (yellow) color while highlighted");
+            assertEquals(options.getSelectionBackground(), highlighted.getBackground(),
+                    "the highlighted selected profile keeps the normal selection background");
+
+            // The applied profile (the virtual "Default" entry — the module
+            // marker is cleared above) keeps its green status color while
+            // highlighted too (the database/Sqlite convention).
+            JLabel appliedHighlighted = (JLabel) renderer.getListCellRendererComponent(
+                    options, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY, -1, true, false);
+            assertEquals(GuiColors.getApplied(), appliedHighlighted.getForeground(),
+                    "the applied profile keeps its applied (green) color while highlighted");
+        } finally {
+            repo.setApplied("test-mod", null);
+            cleanupProfiles(name);
+        }
     }
 
     @Test

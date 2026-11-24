@@ -1784,7 +1784,9 @@ public class JdbcConfigurationPanel extends JPanel {
      * applied baseline value is painted applied (green), the one equal to the
      * saved baseline value saved (yellow) — so the user can identify at a
      * glance which entry the node runs with and which one is recorded on
-     * disk. The highlighted (selected) entry keeps its contrast.
+     * disk. The applied / saved status colors persist while the entry is
+     * highlighted by the mouse; only the background follows the selection
+     * state.
      */
     private <T> void installStateRenderer(JComboBox<T> combo,
             Function<T, String> itemValue,
@@ -1817,9 +1819,14 @@ public class JdbcConfigurationPanel extends JPanel {
                     if (comp instanceof JComponent swingComponent) {
                         swingComponent.setToolTipText("Status: " + stateDisplayName(state));
                     }
-                    if (!isSelected && applied != null && v.equals(applied)) {
+                    // The applied (green) / saved (yellow) status colors persist
+                    // while the entry is highlighted by the mouse (isSelected):
+                    // only the background follows the selection state, so the
+                    // user always sees which entry the node runs with and which
+                    // one is recorded on disk.
+                    if (applied != null && v.equals(applied)) {
                         comp.setForeground(GuiColors.getApplied());
-                    } else if (!isSelected && saved != null && v.equals(saved)) {
+                    } else if (saved != null && v.equals(saved)) {
                         comp.setForeground(GuiColors.getSaved());
                     }
                 }

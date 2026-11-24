@@ -50,7 +50,7 @@ public abstract class ModuleLoggingProfile implements ProfileModule {
     /**
      * Returns a human-readable display name for this module.
      *
-     * @return Display name shown in the GUI (e.g., "Signum Node", "Database Engine")
+     * @return Display name shown in the GUI (e.g., "Node", "Database Engine")
      */
     public abstract String getDisplayName();
 

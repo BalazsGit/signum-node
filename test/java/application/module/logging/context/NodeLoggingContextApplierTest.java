@@ -2,6 +2,7 @@ package application.module.logging.context;
 
 import application.module.logging.LoggingProfileRepository;
 import application.module.logging.appender.ProfileConsoleAppender;
+import application.utils.config.ModuleIds;
 import application.utils.logging.ConsoleLimits;
 import application.utils.logging.ProfileLogger;
 import application.utils.logging.event.LogEvent;
@@ -163,23 +164,24 @@ class NodeLoggingContextApplierTest {
     }
 
     @Test
-    @DisplayName("global layers: the SYSTEM L1 (conf/system/logging/default.properties) overlays the node L1")
+    @DisplayName("global layers: the ASSIGNED system profile overlays the node L1")
     void loadGlobalLayers_systemL1Wins() throws Exception {
         // node L1: global class at WARN, node level FINE
         writeL1(props("org.example.Gui.level", "WARN", "node.level", "FINE"));
-        // system L1: the same global class at ERROR (system scope has priority)
-        Path systemL1 = application.utils.config.LoggingPaths.systemL1File(confRoot.toString());
-        Files.createDirectories(systemL1.getParent());
-        try (var w = Files.newBufferedWriter(systemL1)) {
-            props("org.example.Gui.level", "ERROR").store(w, "system L1 test layer");
-        }
+        // system L1: the ASSIGNED system profile (via the applied marker,
+        // conf/system/logging/profile.json) — the same global class at ERROR
+        // (system scope has priority). No fixed default.properties is involved.
+        final LoggingProfileRepository repo = new LoggingProfileRepository(confRoot.toString());
+        final String systemProfile = "system-applied-" + profile;
         try {
+            repo.create(ModuleIds.SYSTEM, systemProfile, props("org.example.Gui.level", "ERROR"));
+            repo.setApplied(ModuleIds.SYSTEM, systemProfile);
             NodeLoggingConfigResolver.Layers layers =
                     NodeLoggingContextApplier.loadGlobalLayers(confRoot);
             NodeLoggingConfigResolver.Resolved resolved = NodeLoggingConfigResolver.resolve(layers,
                     NodeLoggingContextApplier.defaultFileLogDir(confRoot));
             assertEquals("ERROR", resolved.globalLoggerLevels.get("org.example.Gui"),
-                    "the system L1 must win over the node L1 for global-scope keys");
+                    "the assigned system profile must win over the node L1 for global-scope keys");
             assertEquals("DEBUG", resolved.nodeRootLevel,
                     "the node L1 still drives the node root level (FINE -> DEBUG)");
             // the NODE pipeline must NOT see the system L1 (node scope only)
@@ -190,7 +192,8 @@ class NodeLoggingContextApplierTest {
             assertEquals("WARN", nodeResolved.globalLoggerLevels.get("org.example.Gui"),
                     "the node pipeline resolves only from the node L1 (no system L1 leak)");
         } finally {
-            Files.deleteIfExists(systemL1);
+            repo.setApplied(ModuleIds.SYSTEM, null);
+            repo.delete(ModuleIds.SYSTEM, systemProfile);
         }
     }
 

@@ -91,19 +91,30 @@ public class LoggingPanel extends JPanel {
      * Builds the composite tab content for a module: an inner {@link JTabbedPane} with a
      * "Logging Profiles" sub-tab (profile CRUD) and an "Assignments" sub-tab (the
      * node-profile → logging-profile associations for this module).
+     * <p>
+     * The profile panels run in the two-state module mode (see
+     * {@link ModuleLoggingProfilePanel}): a module logging profile is a definition
+     * only — it has no Apply concept, no applied state and no init state, so the
+     * rows carry only the Unsaved / Saved states. The node profile logging tab
+     * ({@code NodeLoggingPanel}) and the system tab ({@link SystemLoggingPanel})
+     * are separate, full-state panels and keep their own four-state value model
+     * (runtime no-restart Apply + check-icon assignment).
      *
      * @param provider the module's logging provider
      * @return the composite tab component
      */
     private JComponent buildModuleTab(ModuleLoggingProvider provider) {
         // The system context is a single context: it has no node-profile →
-        // logging-profile associations, so its tab carries only the "Logging
-        // Profiles" panel (no "Assignments" sub-tab) — decision D5 / §5.
+        // logging-profile associations, so its tab is the dedicated
+        // {@link SystemLoggingPanel} — the same four-state value model, runtime
+        // (no-restart) Apply and check-icon assignment as the node profile logging
+        // tab, but for the single global (system) logging context (no
+        // "Assignments" sub-tab).
         if (ModuleIds.SYSTEM.equals(provider.getModuleId())) {
-            return new ModuleLoggingProfilePanel(context, provider);
+            return new SystemLoggingPanel(provider);
         }
         JTabbedPane inner = new JTabbedPane();
-        inner.addTab("Logging Profiles", new ModuleLoggingProfilePanel(context, provider));
+        inner.addTab("Logging Profiles", new ModuleLoggingProfilePanel(context, provider, true));
         AssignmentPanel assignmentsPanel = new AssignmentPanel(context, provider);
         assignmentPanels.put(provider.getModuleId(), assignmentsPanel);
         inner.addTab("Assignments", assignmentsPanel);

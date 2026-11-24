@@ -84,6 +84,7 @@ result
 /conf/node/logging/runtime/
 /conf/logging-runtime/
 /conf/test-mod/
+/conf/test-mod-2state/
 /conf/node/logging/default.properties
 
 # Local analysis notes (local development artifacts)

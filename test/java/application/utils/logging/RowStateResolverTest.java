@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Unit tests for {@link RowStateResolver} (the headless, pure derivation of a
@@ -114,6 +115,49 @@ class RowStateResolverTest {
         @DisplayName("an empty editor value against a non-empty saved baseline is UNSAVED")
         void emptyEditorAgainstSavedIsUnsaved() {
             assertEquals(RowState.UNSAVED, RowStateResolver.resolve("", "INFO", "INFO"));
+        }
+    }
+
+    // ------------------------ The two-state module model ------------------------
+
+    @Nested
+    @DisplayName("Two-state module derivation (saved vs unsaved only)")
+    class TwoStateTests {
+
+        @Test
+        @DisplayName("editor == saved → SAVED")
+        void savedWhenEditorMatchesSaved() {
+            assertEquals(RowState.SAVED, RowStateResolver.resolveTwoState("INFO", "INFO"));
+            assertEquals(RowState.SAVED, RowStateResolver.resolveTwoState(null, null));
+            assertEquals(RowState.SAVED, RowStateResolver.resolveTwoState(null, ""));
+        }
+
+        @Test
+        @DisplayName("editor != saved → UNSAVED")
+        void unsavedWhenEditorDiffersFromSaved() {
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveTwoState("FINE", "INFO"));
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveTwoState(null, "INFO"));
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveTwoState("", "INFO"));
+        }
+
+        @Test
+        @DisplayName("the comparison is normalized (trimmed, null = empty)")
+        void twoStateComparisonIsTrimmed() {
+            assertEquals(RowState.SAVED, RowStateResolver.resolveTwoState("INFO ", "INFO"));
+            assertEquals(RowState.SAVED, RowStateResolver.resolveTwoState("INFO", "  INFO  "));
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveTwoState("FINE ", "INFO"));
+        }
+
+        @Test
+        @DisplayName("only the SAVED / UNSAVED states are ever derived")
+        void onlyTwoStatesReachable() {
+            for (String editor : new String[]{null, "", "INFO", "FINE", "INFO "}) {
+                for (String saved : new String[]{null, "", "INFO", "FINE", "INFO "}) {
+                    RowState state = RowStateResolver.resolveTwoState(editor, saved);
+                    assertTrue(state == RowState.SAVED || state == RowState.UNSAVED,
+                            "the two-state model derives only SAVED / UNSAVED, got " + state);
+                }
+            }
         }
     }
 }

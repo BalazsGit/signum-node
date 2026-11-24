@@ -550,7 +550,10 @@ public class AppearancePanel extends JPanel {
      * Profile combo renderer: the profile currently LOADED (applied) for this
      * appearance is painted in the applied (green) color with a leading check
      * icon — the SAME color scheme the module logging profile combo uses —
-     * so the active profile is recognizable at a glance.
+     * so the active profile is recognizable at a glance. The green status
+     * color stays visible even while the item is highlighted by the mouse in
+     * the open dropdown (the database/Sqlite profile combo convention): only
+     * the background follows the selection state.
      * <p>
      * Extends {@link DefaultListCellRenderer} (the L&F-standard cell renderer)
      * rather than a plain {@link JLabel}: the combo measures its size through
@@ -578,7 +581,11 @@ public class AppearancePanel extends JPanel {
             if (applied) {
                 setIcon(appliedIcon);
                 setIconTextGap(4);
-                setForeground(isSelected ? list.getSelectionForeground() : GuiColors.getApplied());
+                // The applied (green) status color is applied in BOTH the
+                // selected and the unselected state — it stays visible even
+                // while the item is highlighted in the open dropdown (only the
+                // background follows the selection state).
+                setForeground(GuiColors.getApplied());
             } else {
                 setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
             }

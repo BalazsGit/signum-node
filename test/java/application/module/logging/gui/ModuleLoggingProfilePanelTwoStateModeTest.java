@@ -1,0 +1,403 @@
+package application.module.logging.gui;
+
+import application.module.logging.LoggingProfileRepository;
+import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.GuiColors;
+import application.utils.logging.ModuleLoggingProfile;
+import application.utils.logging.ModuleLoggingProvider;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JTextField;
+import javax.swing.ListCellRenderer;
+import javax.swing.SwingUtilities;
+import java.awt.Component;
+import java.awt.Container;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Tests for the {@link ModuleLoggingProfilePanel} in the TWO-STATE MODULE MODE
+ * (the {@code (context, provider, true)} constructor — the construction mode of
+ * the {@link LoggingPanel} module tabs, where a logging profile is a definition
+ * only: no Apply button, no applied marker read or write, no initialization
+ * snapshot, and only the UNSAVED / SAVED row states).
+ * <p>
+ * Headless-safe: construction and inspection are pumped on the EDT, mirroring
+ * {@link ModuleLoggingProfilePanelTest}. Test profiles are created in the
+ * runtime conf root under a dedicated test module id and cleaned up in
+ * {@code finally} blocks (self-cleaning, like the core panel tests).
+ * </p>
+ */
+@DisplayName("ModuleLoggingProfilePanel two-state module mode Tests")
+class ModuleLoggingProfilePanelTwoStateModeTest {
+
+    private static final String MODULE = "test-mod-2state";
+
+    private static void onEdt(Runnable action) {
+        try {
+            SwingUtilities.invokeAndWait(action);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static ModuleLoggingProfilePanel newTwoStatePanel() {
+        final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
+        onEdt(() -> holder[0] = new ModuleLoggingProfilePanel(null, new TestProvider(), true));
+        return holder[0];
+    }
+
+    private static ModuleLoggingProfilePanel newFullModePanel() {
+        final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
+        onEdt(() -> holder[0] = new ModuleLoggingProfilePanel(null, new TestProvider(), false));
+        return holder[0];
+    }
+
+    /** The first JButton whose tooltip contains the given text (may be null). */
+    private static JButton findButtonByTooltip(Container root, String part) {
+        for (int i = 0; i < root.getComponentCount(); i++) {
+            Component child = root.getComponent(i);
+            if (child instanceof JButton button
+                    && button.getToolTipText() != null
+                    && button.getToolTipText().contains(part)) {
+                return button;
+            }
+            if (child instanceof Container) {
+                JButton found = findButtonByTooltip((Container) child, part);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** All JCheckBoxes in the component tree (depth-first). */
+    private static List<JCheckBox> allCheckBoxes(Container root) {
+        List<JCheckBox> out = new ArrayList<>();
+        collectCheckBoxes(root, out);
+        return out;
+    }
+
+    private static void collectCheckBoxes(Container c, List<JCheckBox> out) {
+        for (Component child : c.getComponents()) {
+            if (child instanceof JCheckBox box) {
+                out.add(box);
+            }
+            if (child instanceof Container) {
+                collectCheckBoxes((Container) child, out);
+            }
+        }
+    }
+
+    /**
+     * The row label of the given row: the label whose base text (the unsaved
+     * star and the "(=...)" initial-value annotation stripped) equals the given label.
+     */
+    private static JLabel findRowLabel(Container root, String baseText) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof JLabel label && baseText.equals(baseLabelText(label.getText()))) {
+                return label;
+            }
+            if (child instanceof Container) {
+                JLabel found = findRowLabel((Container) child, baseText);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The label text with the trailing unsaved star and "(=...)" annotation stripped. */
+    private static String baseLabelText(String text) {
+        if (text == null) {
+            return "";
+        }
+        String base = text.endsWith(" *") ? text.substring(0, text.length() - 2) : text;
+        int paren = base.indexOf(" (=");
+        if (paren >= 0) {
+            base = base.substring(0, paren);
+        }
+        return base;
+    }
+
+    /** The editor component right of the given row label (unwraps the row's value cell). */
+    private static JComponent editorAfterLabel(Container root, String label) {
+        for (int i = 0; i < root.getComponentCount(); i++) {
+            Component child = root.getComponent(i);
+            if (child instanceof JLabel && label.equals(baseLabelText(((JLabel) child).getText()))
+                    && i + 1 < root.getComponentCount()) {
+                JComponent next = (JComponent) root.getComponent(i + 1);
+                if (next instanceof Container cell) {
+                    for (Component inner : cell.getComponents()) {
+                        if (inner instanceof JComboBox || inner instanceof JTextField) {
+                            return (JComponent) inner;
+                        }
+                    }
+                }
+                return next;
+            }
+            if (child instanceof Container) {
+                JComponent found = editorAfterLabel((Container) child, label);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Test
+    @DisplayName("the toolbar has no Apply button (Save, Rename, Refresh, Delete, Help stay)")
+    void toolbarHasNoApplyButton() {
+        ModuleLoggingProfilePanel panel = newTwoStatePanel();
+        assertNull(findButtonByTooltip(panel, "Apply<br>"),
+                "the two-state module mode has no Apply button");
+        assertNotNull(findButtonByTooltip(panel, "Save<br>"), "the Save button stays");
+        assertNotNull(findButtonByTooltip(panel, "Rename Profile<br>"), "the Rename button stays");
+        assertNotNull(findButtonByTooltip(panel, "Refresh<br>"), "the Refresh button stays");
+        assertNotNull(findButtonByTooltip(panel, "Delete<br>"), "the Delete button stays");
+        assertNotNull(findButtonByTooltip(panel, "Help<br>"), "the Help button stays");
+
+        // Sanity: the full-mode panel (the default constructor) still carries Apply.
+        ModuleLoggingProfilePanel fullMode = newFullModePanel();
+        assertNotNull(findButtonByTooltip(fullMode, "Apply<br>"),
+                "the full-mode panel keeps the Apply button");
+    }
+
+    @Test
+    @DisplayName("rows carry only the Saved / Unsaved states: edit → Unsaved, revert → Saved")
+    void rowsCarryOnlySavedAndUnsavedStates() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "two-state-row-" + System.nanoTime();
+        Properties seed = new Properties();
+        seed.setProperty("test.handler", "custom.handler");
+        repo.create(MODULE, name, seed);
+        try {
+            ModuleLoggingProfilePanel panel = newTwoStatePanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(name));
+
+            // A freshly loaded profile matches its saved content: the row label
+            // is painted in the saved color and carries no star.
+            JLabel levelLabel = findRowLabel(panel, "test.level");
+            assertNotNull(levelLabel, "the level row label is present");
+            assertEquals(GuiColors.getSaved(), levelLabel.getForeground(),
+                    "a loaded (saved) row is painted in the saved color");
+            assertFalse(levelLabel.getText().endsWith("*"), "a saved row carries no star");
+
+            // A live edit makes the row unsaved: the unsaved color + the trailing star.
+            JComboBox<?> level = (JComboBox<?>) editorAfterLabel(panel, "test.level");
+            assertNotNull(level, "the level row editor is present");
+            onEdt(() -> level.setSelectedItem("DEBUG"));
+            assertEquals(GuiColors.getUnsaved(), levelLabel.getForeground(),
+                    "an edited row is painted in the unsaved color");
+            assertTrue(levelLabel.getText().endsWith("*"),
+                    "an edited row carries the trailing star; got: " + levelLabel.getText());
+
+            // Reverting to the saved value brings the row back to Saved.
+            onEdt(() -> level.setSelectedItem("INFO"));
+            assertEquals(GuiColors.getSaved(), levelLabel.getForeground(),
+                    "reverting to the saved value restores the saved color");
+            assertFalse(levelLabel.getText().endsWith("*"), "the star disappears on revert");
+        } finally {
+            cleanupProfiles(name);
+        }
+    }
+
+    @Test
+    @DisplayName("'Show values' shows only the Unsaved and Saved checkboxes")
+    void showValuesFilterShowsOnlyTwoCheckboxes() {
+        ModuleLoggingProfilePanel panel = newTwoStatePanel();
+        Map<String, JCheckBox> byText = new java.util.LinkedHashMap<>();
+        for (JCheckBox box : allCheckBoxes(panel)) {
+            byText.put(box.getText(), box);
+        }
+        String debug = byText.entrySet().stream()
+                .map(e -> e.getKey() + "=" + e.getValue().isVisible())
+                .reduce((a, b) -> a + ", " + b).orElse("none");
+        assertTrue(byText.containsKey("Unsaved") && byText.get("Unsaved").isVisible(),
+                "the Unsaved checkbox is shown; actual: " + debug);
+        assertTrue(byText.containsKey("Saved") && byText.get("Saved").isVisible(),
+                "the Saved checkbox is shown; actual: " + debug);
+        assertTrue(!byText.containsKey("Unsaved Applied") || !byText.get("Unsaved Applied").isVisible(),
+                "the Unsaved Applied checkbox is not shown; actual: " + debug);
+        assertTrue(!byText.containsKey("Unsaved Init") || !byText.get("Unsaved Init").isVisible(),
+                "the Unsaved Init checkbox is not shown; actual: " + debug);
+        assertTrue(!byText.containsKey("Saved Init") || !byText.get("Saved Init").isVisible(),
+                "the Saved Init checkbox is not shown; actual: " + debug);
+        assertTrue(!byText.containsKey("Saved Applied") || !byText.get("Saved Applied").isVisible(),
+                "the Saved Applied checkbox is not shown; actual: " + debug);
+    }
+
+    @Test
+    @DisplayName("the profile menu has no applied check, even while the module marker points to a profile")
+    void profileMenuHasNoAppliedCheckEvenWithMarker() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "two-state-applied-" + System.nanoTime();
+        repo.create(MODULE, name, new Properties());
+        repo.setApplied(MODULE, name); // a stale marker from before the simplification
+        try {
+            ModuleLoggingProfilePanel panel = newTwoStatePanel();
+            assertNull(panel.appliedProfileName(),
+                    "the two-state module mode keeps no applied profile name (the marker is not read)");
+
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(name));
+            @SuppressWarnings("unchecked")
+            ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
+            JList<String> list = new JList<>();
+            JLabel cell = (JLabel) renderer.getListCellRendererComponent(list, name, -1, false, false);
+            assertNull(cell.getIcon(), "no applied check icon in the two-state module mode");
+            // The loaded (selected) profile keeps the saved (yellow) status color —
+            // also while highlighted (the database/Sqlite convention).
+            assertEquals(GuiColors.getSaved(), cell.getForeground(),
+                    "the selected profile is painted in the saved color");
+            JList<String> options = new JList<>();
+            JLabel highlighted = (JLabel) renderer.getListCellRendererComponent(options, name, -1, true, false);
+            assertEquals(GuiColors.getSaved(), highlighted.getForeground(),
+                    "the selected profile keeps the saved color while highlighted");
+        } finally {
+            repo.setApplied(MODULE, null);
+            cleanupProfiles(name);
+        }
+    }
+
+    @Test
+    @DisplayName("the default selection is the first listed profile — no applied pre-selection")
+    void defaultSelectionIsFirstListedProfileEvenWithMarker() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String first = "two-state-aaa-" + System.nanoTime();
+        String second = "two-state-zzz-" + System.nanoTime();
+        repo.create(MODULE, first, new Properties());
+        repo.create(MODULE, second, new Properties());
+        repo.setApplied(MODULE, second); // the marker points at the LAST profile
+        try {
+            ModuleLoggingProfilePanel panel = newTwoStatePanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            assertEquals(first, (String) combo.getSelectedItem(),
+                    "the first listed profile is selected by default (never the applied marker)");
+        } finally {
+            repo.setApplied(MODULE, null);
+            cleanupProfiles(first, second);
+        }
+    }
+
+    @Test
+    @DisplayName("the value combo's dropdown offers only the current and the saved baseline")
+    void valueComboDropdownOffersOnlySavedBaseline() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "two-state-combo-" + System.nanoTime();
+        Properties seed = new Properties();
+        seed.setProperty("test.handler", "saved.handler");
+        repo.create(MODULE, name, seed);
+        try {
+            ModuleLoggingProfilePanel panel = newTwoStatePanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(name)); // the load re-evaluates and rebuilds the models
+
+            // The editable text row's dropdown must offer the current (== saved)
+            // value only — no init, no applied baseline in the two-state module
+            // mode (full mode would add the built-in default as the applied
+            // fallback here).
+            JComboBox<?> handler = (JComboBox<?>) editorAfterLabel(panel, "test.handler");
+            assertNotNull(handler, "the handler row editor is present");
+            List<String> items = new ArrayList<>();
+            for (int i = 0; i < handler.getItemCount(); i++) {
+                items.add((String) handler.getItemAt(i));
+            }
+            assertTrue(items.contains("saved.handler"), "the saved baseline is offered; got: " + items);
+            assertFalse(items.contains("java.util.logging.ConsoleHandler"),
+                    "the built-in default (the full-mode applied fallback) is NOT offered; got: " + items);
+        } finally {
+            cleanupProfiles(name);
+        }
+    }
+
+    @Test
+    @DisplayName("Save persists the editor state to the selected profile (CRUD is untouched)")
+    void savePersistsEditorState() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "two-state-save-" + System.nanoTime();
+        Properties seed = new Properties();
+        seed.setProperty("test.handler", "before.handler");
+        repo.create(MODULE, name, seed);
+        try {
+            ModuleLoggingProfilePanel panel = newTwoStatePanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(name));
+
+            JComboBox<?> handler = (JComboBox<?>) editorAfterLabel(panel, "test.handler");
+            assertNotNull(handler, "the handler row editor is present");
+            onEdt(() -> {
+                JComponent editorComponent = (JComponent) handler.getEditor().getEditorComponent();
+                ConfigurationUtils.findEditorTextField(editorComponent).setText("after.handler");
+            });
+            JButton save = findButtonByTooltip(panel, "Save<br>");
+            assertNotNull(save, "the Save button is present");
+            assertTrue(save.isEnabled(), "the Save button is enabled while there are unsaved changes");
+            onEdt(save::doClick);
+
+            Properties saved = repo.loadProps(MODULE, name);
+            assertEquals("after.handler", saved.getProperty("test.handler"),
+                    "the edited value is persisted by Save");
+        } finally {
+            cleanupProfiles(name);
+        }
+    }
+
+    static final class TestProvider extends ModuleLoggingProvider {
+        @Override
+        public ModuleLoggingProfile getProfile() {
+            return new ModuleLoggingProfile() {
+                @Override
+                public String getModuleId() {
+                    return MODULE;
+                }
+
+                @Override
+                public String getDisplayName() {
+                    return "Two-State Test Module";
+                }
+
+                @Override
+                public String getDescription() {
+                    return "test provider (two-state module mode)";
+                }
+
+                @Override
+                public Map<String, String> getDefaults() {
+                    return Map.of(
+                            "test.level", "INFO",
+                            "test.handler", "java.util.logging.ConsoleHandler");
+                }
+            };
+        }
+    }
+
+    private static void cleanupProfiles(String... names) {
+        for (String profile : names) {
+            try {
+                new LoggingProfileRepository().delete(MODULE, profile);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+}

@@ -259,6 +259,17 @@ class AppearancePanelTest {
                 "the applied profile must carry the leading check icon like the logging combo");
         assertEquals(GuiColors.getApplied(), cell.getForeground(),
                 "the applied profile must be painted in the applied color like the logging combo");
+
+        // The applied (green) status color stays visible even while the item
+        // is highlighted by the mouse in the open dropdown (the profile combo
+        // convention): only the background follows the selection state.
+        JList<String> options = new JList<>(new String[] { appliedName });
+        JLabel highlighted = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                options, appliedName, 0, true, false));
+        assertEquals(GuiColors.getApplied(), highlighted.getForeground(),
+                "the applied profile keeps its applied color while highlighted");
+        assertEquals(options.getSelectionBackground(), highlighted.getBackground(),
+                "the highlighted applied profile keeps the normal selection background");
     }
 
     /** Recursively finds the profile-toolbar help button (tooltip contains the marker). */

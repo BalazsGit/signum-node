@@ -6,20 +6,39 @@ import application.module.logging.LoggingProfileRepository;
 import application.module.node.NodeModule;
 import application.module.node.Signum;
 import application.module.node.logging.NodeLoggingProvider;
+import application.module.node.logging.NodeLoggingStateResolver;
 import application.utils.config.ModuleIds;
+import application.utils.gui.GuiConstants;
 import application.utils.logging.NodeLoggerRegistry;
 import application.utils.logging.ProfileLogger;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
+import application.utils.gui.IconFontCache;
+import application.utils.logging.RowState;
+import jiconfont.icons.font_awesome.FontAwesome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.swing.BorderFactory;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.Icon;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.event.ListDataEvent;
+import javax.swing.event.ListDataListener;
+import java.awt.Component;
 import java.awt.FlowLayout;
-import java.util.Map;
+import java.awt.event.MouseListener;
+import java.awt.event.MouseMotionAdapter;
+import java.awt.event.MouseMotionListener;
+import java.awt.event.MouseEvent;
+import java.util.Properties;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -35,9 +54,45 @@ import java.util.function.Supplier;
  * {@code LoggingProfileRepository} (module {@code node}) at {@code ./conf/node/logging/}, exactly
  * where the legacy {@code LoggerConfigurationPanel} stored profiles.</p>
  *
+ * <h3>Row state model (the node profile logging's own four states)</h3>
+ * <p>
+ * Unlike the generic module logging tab, this panel keeps NO initialization
+ * snapshot and derives each row with the node configuration panel's four-state
+ * value model ({@link NodeLoggingStateResolver}, the same matrix as
+ * {@code ProfileValueState}):
+ * </p>
+ * <ul>
+ *   <li><b>Unsaved</b> — the editor differs from the selected profile's saved content;</li>
+ *   <li><b>Saved</b> — the editor matches the saved content and is not what the running node has;</li>
+ *   <li><b>Unsaved applied</b> — the editor differs from the saved content but the running node has this value;</li>
+ *   <li><b>Saved applied</b> — the editor matches the saved content and the running node has it.</li>
+ * </ul>
+ * <p>
+ * The applied comparison baseline is the on-disk content of the node profile's
+ * effective logging profile (the per-node assignment, or the built-in default
+ * while unassigned) — the same disk-based reference the node configuration
+ * panel uses, independent of the node process state (a stopped node keeps its
+ * last/next configuration as the comparison reference). The saved baseline is
+ * always the selected profile's current on-disk content (re-read on every
+ * profile switch). The init-state rows and filter checkboxes of the core are
+ * hidden — the init states are unreachable here.
+ * </p>
+ *
+ * <h3>Assignment (the check icon of the profile menu)</h3>
+ * <p>
+ * When bound to a node profile, the profile menu renders an assignment check
+ * per profile: a green check means the profile is this node profile's logging
+ * assignment (the SSOT stays {@code conf/node/profiles.json} via
+ * {@link LoggingAssignmentStore}); a gray circle means it is not. Clicking the
+ * icon zone toggles the assignment (without changing the selection) and
+ * auto-applies: a running node is reconfigured live (no restart), a stopped
+ * node keeps its previous configuration until its next start.
+ * </p>
+ *
  * <p>Construct on the EDT (the host panels already do).</p>
  *
  * @see ModuleLoggingProfilePanel
+ * @see NodeLoggingStateResolver
  * @see LoggerConfigurationPanel
  */
 public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
@@ -63,6 +118,49 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
      */
     private final String nodeProfileName;
 
+    /**
+     * The host's live-apply action (no restart — reconfigures the running
+     * node's logging context in place, normalizes a stopped node); may be
+     * null when the panel is used standalone.
+     */
+    private final Runnable applyAction;
+
+    /** The check-icon press hook bound to the popup list (rebound on L&F changes). */
+    private MouseListener boundAssignmentIconClickAdapter;
+
+    /** The popup list {@link #boundAssignmentIconClickAdapter} is bound to (null while unbound). */
+    private JList<?> boundAssignmentIconClickList;
+
+    /**
+     * The check-icon press hook bound to the COLLAPSED profile combo (so the
+     * assignment can be toggled without opening the dropdown); it pairs with the
+     * hand-cursor motion listener {@link #boundCollapsedComboToggleMotion}. Both
+     * are re-bound on every popup show to survive an L&F recreation of the combo's
+     * UI (which re-installs its own mouse listener).
+     */
+    private MouseListener boundCollapsedComboToggleHook;
+
+    /** The hand-cursor motion listener {@link #boundCollapsedComboToggleHook} pairs with. */
+    private MouseMotionListener boundCollapsedComboToggleMotion;
+
+    /**
+     * The combo-model listener that hides the profile selector while no logging
+     * profiles exist (see {@link #bindProfileComboEmptyState}); null while unbound.
+     */
+    private ListDataListener profileComboEmptyStateListener;
+
+    /**
+     * The editor values pushed to the running node by the last runtime Apply
+     * (null while the node's effective profile still follows the assignment).
+     * While set, {@link #refreshAppliedMarker()} keeps THIS as the applied
+     * comparison baseline instead of re-resolving from the node's assigned
+     * profile, so the four-state coloring reflects the live node (a saved row
+     * reads saved-applied, a dirty row reads unsaved-applied). Cleared when the
+     * assignment changes via the check icon — the node then runs the newly
+     * assigned profile again.
+     */
+    private Properties runtimeAppliedValues;
+
     /** Node-logging help text (HTML), rendered in the compact {@code HelpDialog} frame. */
     private static final String NODE_HELP_HTML =
             "<html><body style='width: 500px'>"
@@ -70,25 +168,20 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             + "Each row is a key/value entry written to the node's JUL <b>Properties</b>. Rows with a "
             + "log level are dropdowns; others are free text (e.g. FileHandler limit/count)."
             + "<br><br>"
-            + "<b>Row colors</b> (node-logging):"
+            + "<b>Row colors</b> (node-logging, the same four states as the node configuration panel):"
             + "<ul>"
             + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved()) + "'>\u25A0 Unsaved:</font> "
             + "the value differs from the selected profile's saved content. Unsaved rows are additionally "
             + "marked with a trailing <b>*</b> star on their label (the same convention as the node configuration panel).</li>"
             + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved()) + "'>\u25A0 Saved:</font> "
-            + "saved in the selected profile, changed since this profile editor initialized, and not what the "
-            + "assigned profile is currently using.</li>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsavedInit()) + "'>\u25A0 Unsaved Init:</font> "
-            + "differs from both the selected profile's saved value and the assigned profile's value, but "
-            + "matches the value captured when this editor initialized.</li>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSavedInit()) + "'>\u25A0 Saved Init:</font> "
-            + "matches both the selected profile's saved values and the values captured when this editor "
-            + "initialized, but differs from this node profile's assigned logging baseline.</li>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied()) + "'>\u25A0 Applied:</font> "
-            + "what the runtime is currently using (the applied profile's values).</li>"
+            + "the value is saved in the selected profile, but the running node does not use it yet.</li>"
+            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsavedApplied()) + "'>\u25A0 Unsaved applied:</font> "
+            + "the value is NOT saved in the selected profile, but the running node currently uses it "
+            + "(a pending edit the node runs with).</li>"
+            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied()) + "'>\u25A0 Saved applied:</font> "
+            + "the value is saved in the selected profile AND it is what the running node uses.</li>"
             + "</ul>"
-            + "The \u201CShow values\u201D boxes filter rows by these states. Init-matching dropdown options use "
-            + "their configured init-state font color while keeping the normal dropdown background."
+            + "The \u201CShow values\u201D boxes filter rows by these states."
             + "<br><br>"
             + "<b>Apply</b> records this profile as the active logging profile for <i>this</i> node profile "
             + "(any unsaved changes are saved to the profile first). Pressing <b>Yes</b> in the confirmation "
@@ -98,6 +191,11 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             + "specific to this node profile — other node profiles keep their own assignment, and a newly "
             + "created node profile inherits the module's currently applied logging profile (or the built-in "
             + "'Default' profile while 'Default' is the applied one) as its default assignment."
+            + "<br><br>"
+            + "<b>Assignment (profile menu):</b> each profile carries a check icon — a green check means the "
+            + "profile is this node profile's logging assignment, a gray circle means it is not. Clicking the "
+            + "icon assigns / removes the assignment (without changing the selection) and applies it: a "
+            + "running node is reconfigured live, a stopped node picks it up at its next start."
             + "</body></html>";
 
     /**
@@ -158,40 +256,55 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
                             Supplier<String> linkedProfileSupplier) {
         super(new NodeLoggingProvider());
         this.nodeProfileName = nodeProfileName;
+        this.applyAction = applyAction;
 
-        // The applied profile of the NODE tab is the per-node assignment
+        // The applied reference of the NODE tab is the per-node assignment
         // (SSOT), not the shared module marker: override the core's applied
-        // resolution so the row-state "applied" baseline and the combo's
-        // applied marker follow this node's own profile.
+        // resolution so the row-state "applied" baseline follows this node's
+        // own profile. (Without an assignment the built-in default profile is
+        // the effective one — a concrete name is always resolved, so the core
+        // never falls back to the module marker.)
         if (nodeProfileName != null && !nodeProfileName.isBlank()) {
             setAppliedProfileNameSupplier(this::resolveNodeAppliedProfileName);
+            // The base constructor read the applied marker BEFORE this supplier was
+            // installed (it resolved the shared module marker), and a profile switch
+            // never re-reads it. Re-read it now so the row-state "applied" baseline
+            // follows THIS node's effective profile (the per-node assignment, or the
+            // built-in default while unassigned) — the value the four-state coloring
+            // compares the editor against.
+            refreshAppliedMarker();
         }
 
-        // Apply → record the per-node assignment (SSOT) then apply it LIVE to the
-        // running node (P2.4: no restart — the node context is reconfigured in place).
-        // (The core already persisted the shared module marker and showed the confirmation.)
+        // The node's four-state model keeps NO init snapshot: the init-state
+        // filter checkboxes of the core are unreachable here and hidden.
+        getSavedInitFilterCheckbox().setVisible(false);
+        getUnsavedInitFilterCheckbox().setVisible(false);
+
+        // Apply → push the selected profile's CURRENT values to the running node
+        // at runtime (no restart — the node context is reconfigured in place)
+        // WITHOUT saving and WITHOUT changing the assignment, and set the applied
+        // baseline to those pushed values (the rows re-color). The assignment itself
+        // is changed ONLY by the profile menu's check icon.
+        // (The core already showed the confirmation.)
         if (applyAction != null) {
             // The confirmation dialog must name the NODE PROFILE (not the module) and state
             // explicitly what pressing Yes will do — the core's module-centric default
             // message is misleading on this tab.
             setApplyConfirmationProvider((profileName, isDefault) -> nodeApplyMessage(profileName, isDefault));
-            setApplyHook(name -> {
-                persistPerNodeAssignment(name);
-                LOGGER.info("Node logging profile '{}' applied for node profile '{}' - applying live (no restart)",
-                        name, nodeProfileName);
-                applyAction.run();
-            });
+            setApplyHook(this::applyLoggingProfile);
         }
 
-        // Node-scoped Apply tooltip: this tab LINKS the profile to the node profile
-        // (the per-node assignment) and applies the profile's SAVED values — a running
-        // node picks the changes up immediately (its logging context is reconfigured
-        // in place, no restart); a stopped node is not started and picks them up at its
-        // next start. It does not set the module's applied reference, so the core's
-        // module-centric hover text is misleading here.
-        setApplyButtonTooltip(ConfigurationUtils.profileTooltip("Apply<br><br>Links the selected logging profile to this node profile and applies "
-                + "its saved values to the node. A running node applies the change immediately (no restart); "
-                + "a stopped node picks it up at the next start."));
+        // Node-scoped Apply tooltip: this tab applies the selected profile's
+        // CURRENT values to the running node at runtime — without saving and
+        // without changing the node's logging assignment. A running node applies
+        // the change immediately (its logging context is reconfigured in place,
+        // no restart); a stopped node is not started. Assigning a profile to this
+        // node profile is done with the check icon in the profile menu, so the
+        // core's module-centric hover text is misleading here.
+        setApplyButtonTooltip(ConfigurationUtils.profileTooltip("Apply<br><br>Applies the current logging levels of the selected profile "
+                + "to the running node at runtime - without saving and without changing the node's logging "
+                + "assignment. A running node applies the change immediately (no restart); a stopped node is "
+                + "not started. To assign a profile to this node profile, use the check icon in the profile menu."));
 
         // Optional "link to node profile" control.
         if (onLinkAction != null) {
@@ -200,11 +313,10 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
         // The FileHandler rows were registered AFTER the super-constructor's
         // initial profile load — reload the selected profile into the editor
-        // so the new rows show the selected profile's values (for the
-        // virtual "Default" entry: the reserved default file's content), not
-        // their registration defaults; the row states (the unsaved/saved/
-        // applied coloring and the "Show values" filters) are recomputed by
-        // the reload.
+        // so the new rows show the selected profile's values (for the reserved
+        // 'default' entry: the default profile's on-disk content), not their
+        // registration defaults; the row states (the unsaved/saved/applied
+        // coloring and the "Show values" filters) are recomputed by the reload.
         String selectedEntry = selectedProfileName();
         if (selectedEntry == null) {
             reevaluateRowStates();
@@ -213,10 +325,43 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         }
 
         // The applied profile is the menu's default selection: the per-node
-        // assignment (SSOT); without one, the virtual "Default" entry stands
-        // (the node runs with the built-in logging-default, and the shared
-        // module marker is NOT this tab's applied state).
+        // assignment (SSOT); without one, the reserved 'default' entry stands
+        // (the node runs with the built-in default, and the shared module
+        // marker is NOT this tab's applied state).
         selectAppliedProfileByDefault();
+
+        // Node-profile-bound: the profile menu carries the assignment check
+        // (green = this node profile's logging assignment, gray = not) —
+        // clicking the icon toggles the assignment without changing the
+        // selection and auto-applies it.
+        if (nodeProfileName != null && !nodeProfileName.isBlank()) {
+            getProfileCombo().setRenderer(new NodeAssignmentCellRenderer());
+            // The popup (and its list) is owned by the L&F's UI delegate and
+            // is recreated on a runtime Look-and-Feel change, so (re)bind the
+            // click handler on every popup show as well.
+            getProfileCombo().addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+                @Override
+                public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                    bindAssignmentIconClickHandler(getProfileCombo());
+                    bindCollapsedComboIconToggle(getProfileCombo());
+                }
+                @Override
+                public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) {
+                }
+                @Override
+                public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) {
+                }
+            });
+            bindAssignmentIconClickHandler(getProfileCombo());
+            // Also make the check icon on the COLLAPSED combo clickable (toggle the
+            // selected profile's assignment without opening the dropdown).
+            bindCollapsedComboIconToggle(getProfileCombo());
+        }
+
+        // With no created profile the collapsed selector would show a blank entry;
+        // hide it entirely (it reappears as soon as the first profile exists). This
+        // applies to standalone (unbound) panels as well.
+        bindProfileComboEmptyState(getProfileCombo());
 
         setHelpSupplier(() -> NODE_HELP_HTML);
 
@@ -243,8 +388,8 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
      * node profiles untouched, the new-node default rule) live in the Apply button tooltip and
      * the node help text instead of bloating the dialog.
      *
-     * @param profileName the profile name being applied (the virtual Default entry included)
-     * @param isDefault   whether the virtual "Default" entry is applied; kept for
+     * @param profileName the profile name being applied (the default entry included)
+     * @param isDefault   whether the default entry is applied; kept for
      *                    {@link ModuleLoggingProfilePanel.ApplyConfirmationProvider}
      *                    compatibility — the short message no longer special-cases it
      * @return the confirmation dialog message
@@ -252,19 +397,21 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
     String nodeApplyMessage(String profileName, boolean isDefault) {
         boolean bound = nodeProfileName != null && !nodeProfileName.isBlank();
         String target = bound ? "node profile '" + nodeProfileName + "'" : "the node";
-        return "Apply logging profile '" + profileName + "' to " + target + "?\n\n"
+        return "Apply the current values of logging profile '" + profileName + "' to " + target
+                + " (runtime only - not saved, assignment unchanged)?\n\n"
                 + (isBoundNodeRunning()
                         ? "The running node applies the change immediately — no restart is needed."
-                        : "The node is not running, so it will not be started — the change takes "
-                        + "effect the next time the node starts.");
+                        : "The node is not running, so it will not be started and the change will not "
+                        + "take effect until the node is started.");
     }
 
     /**
      * Records the just-applied profile as the <b>per-node</b> assignment for the bound node
-     * profile in the SSOT ({@code conf/node/profiles.json}). The virtual "Default" entry
-     * CLEARS this module's assignment for the node (so the runtime falls back to the
-     * built-in defaults) instead of persisting the literal "Default" string. No-op when
-     * this panel is not bound to a node profile. Package-private so tests can drive it
+     * profile in the SSOT ({@code conf/node/profiles.json}). The default entry (the reserved
+     * on-disk {@code default} profile or the virtual "Default" string — see
+     * {@link #isDefaultEntry}) CLEARS this module's assignment for the node (so the runtime
+     * falls back to the built-in defaults) instead of persisting the literal name. No-op
+     * when this panel is not bound to a node profile. Package-private so tests can drive it
      * without the modal confirmation dialog. Defensive: never throws (a persistence
      * error must not break Apply).
      *
@@ -275,7 +422,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             return;
         }
         try {
-            if (ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY.equals(profileName)) {
+            if (isDefaultEntry(profileName)) {
                 new LoggingAssignmentStore().setAssignmentForModule(nodeProfileName, ModuleIds.NODE, null);
             } else {
                 new LoggingAssignmentStore().setAssignmentForModule(nodeProfileName, ModuleIds.NODE, profileName);
@@ -341,17 +488,36 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
     }
 
     /**
-     * Pre-selects the profile this node profile <b>applied</b> in the profile menu:
-     * the per-node assignment (the SSOT in {@code conf/node/profiles.json} via
-     * {@link LoggingAssignmentStore}) — when this panel is bound to a node profile.
+     * Whether the given profile menu entry is this tab's "Default" entry. The
+     * two-layer architecture has no virtual "Default" menu entry — the profile
+     * menu lists only file-backed profiles, and the reserved on-disk
+     * {@code default} profile (the built-in default's on-disk entry) is the
+     * effective profile while a node profile has no per-node assignment. The
+     * virtual {@value ModuleLoggingProfilePanel#DEFAULT_PROFILE_ENTRY} string
+     * is kept for compatibility with the core's code paths.
+     *
+     * @param name the profile menu entry
+     * @return true for the reserved default profile (or the virtual Default string)
+     */
+    private static boolean isDefaultEntry(String name) {
+        return name != null && (DEFAULT_PROFILE_ENTRY.equals(name)
+                || LoggingProfileRepository.RESERVED_PROFILE_NAME.equals(name));
+    }
+
+    /**
+     * Pre-selects the profile this node profile <b>applies</b> in the profile
+     * menu: the per-node assignment (the SSOT in {@code conf/node/profiles.json}
+     * via {@link LoggingAssignmentStore}) — when this panel is bound to a node
+     * profile.
      * <p>
-     * Without an explicit assignment the selection is reset to the virtual
-     * "Default" entry: the node runs with the built-in {@code logging-default}
-     * profile, and the shared module applied marker is NOT this tab's applied
-     * state — the core constructor may have pre-selected the module's applied
-     * profile, so the reset is explicit (that would show a profile the node
-     * does not actually use). A missing or unknown name (e.g. the applied
-     * profile was deleted since) keeps the virtual "Default" selection.
+     * Without an explicit assignment the selection is reset to the reserved
+     * {@code default} profile entry: the node runs with the built-in default,
+     * and the shared module applied marker is NOT this tab's applied state —
+     * the core constructor may have pre-selected the module's applied profile,
+     * so the reset is explicit (that would show a profile the node does not
+     * actually use). When the reserved profile is not listed (or the assigned
+     * name is missing/unknown, e.g. the profile was deleted since) the first
+     * listed profile stands — never the leaked module marker.
      * Defensive: a read failure must never break construction.
      * </p>
      */
@@ -368,13 +534,614 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         }
         if (name == null || name.isBlank() || LoggingProfileRepository.RESERVED_PROFILE_NAME.equals(name)) {
             // Nothing custom applied: the node runs with the built-in default.
-            // Reset the selection to the virtual "Default" entry (the core
-            // constructor may have pre-selected the shared module marker).
-            selectProfile(DEFAULT_PROFILE_ENTRY);
+            // Reset the selection to the reserved 'default' profile entry (the
+            // core constructor may have pre-selected the shared module marker).
+            if (!selectProfile(LoggingProfileRepository.RESERVED_PROFILE_NAME)
+                    && getProfileCombo().getItemCount() > 0) {
+                selectProfile((String) getProfileCombo().getItemAt(0));
+            }
             return;
         }
         if (selectProfile(name)) {
             nodeLogger().info("Pre-selected applied logging profile '" + name + "' in the profile menu (node profile '" + nodeProfileName + "')");
+        } else if (getProfileCombo().getItemCount() > 0) {
+            // Stale assignment (the profile was deleted since): the first
+            // listed profile stands, never the leaked module marker.
+            selectProfile((String) getProfileCombo().getItemAt(0));
+        }
+    }
+
+    // ── The node's four-state row model (no init snapshot) ─────────────
+
+    /**
+     * The node tab's four-state model ({@link NodeLoggingStateResolver}, the
+     * same matrix as the node configuration panel): no init snapshot. The
+     * applied reference is the disk-based effective profile (see the class
+     * Javadoc); when no applied baseline is loaded at all it degrades to the
+     * two saved/unsaved states.
+     */
+    @Override
+    protected RowState resolveRowState(String key, String editorValue, String savedValue, String initValue,
+            String appliedValue, boolean selectedIsDefault) {
+        return NodeLoggingStateResolver.resolve(editorValue, savedValue,
+                hasAppliedBaseline() ? appliedValue : null);
+    }
+
+    /** The per-item dropdown coloring follows the same four-state model. */
+    @Override
+    protected RowState valueState(String key, String value) {
+        return NodeLoggingStateResolver.resolve(value, savedBaselineFor(key),
+                hasAppliedBaseline() ? appliedBaselineFor(key) : null);
+    }
+
+    /**
+     * The node tab's applied baseline is ALWAYS present: the node always runs with an
+     * effective logging profile (the per-node assignment, or the built-in defaults
+     * while unassigned). The loaded on-disk baseline can still be empty (in the
+     * two-layer architecture the reserved L1 file may not exist), but {@link
+     * #recomputeRowStates()} already falls every key back to the built-in row default
+     * (the L0 value the node actually starts with), so the four-state "applied"
+     * dimension must stay active. Without this override an unassigned node could
+     * never show saved-applied (green) even when the viewed profile equals the
+     * built-in defaults, because {@code appliedValues} would be empty.
+     */
+    @Override
+    protected boolean hasAppliedBaseline() {
+        return true;
+    }
+
+    /**
+     * Keeps the applied comparison baseline on the values pushed by the last
+     * runtime Apply (see {@link #runtimeAppliedValues}) instead of re-resolving
+     * from the node's assigned profile. The core re-reads the applied marker
+     * after the apply hook returns, and for this node tab that re-resolution
+     * must NOT clobber the live editor values just pushed to the running node.
+     * Before the first Apply (and after the assignment changes via the check
+     * icon) this defers to the core, which resolves the baseline from the node's
+     * effective profile (the per-node assignment, or the built-in default while
+     * unassigned).
+     */
+    @Override
+    protected void refreshAppliedMarker() {
+        if (runtimeAppliedValues != null) {
+            overrideAppliedBaseline(runtimeAppliedValues);
+            return;
+        }
+        super.refreshAppliedMarker();
+    }
+
+    /**
+     * The node tab's four-state model keeps no init snapshot: the initially
+     * loaded value is redundant with the editor value, so the row label omits
+     * the generic panel's "(=value)" suffix.
+     */
+    @Override
+    protected boolean showInitialValueInRowLabel() {
+        return false;
+    }
+
+    // ── Apply (runtime, no restart) ──────────────────────────────────────
+
+    /**
+     * This tab's Apply action (the core's apply hook): push the selected
+     * profile's CURRENT editor values (in whatever state — saved, unsaved,
+     * saved-applied or unsaved-applied) to the running node at runtime, WITHOUT
+     * saving to disk and WITHOUT changing the node's logging assignment. A
+     * running node is reconfigured live, WITHOUT a restart (the host's apply
+     * action); a stopped node is not started.
+     * <p>
+     * The applied comparison baseline is set to exactly the editor values just
+     * pushed, so the four-state coloring immediately reflects the running node:
+     * a saved row reads saved-applied, a dirty row reads unsaved-applied. The
+     * assignment (which profile the node uses) is changed ONLY by the profile
+     * menu's check icon (see {@link #toggleAssignment}).
+     * </p>
+     *
+     * @param profileName the selected profile whose current values are applied (the default entry included)
+     */
+    void applyLoggingProfile(String profileName) {
+        Properties applied = new Properties();
+        for (String key : rowKeys()) {
+            String value = editorValueOf(key);
+            applied.setProperty(key, value == null ? "" : value);
+        }
+        overrideAppliedBaseline(applied);
+        runtimeAppliedValues = applied;
+        LOGGER.info("Node logging values applied to the running node '{}' (runtime only, no save, no assignment change)",
+                nodeProfileName);
+        if (applyAction != null) {
+            applyAction.run();
+        }
+        reevaluateRowStates();
+        getProfileCombo().repaint();
+    }
+
+    // ── Assignment (the profile menu's check icon) ──────────────────────
+
+    /**
+     * Whether the bound node profile currently has the given logging profile
+     * assigned. The default entry (the reserved on-disk {@code default}
+     * profile — see {@link #isDefaultEntry}) is "assigned" when there is no
+     * assignment at all (the node runs with the built-in default profile).
+     *
+     * @param name the profile name from the profile menu (the default entry included)
+     * @return true when this node profile's logging assignment is the given profile
+     */
+    private boolean isAssignedProfile(String name) {
+        if (name == null || nodeProfileName == null || nodeProfileName.isBlank()) {
+            return false;
+        }
+        String assigned;
+        try {
+            assigned = new LoggingAssignmentStore().getAssignment(nodeProfileName).get(ModuleIds.NODE);
+        } catch (Exception e) {
+            LOGGER.warn("Failed to read the per-node logging assignment for node profile '{}': {}",
+                    nodeProfileName, e.getMessage());
+            return false;
+        }
+        if (isDefaultEntry(name)) {
+            return assigned == null || assigned.isBlank();
+        }
+        return name.equals(assigned);
+    }
+
+    /**
+     * Toggles the node profile's logging assignment on the profile menu's
+     * check icon (WITHOUT changing the selection) and auto-applies the new
+     * effective profile: a running node is reconfigured live (no restart), a
+     * stopped node keeps its previous configuration until its next start.
+     *
+     * @param profileName the profile the icon was clicked on (the default entry clears the assignment)
+     */
+    private void toggleAssignment(String profileName) {
+        if (nodeProfileName == null || nodeProfileName.isBlank()) {
+            return;
+        }
+        boolean wasAssigned = isAssignedProfile(profileName);
+        if (isDefaultEntry(profileName) && !wasAssigned) {
+            return; // already the built-in default — nothing to assign
+        }
+        try {
+            LoggingAssignmentStore store = new LoggingAssignmentStore();
+            if (wasAssigned) {
+                store.setAssignmentForModule(nodeProfileName, ModuleIds.NODE, null);
+                LOGGER.info("Logging assignment removed for node profile '{}' - the node runs with the "
+                        + "built-in default profile", nodeProfileName);
+            } else {
+                store.setAssignmentForModule(nodeProfileName, ModuleIds.NODE, profileName);
+                LOGGER.info("Logging profile '{}' assigned to node profile '{}'", profileName, nodeProfileName);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Failed to persist the logging assignment for node profile '{}': {}",
+                    nodeProfileName, e.getMessage());
+            JOptionPane.showMessageDialog(this,
+                    "Failed to save the logging assignment for node profile '" + nodeProfileName + "': " + e.getMessage());
+            return;
+        }
+        // Auto-apply: a running node is reconfigured live (no restart); a
+        // stopped node is only normalized to stopped (its next start uses the
+        // new effective profile).
+        if (applyAction != null) {
+            applyAction.run();
+        }
+        // The applied baseline follows the new effective profile: a new
+        // assignment means the node runs the newly assigned profile, so drop
+        // any runtime Apply baseline and re-read it, then re-derive the
+        // four-state row coloring.
+        runtimeAppliedValues = null;
+        refreshAppliedMarker();
+        reevaluateRowStates();
+        getProfileCombo().revalidate();
+        getProfileCombo().repaint();
+    }
+
+    /**
+     * Wires the profile menu's check-icon click handling onto the popup's
+     * list: a click inside the left icon zone toggles the per-node logging
+     * assignment of the clicked row WITHOUT changing the profile selection
+     * (the press over the icon is CONSUMED, so the basic list UI never
+     * selects the row and the popup stays open), and a click on the row's
+     * name keeps the core's normal selection behavior. The hook wraps the
+     * list's UI-installed mouse listener: an icon-zone press toggles the
+     * assignment and swallows the press; any other press is delegated to
+     * the original handler unchanged.
+     * <p>
+     * The handler must live on the popup list, NOT on the cell: the cell
+     * renderer is one shared component for every row (a
+     * {@code DefaultListCellRenderer} returns its own label), so a per-cell
+     * listener would accumulate a new instance on every render and could
+     * not tell which row was clicked.
+     * </p>
+     * <p>
+     * The L&F's UI delegate recreates the popup on a runtime
+     * Look-and-Feel change, so this is invoked on every popup show (and
+     * once from the constructor) and is a no-op while the bound list is
+     * unchanged. Package-private so the tests can bind it without showing
+     * the popup (headless).
+     * </p>
+     *
+     * @param combo the profile combo whose popup list carries the check icons
+     */
+    void bindAssignmentIconClickHandler(JComboBox<String> combo) {
+        JList<?> list = popupList(combo);
+        if (list == null) {
+            LOGGER.warn("Could not reach the profile menu's popup list (L&F: {}) - "
+                    + "the assignment check icon is display-only for node profile '{}'",
+                    combo.getUI().getClass().getSimpleName(), nodeProfileName);
+            return;
+        }
+        if (list == boundAssignmentIconClickList) {
+            return; // the popup survived (no L&F change) — already bound
+        }
+        // The L&F recreates the popup (and its list) on a Look-and-Feel change, so a
+        // previously bound list is already gone — nothing to tear down. Wrap the NEW
+        // list's original (UI-installed) mouse listener exactly once: a press over a
+        // row's check icon toggles the per-node assignment of that row and CONSUMES
+        // the press (the basic list UI never selects the row and the popup never
+        // closes), while every other press is delegated to the original handler
+        // unchanged (the core's normal row selection). The hook must live on the list,
+        // not the cell: the cell renderer is one shared component for every row.
+        MouseListener[] originals = list.getMouseListeners();
+        for (MouseListener original : originals) {
+            list.removeMouseListener(original);
+        }
+        MouseListener hook = new MouseListener() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                int index = assignmentIconRowIndex(list, e);
+                if (index < 0) {
+                    for (MouseListener original : originals) {
+                        original.mousePressed(e);
+                    }
+                    return; // the row's name — the core's normal selection behavior
+                }
+                Object element = list.getModel().getElementAt(index);
+                if (!(element instanceof String name) || name.isBlank()) {
+                    for (MouseListener original : originals) {
+                        original.mousePressed(e);
+                    }
+                    return;
+                }
+                // Toggle the assignment of THIS row only and consume the press: no
+                // selection, no popup close. toggleAssignment persists the assignment,
+                // auto-applies it (a running node reconfigures live) and re-derives the
+                // four-state row coloring; repaint shows the toggled check in place.
+                toggleAssignment(name);
+                list.repaint();
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (assignmentIconRowIndex(list, e) < 0) {
+                    for (MouseListener original : originals) {
+                        original.mouseReleased(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                if (assignmentIconRowIndex(list, e) < 0) {
+                    for (MouseListener original : originals) {
+                        original.mouseClicked(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                for (MouseListener original : originals) {
+                    original.mouseEntered(e);
+                }
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                for (MouseListener original : originals) {
+                    original.mouseExited(e);
+                }
+            }
+        };
+        list.addMouseListener(hook);
+        // Hand cursor over the icon zone, default over the row's name (the same
+        // affordance the configuration panel's per-row reveal eye uses), and the
+        // assignment tooltip on the icon zone. The shared cell tooltip is only a
+        // fallback the L&F does not reliably show on hover — the list's own tooltip
+        // is what the mouse actually reads while the popup is open.
+        list.addMouseMotionListener(new MouseMotionAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                int index = assignmentIconRowIndex(list, e);
+                boolean overIcon = index >= 0;
+                list.setCursor(overIcon
+                        ? java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+                        : java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.DEFAULT_CURSOR));
+                if (overIcon) {
+                    Object element = list.getModel().getElementAt(index);
+                    if (element instanceof String name) {
+                        list.setToolTipText(assignmentTooltip(name));
+                        return;
+                    }
+                }
+                list.setToolTipText(null);
+            }
+        });
+        boundAssignmentIconClickAdapter = hook;
+        boundAssignmentIconClickList = list;
+    }
+
+    /**
+     * The index of the profile menu row the point of the given event falls in, when
+     * that point is over the row's left icon zone (the assignment check icon), else
+     * -1. A point past the icon zone (the row's name) keeps the core's normal
+     * selection behavior. This is the panel's original icon-zone check (a valid
+     * {@code locationToIndex} row within the icon width of the list's left inset).
+     *
+     * @param list the profile menu's popup list
+     * @param e    the mouse event (its point and x position in the list)
+     * @return the row index under the point when it is over that row's icon, else -1
+     */
+    private static int assignmentIconRowIndex(JList<?> list, MouseEvent e) {
+        int index = list.locationToIndex(e.getPoint());
+        if (index < 0) {
+            return -1;
+        }
+        return e.getX() - list.getInsets().left > NodeAssignmentCellRenderer.ICON_ZONE_WIDTH
+                ? -1 : index;
+    }
+
+    /**
+     * Whether the point of the given event is over the left icon zone of the
+     * COLLAPSED profile combo (the assignment check icon painted on the selected
+     * profile's row) — the same 20 px zone the popup rows use
+     * ({@link #assignmentIconRowIndex}). A point past the icon zone keeps the
+     * combo's normal open-dropdown behavior.
+     *
+     * @param combo the collapsed profile combo
+     * @param e     the mouse event (its x position in the combo)
+     * @return true when the point is over the combo's left icon zone
+     */
+    private static boolean isOverCollapsedIconZone(JComboBox<?> combo, MouseEvent e) {
+        int x = e.getX() - combo.getInsets().left;
+        return x >= 0 && x <= NodeAssignmentCellRenderer.ICON_ZONE_WIDTH;
+    }
+
+    /**
+     * Makes the assignment check icon on the COLLAPSED profile combo clickable: a
+     * press over the left icon zone toggles the selected profile's assignment
+     * (check on / off) WITHOUT opening the dropdown, while any other press keeps
+     * the combo's normal open-dropdown behavior. Mirrors the popup's
+     * {@link #bindAssignmentIconClickHandler} but targets the combo itself.
+     * <p>
+     * The combo's UI mouse listener is wrapped (removed and re-invoked by the hook)
+     * so the icon-zone press is consumed before the UI can open the dropdown. The
+     * previously bound hook and motion listener are removed first (so nothing
+     * accumulates), and this is re-invoked on every popup show to survive an L&amp;F
+     * recreation of the combo's UI (which re-installs its own mouse listener).
+     * Package-private so the tests can bind it without showing the popup (headless).
+     * </p>
+     *
+     * @param combo the profile combo whose collapsed icon zone toggles the assignment
+     */
+    void bindCollapsedComboIconToggle(JComboBox<String> combo) {
+        if (boundCollapsedComboToggleHook != null) {
+            combo.removeMouseListener(boundCollapsedComboToggleHook);
+        }
+        if (boundCollapsedComboToggleMotion != null) {
+            combo.removeMouseMotionListener(boundCollapsedComboToggleMotion);
+        }
+        MouseListener[] originals = combo.getMouseListeners();
+        for (MouseListener original : originals) {
+            combo.removeMouseListener(original);
+        }
+        MouseListener hook = new MouseListener() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                if (isOverCollapsedIconZone(combo, e)) {
+                    String selected = selectedProfileName();
+                    if (selected != null && !selected.isBlank()) {
+                        toggleAssignment(selected);
+                        combo.repaint();
+                    }
+                    return; // consume the press: the dropdown stays closed
+                }
+                for (MouseListener original : originals) {
+                    original.mousePressed(e);
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (!isOverCollapsedIconZone(combo, e)) {
+                    for (MouseListener original : originals) {
+                        original.mouseReleased(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                if (!isOverCollapsedIconZone(combo, e)) {
+                    for (MouseListener original : originals) {
+                        original.mouseClicked(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                for (MouseListener original : originals) {
+                    original.mouseEntered(e);
+                }
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                for (MouseListener original : originals) {
+                    original.mouseExited(e);
+                }
+            }
+        };
+        combo.addMouseListener(hook);
+        // Hand cursor over the icon zone, default elsewhere (the same affordance as
+        // the popup rows and the configuration panel's per-row reveal eye), and the
+        // assignment tooltip on the icon zone (the collapsed combo's own tooltip —
+        // the shared cell tooltip is only a fallback the L&F does not reliably show).
+        MouseMotionListener motion = new MouseMotionAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                boolean overIcon = isOverCollapsedIconZone(combo, e);
+                combo.setCursor(overIcon
+                        ? java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+                        : java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.DEFAULT_CURSOR));
+                if (overIcon) {
+                    String selected = selectedProfileName();
+                    combo.setToolTipText(selected != null && !selected.isBlank()
+                            ? assignmentTooltip(selected) : null);
+                    return;
+                }
+                combo.setToolTipText(null);
+            }
+        };
+        combo.addMouseMotionListener(motion);
+        boundCollapsedComboToggleHook = hook;
+        boundCollapsedComboToggleMotion = motion;
+    }
+
+    /**
+     * Hides the profile selector while no logging profiles exist: with an empty menu the
+     * collapsed selector would show a blank entry (no meaningful selection), so it is
+     * hidden entirely and reappears as soon as the first profile is created. The base
+     * clears and repopulates the combo in one go on every refresh, so the visibility is
+     * deferred ({@link SwingUtilities#invokeLater}) to avoid a visible/hidden flicker.
+     * The previously bound listener is removed first (so nothing accumulates).
+     *
+     * @param combo the profile selector
+     */
+    void bindProfileComboEmptyState(JComboBox<String> combo) {
+        if (profileComboEmptyStateListener != null) {
+            combo.getModel().removeListDataListener(profileComboEmptyStateListener);
+        }
+        Runnable update = () -> SwingUtilities.invokeLater(
+                () -> combo.setVisible(combo.getItemCount() > 0));
+        ListDataListener listener = new ListDataListener() {
+            @Override
+            public void intervalAdded(ListDataEvent e) {
+                update.run();
+            }
+
+            @Override
+            public void intervalRemoved(ListDataEvent e) {
+                update.run();
+            }
+
+            @Override
+            public void contentsChanged(ListDataEvent e) {
+                update.run();
+            }
+        };
+        combo.getModel().addListDataListener(listener);
+        profileComboEmptyStateListener = listener;
+        update.run(); // apply the initial state
+    }
+
+    /**
+     * The tooltip of the assignment check icon for the given profile — the single source
+     * of truth shared by the cell renderer (the cell tooltip, an L&F fallback) and the
+     * motion listeners (the popup list's / collapsed combo's tooltip, shown on hover).
+     *
+     * @param name the profile name from the profile menu
+     * @return the assignment (assign / remove) tooltip text
+     */
+    private String assignmentTooltip(String name) {
+        return isAssignedProfile(name)
+                ? "Assigned to this node profile (applied). Click to remove the assignment - the node then "
+                + "runs with the built-in default logging levels."
+                : "Click to assign this logging profile to this node profile. When no profile is assigned, "
+                + "the built-in default logging levels are applied to the node.";
+    }
+
+    /**
+     * The popup list the check-icon click handler is currently bound to
+     * (package-private for the tests; null while unbound).
+     *
+     * @return the bound popup list, or null
+     */
+    JList<?> getBoundAssignmentIconClickList() {
+        return boundAssignmentIconClickList;
+    }
+
+    /**
+     * The profile menu's popup list — the component the check icons are
+     * painted on. The list is owned by the L&F's UI delegate (the
+     * {@code ComboPopup} the {@code BasicComboBoxUI} creates in its
+     * {@code installUI}) and has no direct public access, so this reaches
+     * it through the UI delegate's accessible children (child 0 is the
+     * popup) — the same route the JDK's own {@code JComboBox} accessible
+     * context uses.
+     *
+     * @param combo the profile combo
+     * @return the popup's list, or null when the L&F does not expose a
+     *         {@code ComboPopup} as its accessible popup child
+     */
+    private static JList<?> popupList(JComboBox<?> combo) {
+        try {
+            javax.accessibility.Accessible child = combo.getUI().getAccessibleChild(combo, 0);
+            return (child instanceof javax.swing.plaf.basic.ComboPopup popup)
+                    ? popup.getList() : null;
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not read the profile menu's popup list: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * The node tab's profile menu cell: an assignment check per profile
+     * (green check = this node profile's logging assignment, gray circle =
+     * not) followed by the profile name (with the core's dirty star). The
+     * assigned profile is painted in the applied (green) color and the
+     * selected (loaded) profile in the saved (yellow) color, mirroring the
+     * core's {@code ProfileCellRenderer} on the module tabs. The status
+     * colors stay visible even while the item is highlighted by the mouse in
+     * the open dropdown (the database/Sqlite profile combo convention): only
+     * the background follows the selection state.
+     * (The icon-zone click itself is handled on the popup's list — see
+     * {@link #bindAssignmentIconClickHandler} — because this renderer is a
+     * single shared component for every row.)
+     */
+    private final class NodeAssignmentCellRenderer extends DefaultListCellRenderer {
+
+        /** The width of the clickable icon zone (the icon plus its padding). */
+        static final int ICON_ZONE_WIDTH = 20;
+
+        private final Icon assignedIcon = IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
+                GuiConstants.getHelpIconSize(), GuiColors.getApplied());
+        private final Icon unassignedIcon = IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
+                GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied());
+
+        @Override
+        public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                boolean isSelected, boolean cellHasFocus) {
+            JLabel cell = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+            String name = (String) value;
+            boolean assigned = isAssignedProfile(name);
+            cell.setIcon(assigned ? assignedIcon : unassignedIcon);
+            cell.setIconTextGap(6);
+            cell.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
+            cell.setText(name + (hasDirtyProfileEdits(name) ? " *" : ""));
+            // The status colors (assigned green / selected yellow) are applied
+            // in BOTH the selected and the unselected state — they stay visible
+            // even while the item is highlighted in the open dropdown (the
+            // database/Sqlite convention): only the background follows the
+            // selection state.
+            boolean selected = name != null && name.equals(selectedProfileName());
+            cell.setForeground(assigned
+                    ? GuiColors.getApplied()
+                    : (selected ? GuiColors.getSaved()
+                            : (isSelected ? list.getSelectionForeground() : list.getForeground())));
+            cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
+            cell.setToolTipText(assignmentTooltip(name));
+            return cell;
         }
     }
 

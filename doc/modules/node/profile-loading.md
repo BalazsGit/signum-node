@@ -313,12 +313,16 @@ if (!file.exists(target)) {
 
 ### Placeholder File Creation
 
-Empty placeholder files (`node.properties`, `logging.properties`) are created **only** when no user profiles are discovered:
+Only the **profile** placeholder (`node.properties`) is created when no user profiles are
+discovered. The **logging** placeholder (`logging.properties`) is intentionally **not**
+created — logging profiles fall back to the module's L0 built-in defaults while none exist,
+so the user creates a logging profile on demand (it is never auto-created by the app,
+the node bootstrap, or the `dist`/package Gradle tasks):
 
 ```java
 int profileCount = PropertiesProfileLoader.countProfiles("../conf", "node", "profiles", reservedNames);
 if (profileCount == 0) {
-    // Create empty placeholders
+    // Create the empty node.properties placeholder (logging.properties is NOT created)
 }
 ```
 
@@ -518,14 +522,28 @@ the node is RUNNING — it is stopped first). Both delegate to the public
 
 The node profile's **Logging** tab (`NodeLoggingPanel`) shows the <b>per-node
 assignment</b> as the applied state — never the module-level applied marker. An
-<b>unassigned</b> node profile therefore keeps the virtual **"Default"** entry selected
-AND marked as applied: the node really runs with the built-in `logging-default` profile,
-and the module's applied profile (its seed source at creation time) is not painted as
-this node's applied profile. Applying a profile on this tab records the per-node
-assignment (SSOT `LoggingAssignmentStore` → `conf/node/profiles.json`) and applies it **live**
-(P2.4: a running node is reconfigured in place — **no restart**; a stopped node is not started
-and picks up the change on its next start); applying the virtual **Default** entry clears the
-assignment (the node falls back to the built-in `logging-default`).
+<b>unassigned</b> node profile therefore keeps the reserved **`default`** profile selected
+AND marked as assigned: the node really runs with the built-in default (the reserved
+`default` profile is its on-disk entry — the two-layer architecture lists only
+file-backed profiles, there is no virtual "Default" menu entry), and the module's
+applied profile (its seed source at creation time) is not painted as this node's
+applied profile. Applying a profile on this tab records the per-node assignment
+(SSOT `LoggingAssignmentStore` → `conf/node/profiles.json`) and applies it **live**
+(P2.4: a running node is reconfigured in place — **no restart**; a stopped node is not
+started and picks up the change on its next start); applying the **`default`** profile
+clears the assignment (the node falls back to the built-in default).
+
+The tab uses a **four-state row model** (`NodeLoggingStateResolver` — the same matrix as the
+node configuration panel, no init snapshot; the base class's six-state model stays in place
+for the generic module panels): **Unsaved**, **Saved**, **Unsaved Applied**, **Saved Applied**.
+The applied comparison baseline is the **on-disk content of the node profile's effective
+logging profile** (the per-node assignment, or the built-in default while unassigned) — the
+same disk-based reference the node configuration panel uses, independent of the node process
+state. Each entry of the profile menu also carries an **assignment icon** (green check = this
+node profile's logging assignment, gray circle = not; the reserved `default` entry is
+"assigned" while there is no assignment at all, and the assigned entry is painted in the
+applied color): clicking the icon toggles the assignment **without changing the
+selection** and auto-applies it (running node: live, stopped node: next start).
 
 ### Logging Module — Assignments Table (auto-refresh)
 

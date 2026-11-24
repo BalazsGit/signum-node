@@ -48,15 +48,15 @@ public final class ProfileCopyDialog {
                     int index, boolean isSelected, boolean cellHasFocus) {
                 JLabel label = new JLabel(value == null ? "" : value);
                 label.setOpaque(true);
-                if (isSelected) {
-                    label.setBackground(list.getSelectionBackground());
-                    label.setForeground(list.getSelectionForeground());
-                } else {
-                    label.setBackground(list.getBackground());
-                    label.setForeground(value != null && value.equals(currentProfile)
-                            ? GuiColors.getApplied()
-                            : list.getForeground());
-                }
+                label.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
+                // The current profile's applied (green) status color is applied
+                // in BOTH the selected and the unselected state — it stays
+                // visible even while the item is highlighted in the open
+                // dropdown (the profile combo convention): only the background
+                // follows the selection state.
+                label.setForeground(value != null && value.equals(currentProfile)
+                        ? GuiColors.getApplied()
+                        : (isSelected ? list.getSelectionForeground() : list.getForeground()));
                 return label;
             }
         });

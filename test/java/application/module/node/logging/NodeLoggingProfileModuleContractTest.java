@@ -29,6 +29,8 @@ class NodeLoggingProfileModuleContractTest {
 
         assertTrue(profile instanceof ProfileModule);
         assertEquals(NodeLoggingProfile.MODULE_ID, profile.getModuleId());
+        assertEquals("Node", profile.getDisplayName(),
+                "the Logging module's node tab is titled 'Node' (no 'Signum' prefix)");
         assertEquals("logging", profile.getCategory());
         assertTrue(profile.getDefaultProfile().containsKey("node.level"),
                 "the R1 L0 defaults must expose the node defaults");

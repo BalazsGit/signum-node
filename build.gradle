@@ -422,15 +422,15 @@ tasks.register('dist', Zip) {
     }
 
     doFirst {
-        // Ensure an empty file exists to be copied as node.properties and logging.properties
+        // Ensure an empty file exists to be copied as node.properties and appearance.properties.
+        // Logging profiles are intentionally NOT seeded: the user creates a logging profile
+        // on demand (no auto-created logging.properties / system-logging.properties).
         def emptyFile = file("$buildDir/empty.properties")
         emptyFile.parentFile.mkdirs()
         emptyFile.write('')
     }
 
     from(file("$buildDir/empty.properties")) { into "conf/node/profiles"; rename { "node.properties" } }
-    from(file("$buildDir/empty.properties")) { into "conf/node/logging"; rename { "logging.properties" } }
-    from(file("$buildDir/empty.properties")) { into "conf/system/logging"; rename { "system-logging.properties" } }
     from(file("$buildDir/empty.properties")) { into "conf/appearance/profiles"; rename { "appearance.properties" } }
     from("resources/conf/node/profiles") { into "conf/node/profiles" } // template/ subdirectory
     from("resources/conf/node/logging") { into "conf/node/logging" } // template/ subdirectory
@@ -640,14 +640,15 @@ def registerZipWinTask = { String taskName, String jpackageTaskName, String appI
         }
 
         doFirst {
-            // Ensure an empty file exists to be copied as node.properties and logging.properties
+            // Ensure an empty file exists to be copied as node.properties.
+            // Logging profiles are intentionally NOT seeded: the user creates a logging
+            // profile on demand (no auto-created logging.properties).
             def emptyFile = file("$buildDir/empty.properties")
             emptyFile.parentFile.mkdirs()
             emptyFile.write('')
         }
 
         from(file("$buildDir/empty.properties")) { into "conf/node"; rename { "node.properties" } }
-        from(file("$buildDir/empty.properties")) { into "conf/node/logging"; rename { "logging.properties" } }
         from("resources/conf/node/profiles") { into "conf/node/profiles" } // Copy default node profile from resources
         from("resources/conf/node/logging") { into "conf/node/logging" } // Copy default node logging config from resources
         into('html') { from "html" }

@@ -1407,7 +1407,7 @@ class JdbcConfigurationPanelTest {
                     new JdbcConfigurationPanel.JdbcState("SQLite:" + PROFILE, PROFILE_URL, "", ""));
             return null;
         });
-        final Object[] colors = new Object[3];
+        final Object[] colors = new Object[5];
         onEdt(() -> {
             javax.swing.JList<Object> dummy = new javax.swing.JList<>(
                     new Object[]{PROFILE, "zzz-other-profile", "signum.sqlite.db"});
@@ -1420,6 +1420,8 @@ class JdbcConfigurationPanelTest {
             colors[0] = profileRenderer.getListCellRendererComponent(dummy, PROFILE, 0, false, false).getForeground();
             colors[1] = profileRenderer.getListCellRendererComponent(dummy, "zzz-other-profile", 1, false, false).getForeground();
             colors[2] = dbRenderer.getListCellRendererComponent(dummy, "signum.sqlite.db", 2, false, false).getForeground();
+            colors[3] = profileRenderer.getListCellRendererComponent(dummy, PROFILE, 0, true, false).getForeground();
+            colors[4] = profileRenderer.getListCellRendererComponent(dummy, "zzz-other-profile", 1, true, false).getForeground();
             return null;
         });
         assertEquals(GuiColors.getApplied(), colors[0],
@@ -1428,6 +1430,10 @@ class JdbcConfigurationPanelTest {
                 "the profile entry recorded on disk must be saved (yellow) in the popup");
         assertEquals(GuiColors.getApplied(), colors[2],
                 "the DB file the node runs with must be applied (green) in the file list");
+        assertEquals(GuiColors.getApplied(), colors[3],
+                "the applied profile entry keeps applied (green) while highlighted by the mouse");
+        assertEquals(GuiColors.getSaved(), colors[4],
+                "the saved profile entry keeps saved (yellow) while highlighted by the mouse");
     }
 
     private static List<String> labelTexts(JdbcConfigurationPanel panel) {
