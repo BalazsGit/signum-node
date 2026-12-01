@@ -1,5 +1,6 @@
 package application.utils.gui;
 
+import application.module.appearance.AppearanceModule;
 import application.module.appearance.AppearanceProfile;
 import application.module.node.Signum;
 import application.module.node.gui.configuration.LoggerProfile;
@@ -32,9 +33,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.lang.ref.WeakReference;
+import java.util.WeakHashMap;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -224,6 +229,58 @@ public class ConfigurationUtils {
     private static String metricsCacheKey;
     private static int cachedStandardControlHeight;
     private static int cachedPlainComboTextX;
+
+    /**
+     * Client-property key: the border a titled box had BEFORE
+     * {@link #unifyTitledBoxHeights} added its unification padding. Captured on
+     * the first unify. For a {@link TitledBorder} box this is the LIVE border
+     * object that the padding below mutates in place (via
+     * {@code TitledBorder#setBorder}), so it is {@link #UNIFIED_BASE_INNER} —
+     * not this object alone — that keeps the re-unify idempotent.
+     */
+    private static final Object UNIFIED_BASE_BORDER = new Object();
+
+    /**
+     * Client-property key: the INNER border of a {@link TitledBorder} box in its
+     * pre-unification state (the pristine value — {@code null} for a plain
+     * titled box). The padding below calls
+     * {@code titled.setBorder(createCompoundBorder(titled.getBorder(), inner))}
+     * on the SAME {@link TitledBorder} instance, so the inner border must be
+     * reset back to this pristine value before every re-measure; otherwise the
+     * previous padding (computed for the previous font) leaks into the next
+     * measurement and over-pads the box.
+     */
+    private static final Object UNIFIED_BASE_INNER = new Object();
+
+    /**
+     * Client-property key ({@link Boolean}): whether {@link #UNIFIED_BASE_BORDER}
+     * has already been captured for the box — a base border may itself be
+     * {@code null}, so a separate flag distinguishes "not captured yet" from
+     * "captured as null".
+     */
+    private static final Object UNIFIED_BASE_CAPTURED = new Object();
+
+    /**
+     * Every row of titled boxes unified by {@link #unifyTitledBoxHeights}, keyed
+     * WEAKLY by each of the row's boxes and mapped to the row's boxes as a list
+     * of {@link WeakReference}s — the single place that lets a runtime
+     * appearance / font change re-unify them (via {@link #reapplyUnifiedRows}).
+     * <p>
+     * The row is held only through WEAK references to its boxes, never through
+     * a strongly-referenced {@code JComponent[]}: a strong row array keeps its
+     * elements — which are the map's own keys — strongly reachable and defeats
+     * the weak keying (a {@code WeakHashMap} whose values reference their keys
+     * never purges). Referring to the boxes weakly means a disposed panel's row
+     * is fully garbage-collectable (no leak), while a live row (every box still
+     * in a displayed panel) is re-unified on the next appearance change. A box
+     * whose reference has been cleared is skipped on re-apply, so a fully
+     * collected row is simply dropped.
+     */
+    private static final Map<JComponent, List<WeakReference<JComponent>>> UNIFIED_ROWS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** Latch for the lazily-registered appearance re-apply listener (see below). */
+    private static volatile boolean appearanceReapplyRegistered;
 
     private static void ensureMetricsCached() {
         // The probe combo's measured height / text-start margin are driven by the
@@ -420,9 +477,15 @@ public class ConfigurationUtils {
      * {@link TitledBorder}. A box that is naturally taller (e.g. a wrapped
      * checkbox row) is kept as-is — nothing is ever clipped.
      * <p>
-     * The heights are MEASURED at the call, so a font or L&F change that
-     * rebuilds the panel unifies the boxes again with the new metrics — the
-     * boxes change identically to the dropdowns.
+     * The method is <b>idempotent</b> and <b>re-applies on a runtime appearance
+     * or font change</b>: the padding is baked into the {@link TitledBorder}
+     * itself, so each box's {@link TitledBorder} inner border is reset to its
+     * captured pristine value before re-padding (restoring the outer border
+     * object alone would bring the previous, old-font padding back with it and
+     * over-pad after a font change). The row is registered so the appearance
+     * listener ({@link AppearanceModule}) re-unifies it with the new metrics on
+     * the next profile switch — no panel rebuild is required, and the boxes
+     * track the dropdowns identically to {@link #styleComboEditor}.
      *
      * @param boxes the titled boxes of one row to unify (EDT)
      */
@@ -430,6 +493,40 @@ public class ConfigurationUtils {
         if (boxes == null || boxes.length == 0) {
             return;
         }
+        // Remember the row so a runtime appearance / font change re-unifies it
+        // (see ensureAppearanceReapplyRegistered), and reset each box to its
+        // pristine pre-unification border so this call is IDEMPOTENT: a re-call
+        // re-pads from scratch instead of stacking on the previous padding.
+        // (The bug this fixes: the padding is baked into the TitledBorder in
+        // place, so a runtime L&F / font switch that re-unifies without a rebuild
+        // must first strip the previous padding — which was measured for the
+        // previous font — or it leaks into the new measurement.)
+        ensureAppearanceReapplyRegistered();
+        for (JComponent box : boxes) {
+            Border base = box.getBorder();
+            if (!Boolean.TRUE.equals(box.getClientProperty(UNIFIED_BASE_CAPTURED))) {
+                box.putClientProperty(UNIFIED_BASE_BORDER, base);
+                // The padding below mutates the TitledBorder's inner border in
+                // place on the SAME instance, so capture it pristine (null for a
+                // plain titled box) to be able to strip the padding on re-unify.
+                box.putClientProperty(UNIFIED_BASE_INNER,
+                        base instanceof TitledBorder titled ? titled.getBorder() : null);
+                box.putClientProperty(UNIFIED_BASE_CAPTURED, Boolean.TRUE);
+            } else {
+                Border capturedBase = (Border) box.getClientProperty(UNIFIED_BASE_BORDER);
+                if (capturedBase instanceof TitledBorder titled) {
+                    // Restore the pristine inner border; the TitledBorder object
+                    // is unchanged, only its (previously mutated) inner is reset.
+                    titled.setBorder((Border) box.getClientProperty(UNIFIED_BASE_INNER));
+                } else {
+                    box.setBorder(capturedBase);
+                }
+            }
+        }
+        // Remember the row so a runtime appearance / font change re-unifies it
+        // (registered WEAKLY — see UNIFIED_ROWS; a strong row array would keep
+        // its boxes, the map's keys, alive and leak).
+        registerUnifiedRow(boxes);
         // the SINGLE standard height — see standardControlHeight
         int target = standardControlHeight();
         int[] natural = new int[boxes.length];
@@ -491,6 +588,126 @@ public class ConfigurationUtils {
             for (java.awt.Component child : hidden) {
                 child.setVisible(false);
             }
+        }
+    }
+
+    /**
+     * Registers the single appearance listener that re-unifies every previously
+     * unified row after a runtime theme / font change. Registered lazily on the
+     * first {@link #unifyTitledBoxHeights} call (so a process that never uses the
+     * boxes stays listener-free) and never removed (it is stateless and cheap).
+     */
+    private static void ensureAppearanceReapplyRegistered() {
+        if (appearanceReapplyRegistered) {
+            return;
+        }
+        synchronized (ConfigurationUtils.class) {
+            if (!appearanceReapplyRegistered) {
+                AppearanceModule.registerAppearanceListener(ConfigurationUtils::reapplyUnifiedRows);
+                appearanceReapplyRegistered = true;
+            }
+        }
+    }
+
+    /**
+     * Registers a just-unified row in {@link #UNIFIED_ROWS} so the appearance
+     * listener re-unifies it on the next runtime theme / font change. The row's
+     * boxes are stored as {@link WeakReference}s shared by every box of the row
+     * (see {@link #UNIFIED_ROWS} for why a strong row array would leak). A row
+     * already registered for all of its boxes is left untouched.
+     */
+    private static void registerUnifiedRow(JComponent... boxes) {
+        for (JComponent box : boxes) {
+            if (UNIFIED_ROWS.get(box) == null) {
+                List<WeakReference<JComponent>> row = new ArrayList<>(boxes.length);
+                for (JComponent b : boxes) {
+                    row.add(new WeakReference<>(b));
+                }
+                for (JComponent b : boxes) {
+                    UNIFIED_ROWS.put(b, row);
+                }
+                return;
+            }
+        }
+    }
+
+    /**
+     * Re-runs {@link #unifyTitledBoxHeights} for every previously unified row
+     * with the CURRENT (possibly new) metrics — the box-level counterpart of the
+     * dropdown re-styling after an appearance change, so the "Show values" /
+     * "Search" boxes of every search row stay even after a profile switch without
+     * a panel rebuild. Runs on the EDT (hops to it otherwise).
+     * <p>
+     * The re-unify mutates each box's preferred height (its unification padding).
+     * That happens <b>after</b> {@link AppearanceModule#updateAllUIs()} has already
+     * run its revalidate ({@code revalidateAndRepaintAllFramesAndDialogs} fires the
+     * appearance listeners only <i>after</i> the refresh), so the corrected heights
+     * would otherwise never reach the actual layout: the boxes keep their
+     * pre-re-unify bounds and render a few pixels short of their new preferred
+     * height until some unrelated revalidate (a window resize) happens. To keep the
+     * rendered row exactly the height a freshly built row would have, the top-level
+     * windows that own the unified boxes are revalidated in a follow-up
+     * {@link SwingUtilities#invokeLater(Runnable)} (posted so it runs once the whole
+     * appearance pass — including any other listener that restyles the row — has
+     * settled).
+     * <p>
+     * Package-private so the unification tests can drive a re-unify without a
+     * live appearance module.
+     */
+    static void reapplyUnifiedRows() {
+        Runnable task = () -> {
+            List<List<WeakReference<JComponent>>> rows;
+            synchronized (UNIFIED_ROWS) {
+                rows = new ArrayList<>(UNIFIED_ROWS.values());
+            }
+            Set<List<WeakReference<JComponent>>> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<Window> windows = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (List<WeakReference<JComponent>> row : rows) {
+                if (!distinct.add(row)) {
+                    continue;
+                }
+                // Dereference the row's weakly-held boxes; a null entry is a box
+                // whose panel has been disposed (its reference was collected).
+                JComponent[] live = new JComponent[row.size()];
+                int count = 0;
+                boolean complete = true;
+                for (WeakReference<JComponent> ref : row) {
+                    JComponent box = ref.get();
+                    if (box == null) {
+                        complete = false;
+                    } else {
+                        live[count++] = box;
+                    }
+                }
+                // A row whose boxes are (partly) collected is non-complete — it
+                // no longer describes a live search row, so it is skipped and its
+                // remaining weak entries are purged by the map.
+                if (!complete || count == 0) {
+                    continue;
+                }
+                unifyTitledBoxHeights(live);
+                for (int i = 0; i < count; i++) {
+                    Window owner = SwingUtilities.getWindowAncestor(live[i]);
+                    if (owner != null) {
+                        windows.add(owner);
+                    }
+                }
+            }
+            if (!windows.isEmpty()) {
+                SwingUtilities.invokeLater(() -> {
+                    for (Window window : windows) {
+                        if (window.isDisplayable()) {
+                            window.revalidate();
+                            window.repaint();
+                        }
+                    }
+                });
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            task.run();
+        } else {
+            SwingUtilities.invokeLater(task);
         }
     }
 
@@ -1045,12 +1262,12 @@ public class ConfigurationUtils {
      * @param refreshBtn         Button for refreshing the profile list.
      * @param resetToDefaultsBtn Button for resetting to application defaults.
      * @param copyBtn            Button for copying another profile's data.
-     * @param cloneBtn           Button for cloning the current profile.
+     * @param saveAsBtn          Button for saving the editor state to a new profile.
      */
     public static void configureProfileToolbar(
             JButton newBtn, JButton saveBtn, JButton applyBtn,
             JButton renameBtn, JButton deleteBtn, JButton reloadBtn, JButton refreshBtn,
-            JButton resetToDefaultsBtn, JButton copyBtn, JButton cloneBtn) {
+            JButton resetToDefaultsBtn, JButton copyBtn, JButton saveAsBtn) {
         float iconSize = GuiConstants.getToolBarIconSize();
 
         // Every action — including the "+" (New Profile) — is the same kind of
@@ -1068,7 +1285,7 @@ public class ConfigurationUtils {
         styleProfileActionButton(refreshBtn, ProfileActionIcon.REFRESH_PROFILES, iconSize);
         styleProfileActionButton(resetToDefaultsBtn, ProfileActionIcon.RESET_PROFILE_TO_DEFAULTS, iconSize);
         styleProfileActionButton(copyBtn, ProfileActionIcon.COPY_PROFILE, iconSize);
-        styleProfileActionButton(cloneBtn, ProfileActionIcon.CLONE_PROFILE, iconSize);
+        styleProfileActionButton(saveAsBtn, ProfileActionIcon.SAVE_AS_PROFILE, iconSize);
     }
 
     /**

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import application.module.appearance.AppearanceModule;
 import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.icons.FlatSearchIcon;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -18,7 +19,9 @@ import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.border.Border;
+import java.awt.Font;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -318,6 +321,125 @@ class ConfigurationUtilsTest {
         assertEquals(size[1], size[5],
                 "the search box's hidden match counter / chevrons must fit the unified height "
                         + "(unified H=" + size[1] + ", shown H=" + size[5] + ")");
+    }
+
+    @Test
+    @DisplayName("unifyTitledBoxHeights is idempotent — re-unifying with unchanged metrics does not compound the padding")
+    void unifyTitledBoxHeightsIsIdempotent() throws Exception {
+        final int[] h = new int[4];
+        SwingUtilities.invokeAndWait(() -> {
+            CheckboxGroupPanel status = new CheckboxGroupPanel("Show values");
+            status.addCheckbox("Not applied");
+            status.addCheckbox("Applied");
+            SearchMatchPanel search = new SearchMatchPanel(null);
+            ConfigurationUtils.unifyTitledBoxHeights(status, search);
+            h[0] = status.getPreferredSize().height;
+            h[1] = search.getPreferredSize().height;
+            // a second unify with the SAME metrics must leave the heights untouched
+            ConfigurationUtils.unifyTitledBoxHeights(status, search);
+            h[2] = status.getPreferredSize().height;
+            h[3] = search.getPreferredSize().height;
+        });
+        assertEquals(h[0], h[1], "after the first unify the two boxes must be equal");
+        assertEquals(h[0], h[2],
+                "re-unifying with unchanged metrics must not grow the \"Show values\" box "
+                        + "(was " + h[0] + ", now " + h[2] + ") — the bottom padding must not compound");
+        assertEquals(h[1], h[3],
+                "re-unifying with unchanged metrics must not grow the \"Search\" box "
+                        + "(was " + h[1] + ", now " + h[3] + ") — the bottom padding must not compound");
+    }
+
+    @Test
+    @DisplayName("unifyTitledBoxHeights re-unifies an in-place font change (no rebuild) so the row stays even")
+    void unifyTitledBoxHeightsReappliesAfterFontChange() throws Exception {
+        final int[] h = new int[4]; // 0 status build, 1 search build, 2 status after font change, 3 search after font change
+        final Font[] original = new Font[1];
+        SwingUtilities.invokeAndWait(() -> {
+            CheckboxGroupPanel status = new CheckboxGroupPanel("Show values");
+            status.addCheckbox("Not applied");
+            status.addCheckbox("Applied");
+            SearchMatchPanel search = new SearchMatchPanel(null);
+            // build-time unify (the panel construction path)
+            ConfigurationUtils.unifyTitledBoxHeights(status, search);
+            h[0] = status.getPreferredSize().height;
+            h[1] = search.getPreferredSize().height;
+            // simulate an in-place appearance/font change exactly the way the app does
+            // it (AppearanceModule.updateAllUIs re-installs the UI in place — it does NOT
+            // rebuild the panel): a bigger global font + a full UI-tree update on the boxes.
+            original[0] = UIManager.getFont("Label.font");
+            Font larger = new Font(original[0].getFamily(), original[0].getStyle(), original[0].getSize() + 8);
+            AppearanceModule.updateCommonFontKeys(larger);
+            SwingUtilities.updateComponentTreeUI(status);
+            SwingUtilities.updateComponentTreeUI(search);
+            // the fix: the appearance listener re-unifies the row with the new metrics
+            ConfigurationUtils.reapplyUnifiedRows();
+            h[2] = status.getPreferredSize().height;
+            h[3] = search.getPreferredSize().height;
+        });
+        try {
+            assertEquals(h[0], h[1], "after the build-time unify the two boxes must be equal");
+            assertEquals(h[2], h[3],
+                    "after an in-place font change + re-unify the boxes must be equal again "
+                            + "(show-values H=" + h[2] + ", search H=" + h[3]
+                            + ") — this is the reported desync");
+            assertTrue(h[2] > h[0],
+                    "the re-unified height must track the larger font (was " + h[0] + ", now " + h[2]
+                            + ") — the stale build-time padding must have been dropped");
+        } finally {
+            // restore the original font so other tests see the default metrics
+            SwingUtilities.invokeAndWait(() -> AppearanceModule.updateCommonFontKeys(original[0]));
+        }
+    }
+
+    @Test
+    @DisplayName("unifyTitledBoxHeights: a row re-unified after an in-place font change matches a row built fresh under that font")
+    void unifyTitledBoxHeightsSwitchedMatchesFresh() throws Exception {
+        final int[] h = new int[4]; // 0 fresh status, 1 fresh search, 2 switched status, 3 switched search
+        final Font[] original = new Font[1];
+        SwingUtilities.invokeAndWait(() -> {
+            original[0] = UIManager.getFont("Label.font");
+            Font larger = new Font(original[0].getFamily(), original[0].getStyle(), original[0].getSize() + 8);
+
+            // the "expected" result: a row built directly under the larger font
+            AppearanceModule.updateCommonFontKeys(larger);
+            CheckboxGroupPanel freshStatus = new CheckboxGroupPanel("Show values");
+            freshStatus.addCheckbox("Not applied");
+            freshStatus.addCheckbox("Applied");
+            SearchMatchPanel freshSearch = new SearchMatchPanel(null);
+            ConfigurationUtils.unifyTitledBoxHeights(freshStatus, freshSearch);
+
+            // the reported scenario: a row built under the default font, then switched
+            // IN PLACE to the larger font exactly the way the app does it (AppearanceModule
+            // re-installs the UI; it does NOT rebuild the panel)
+            AppearanceModule.updateCommonFontKeys(original[0]);
+            CheckboxGroupPanel switchedStatus = new CheckboxGroupPanel("Show values");
+            switchedStatus.addCheckbox("Not applied");
+            switchedStatus.addCheckbox("Applied");
+            SearchMatchPanel switchedSearch = new SearchMatchPanel(null);
+            ConfigurationUtils.unifyTitledBoxHeights(switchedStatus, switchedSearch);
+            AppearanceModule.updateCommonFontKeys(larger);
+            SwingUtilities.updateComponentTreeUI(switchedStatus);
+            SwingUtilities.updateComponentTreeUI(switchedSearch);
+            ConfigurationUtils.reapplyUnifiedRows();
+
+            h[0] = freshStatus.getPreferredSize().height;
+            h[1] = freshSearch.getPreferredSize().height;
+            h[2] = switchedStatus.getPreferredSize().height;
+            h[3] = switchedSearch.getPreferredSize().height;
+        });
+        try {
+            assertEquals(h[0], h[1], "the fresh row's boxes must be equal to each other");
+            assertEquals(h[2], h[3], "the switched row's boxes must be equal to each other");
+            assertEquals(h[0], h[2], "the 'Show values' box re-unified after an in-place font change must "
+                    + "reach the SAME height as one built fresh under that font (fresh=" + h[0]
+                    + ", switched=" + h[2] + ") — the build-time padding must not leak back in and over-pad");
+            assertEquals(h[1], h[3], "the 'Search' box re-unified after an in-place font change must "
+                    + "reach the SAME height as one built fresh under that font (fresh=" + h[1]
+                    + ", switched=" + h[3] + ") — the build-time padding must not leak back in and over-pad");
+        } finally {
+            // restore the original font so other tests see the default metrics
+            SwingUtilities.invokeAndWait(() -> AppearanceModule.updateCommonFontKeys(original[0]));
+        }
     }
 
     @Test

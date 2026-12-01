@@ -89,7 +89,17 @@ public final class SearchMatchPanel extends JPanel {
         // FlatLaf search look (leading magnifier + placeholder). The column
         // count (preferred width) is the shared central definition so this box
         // matches every panel's search field — see SEARCH_FIELD_COLUMNS.
-        searchField = new JTextField(ConfigurationUtils.SEARCH_FIELD_COLUMNS);
+        searchField = new JTextField(ConfigurationUtils.SEARCH_FIELD_COLUMNS) {
+            @Override
+            public void updateUI() {
+                super.updateUI();
+                // Re-apply the captured search look after a theme/L&F change so the
+                // field's frame line tracks the new L&F (super.updateUI() would
+                // otherwise leave the construction-time CompoundBorder snapshot in
+                // place, so the border color never resets on a profile switch).
+                ConfigurationUtils.applySearchFieldStyle(this, "Type to search...");
+            }
+        };
         ConfigurationUtils.applySearchFieldStyle(searchField, "Type to search...");
         if (fieldTooltip != null) {
             searchField.setToolTipText("<html><body style='width: 360px'>"
