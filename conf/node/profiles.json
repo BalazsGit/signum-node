@@ -1,14 +1,5 @@
 {
   "version": "1.0",
   "maxConcurrentNodes": 1,
-  "tabOrder": [
-    "adoption-test-0",
-    "combo-search-test",
-    "list-editor-test",
-    "node",
-    "status-filter-box-test",
-    "status-filter-tabview",
-    "unsaved-filter-test"
-  ],
   "profiles": {}
 }

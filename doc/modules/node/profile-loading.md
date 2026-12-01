@@ -27,6 +27,7 @@ NodeProfile (Config Entity) ──composition──► NodeProfileRuntime (State
 - [Configuration Layer Model (L0/L1/L2)](#configuration-layer-model-l0-l1-l2)
 - [Node Profile Discovery](#node-profile-discovery)
 - [Logging Profile Loading](#logging-profile-loading)
+- [Host Panel Row-State Model (dynamic two/four state)](#host-panel-row-state-model-dynamic-two-four-state)
 - [Default File Synchronization](#default-file-synchronization)
 - [Profile-to-Instance Mapping](#profileto-instance-mapping)
 - [Troubleshooting](#troubleshooting)
@@ -277,6 +278,41 @@ resources/conf/
 > live OUTSIDE `conf/` (`logs/node/`, `logs/system/`); legacy installs are
 > migrated automatically at startup (`conf/logging-runtime` →
 > `conf/system/logging/runtime`, `conf/logs` → `logs`).
+
+### Host Panel Row-State Model (dynamic two/four state)
+
+The logging profile panels of the host modules (`SystemLoggingPanel`,
+`NodeLoggingPanel`) share one core (`ModuleLoggingProfilePanel`) that derives
+each row's state from its reference baselines. The core is DYNAMIC: it uses the
+module's file-backed profile count (`LoggingProfileRepository`, the single
+source of truth — never a panel-local copy) to choose the state model.
+
+| Mode | When | Row states | Apply semantics |
+|------|------|-----------|-----------------|
+| **Four-state** (profile mode) | the module has at least one file-backed profile | `Unsaved` / `Saved` / `Unsaved applied` / `Saved applied` (the 2×2 matrix over the saved and applied baselines) | applies the selected profile (assign + persist + reconfigure) |
+| **Two-state** (no-profile mode) | the module has NO file-backed profile | `Applied` (green) / `Not applied` (yellow) — derived purely on the applied axis (editor vs. running baseline, `RowStateResolver.resolveAppliedTwoState`) | the **no-profile Apply**: pushes the editor's current values to the running context WITHOUT a profile |
+
+The two-state no-profile Apply is a **pure runtime push** (plan §4.4 variation
+A): `GlobalLoggingApplier.applyGlobalWithOverrides(confRoot, overrides)`
+resolves the standard L0/L1 layers and overlays the editor's values as a
+highest-priority in-memory layer, then writes the generated global file and
+reconfigures the shared context (and re-applies running nodes) — the overrides
+are **never written to disk**, and the module's logging assignment is unchanged.
+This is the "Apply without save" of the profile mode, available when no profile
+exists yet.
+
+The module definition tabs (the `LoggingPanel` database/browser tabs) keep the
+static `twoStateModuleMode` (constructor-time, definition-only — no applied
+concept); they are not affected by the dynamic host model.
+
+The **Reset** toolbar buttons (`ModuleLoggingProfilePanel`, plan F7) restore
+the editor to a baseline: the UNDO glyph / neutral **"Reset to Default"**
+copies the module's built-in (L0) default values into the editor, the disk
+glyph / yellow **"Reset to Saved"** loads the selected profile's saved content
+(inactive with no profile), and the download glyph / green **"Reset to
+Applied"** restores the running applied baseline (in no-profile mode the
+built-in defaults or the last Apply's values; inactive while every row is
+already applied). None of them saves nor applies — they only reset the editor.
 
 ---
 
