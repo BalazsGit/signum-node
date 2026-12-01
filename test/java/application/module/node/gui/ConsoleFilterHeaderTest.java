@@ -4,22 +4,30 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.Color;
 import java.awt.FlowLayout;
+import java.awt.GraphicsEnvironment;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JFrame;
+import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
+import javax.swing.border.EmptyBorder;
 import javax.swing.border.TitledBorder;
 
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +36,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import application.utils.logging.ConsoleColorScheme;
+import application.utils.logging.LogScope;
 import application.utils.logging.event.CompositeFilter;
 import application.utils.logging.event.LogEvent;
 import application.utils.logging.event.LogFilter;
@@ -110,6 +120,29 @@ class ConsoleFilterHeaderTest {
                 assertEquals(4, row.getComponent(1).getPreferredSize().width,
                         "the gap between adjacent filter boxes should remain 4px");
             });
+        }
+
+        @Test
+        void profileSection_isTitledShowProfiles() throws Exception {
+            final AtomicReference<String> titleRef = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true);
+                try {
+                    JScrollPane scrollPane = (JScrollPane) h.getComponent(0);
+                    JPanel contentWrapper = (JPanel) scrollPane.getViewport().getView();
+                    JPanel row = (JPanel) contentWrapper.getComponent(0);
+                    // Profile section shown => [levels, strut, profiles, strut, search].
+                    assertEquals(5, row.getComponentCount(),
+                            "profile section shown must yield five row children");
+                    JPanel profilePanel = (JPanel) row.getComponent(2);
+                    assertTrue(profilePanel.getBorder() instanceof TitledBorder);
+                    titleRef.set(((TitledBorder) profilePanel.getBorder()).getTitle());
+                } finally {
+                    h.removeAll();
+                }
+            });
+            assertEquals("Show profiles", titleRef.get(),
+                    "the profile section must be titled 'Show profiles' (parallel to 'Show levels')");
         }
 
         @Test
@@ -295,8 +328,9 @@ class ConsoleFilterHeaderTest {
 
         @Test
         void setProfileText_ValidName_triggersCallback() {
+            header.setProfiles("mainnet", "testnet"); // known node scopes
             int before = callbackCount;
-            header.setProfileText("mainnet");
+            header.setProfileText("node.testnet");
 
             assertTrue(callbackCount > before, "Callback should be called");
         }
@@ -309,11 +343,14 @@ class ConsoleFilterHeaderTest {
     class ModuleFilterTests {
 
         @Test
-        void setModuleText_ValidText_triggersCallback() {
+        void setModuleText_IsNoOp_moduleFieldWasRemoved() {
             int before = callbackCount;
             header.setModuleText("application.node");
 
-            assertTrue(callbackCount > before, "Callback should be called");
+            // The free-text module filter was replaced by the grouped profile
+            // selector, so this no longer changes the filter (no callback fires).
+            assertEquals(before, callbackCount, "setModuleText must not change the filter");
+            assertEquals("", header.getModuleText());
         }
 
         @Test
@@ -473,13 +510,16 @@ class ConsoleFilterHeaderTest {
         }
 
         @Test
-        void rebuildFilter_LevelAndModule_producesCompositeFilter() {
+        void rebuildFilter_LevelAndProfile_producesCompositeFilter() {
+            header.setProfileScopes(java.util.List.of(
+                    LogScope.of("node", "mainnet"),
+                    LogScope.of("node", "testnet")));
             header.setSelectedLevels(Set.of(LogLevel.ERROR, LogLevel.WARN));
-            header.setModuleText("node");
+            header.setVisibleProfiles(Set.of("node.mainnet"));
 
             LogFilter filter = header.getCurrentFilter();
             assertNotNull(filter);
-            assertTrue(filter instanceof CompositeFilter);
+            assertTrue(filter instanceof CompositeFilter, "level + profile subset must combine");
         }
 
         @Test
@@ -514,6 +554,391 @@ class ConsoleFilterHeaderTest {
 
             LogFilter filter = header.getCurrentFilter();
             assertNull(filter, "No active filters should produce null");
+        }
+    }
+
+    // ── Grouped profile selector (module/profile checkboxes) ──────────────
+
+    @Nested
+    @DisplayName("Grouped profile selector")
+    class GroupedProfileSelectorTests {
+
+        @Test
+        void setProfileScopes_AllVisibleByDefault_noProfileFilter() {
+            header.setProfileScopes(java.util.List.of(
+                    LogScope.of("node", "testnet"),
+                    LogScope.of("node", "mainnet"),
+                    LogScope.of("database", "mainnet")));
+
+            assertEquals(3, header.getVisibleProfiles().size(), "all scopes start visible");
+            assertTrue(header.getVisibleProfiles().contains("node.mainnet"));
+            assertTrue(header.getVisibleProfiles().contains("node.testnet"));
+            assertTrue(header.getVisibleProfiles().contains("database.mainnet"));
+            // Everything visible => no profile filter (accept all).
+            assertNull(header.getCurrentFilter());
+        }
+
+        @Test
+        void setVisibleProfiles_Subset_hidesUncheckedProfiles() {
+            header.setProfileScopes(java.util.List.of(
+                    LogScope.of("node", "mainnet"),
+                    LogScope.of("node", "testnet")));
+            header.setVisibleProfiles(java.util.Set.of("node.mainnet"));
+
+            LogFilter filter = header.getCurrentFilter();
+            assertNotNull(filter, "a strict subset must produce a profile filter");
+            assertTrue(filter.matches(eventWithScope("node", "mainnet")), "checked profile passes");
+            assertFalse(filter.matches(eventWithScope("node", "testnet")), "unchecked profile is hidden");
+        }
+
+        @Test
+        void setVisibleProfiles_None_hidesProfiledButNotSystemLines() {
+            header.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
+            header.setVisibleProfiles(java.util.Set.of());
+
+            LogFilter filter = header.getCurrentFilter();
+            assertNotNull(filter);
+            // A profile-scoped line is hidden...
+            assertFalse(filter.matches(eventWithScope("node", "mainnet")));
+            // ...but a system (null-profile) line still passes.
+            assertTrue(filter.matches(LogEvent.fromText("system line")));
+        }
+
+        @Test
+        void setProfileScopes_PreservesCheckStatesAndAddsNewAsVisible() {
+            header.setProfileScopes(java.util.List.of(
+                    LogScope.of("node", "mainnet"),
+                    LogScope.of("node", "testnet")));
+            header.setVisibleProfiles(java.util.Set.of("node.mainnet")); // hide testnet
+
+            // Re-populate with the same scopes plus a new one: testnet stays hidden,
+            // devnet (new) starts visible.
+            header.setProfileScopes(java.util.List.of(
+                    LogScope.of("node", "mainnet"),
+                    LogScope.of("node", "testnet"),
+                    LogScope.of("node", "devnet")));
+
+            assertEquals(java.util.Set.of("node.mainnet", "node.devnet"), header.getVisibleProfiles());
+        }
+
+        @Test
+        void systemScope_VisibleByDefault_passesNullProfileLines() {
+            header.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
+
+            assertTrue(header.isSystemVisible(), "the System scope must be visible by default");
+            assertNull(header.getCurrentFilter(), "all profiles + system visible => no filter");
+        }
+
+        @Test
+        void setSystemVisible_False_hidesSystemLinesButKeepsCheckedProfiles() {
+            header.setProfileScopes(java.util.List.of(
+                    LogScope.of("node", "mainnet"),
+                    LogScope.of("node", "testnet")));
+            header.setVisibleProfiles(java.util.Set.of("node.mainnet"));
+
+            header.setSystemVisible(false);
+
+            LogFilter filter = header.getCurrentFilter();
+            assertNotNull(filter);
+            // The checked profile still passes...
+            assertTrue(filter.matches(eventWithScope("node", "mainnet")));
+            // ...the unchecked profile is still hidden...
+            assertFalse(filter.matches(eventWithScope("node", "testnet")));
+            // ...and system (null-profile) lines are now blocked.
+            assertFalse(filter.matches(LogEvent.fromText("system line")));
+        }
+
+        @Test
+        void setSystemVisible_False_allProfilesVisible_producesFilter() {
+            header.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
+            // Every profile visible, but the system scope is hidden => a filter
+            // must exist (the old code returned null here and kept system lines).
+            header.setSystemVisible(false);
+
+            LogFilter filter = header.getCurrentFilter();
+            assertNotNull(filter, "hiding the system scope must produce a filter");
+            assertTrue(filter.matches(eventWithScope("node", "mainnet")), "profile lines still pass");
+            assertFalse(filter.matches(LogEvent.fromText("system line")), "system lines are hidden");
+        }
+
+        @Test
+        void setSystemVisible_True_restoresSystemLines() {
+            header.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
+            header.setSystemVisible(false);
+            header.setSystemVisible(true);
+
+            assertTrue(header.isSystemVisible());
+            assertNull(header.getCurrentFilter(), "everything visible again => no filter");
+        }
+
+        @Test
+        void togglingSystem_firesFilterCallback() {
+            header.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
+            int before = callbackCount;
+
+            header.setSystemVisible(false);
+
+            assertTrue(callbackCount > before, "toggling the System scope must rebuild the filter");
+        }
+    }
+
+    // ── Profile row coloring (matches the System Console) ─────────────────
+
+    @Nested
+    @DisplayName("Profile row coloring")
+    class ProfileColoringTests {
+
+        @Test
+        void profileRows_areColoredWithTheConsoleColorScheme() throws Exception {
+            final AtomicReference<Color> fgRef = new AtomicReference<>();
+            final AtomicReference<Color> expectedRef = new AtomicReference<>();
+            // A fresh scheme (NOT the global singleton) so the test is isolated.
+            ConsoleColorScheme scheme = new ConsoleColorScheme();
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true, scheme);
+                try {
+                    h.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
+                    JCheckBox item = profileItems(h).get("node.mainnet");
+                    assertNotNull(item, "the profile row must exist for node.mainnet");
+                    fgRef.set(item.getForeground());
+                    // The exact call the SystemConsoleSubscriber makes for the same profile.
+                    expectedRef.set(scheme.resolveEventColor("node.mainnet", "mainnet"));
+                } finally {
+                    h.removeAll();
+                }
+            });
+            assertNotNull(fgRef.get());
+            assertEquals(expectedRef.get(), fgRef.get(),
+                    "the dropdown row must use the console's per-profile color");
+        }
+
+        @Test
+        void profileRows_useDistinctColorsPerProfile() throws Exception {
+            final AtomicReference<Color> firstRef = new AtomicReference<>();
+            final AtomicReference<Color> secondRef = new AtomicReference<>();
+            ConsoleColorScheme scheme = new ConsoleColorScheme();
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true, scheme);
+                try {
+                    h.setProfileScopes(java.util.List.of(
+                            LogScope.of("node", "alpha"),
+                            LogScope.of("node", "beta")));
+                    Map<String, JCheckBox> items = profileItems(h);
+                    firstRef.set(items.get("node.alpha").getForeground());
+                    secondRef.set(items.get("node.beta").getForeground());
+                } finally {
+                    h.removeAll();
+                }
+            });
+            assertNotNull(firstRef.get());
+            assertNotNull(secondRef.get());
+            assertNotEquals(firstRef.get(), secondRef.get(),
+                    "two profiles must not share the same palette color");
+        }
+    }
+
+    // ── Profile menu: module-header alignment + stays open on toggle ──────
+
+    @Nested
+    @DisplayName("Profile menu behavior")
+    class ProfileMenuBehaviorTests {
+
+        @Test
+        void moduleHeader_sitsAtTheCheckboxColumn() throws Exception {
+            final AtomicReference<JLabel> headerRef = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true);
+                try {
+                    h.setProfileScopes(List.of(LogScope.of("node", "mainnet")));
+                    headerRef.set(moduleHeaderOf(h));
+                } finally {
+                    h.removeAll();
+                }
+            });
+            JLabel header = headerRef.get();
+            assertNotNull(header, "a bold module-name header row must exist under a module");
+            assertTrue(header.getFont().isBold(),
+                    "the module-name header must be bold");
+            assertTrue(header.getBorder() instanceof EmptyBorder,
+                    "the module header must carry a left border");
+            java.awt.Insets insets = header.getBorder().getBorderInsets(header);
+            assertEquals(0, insets.left,
+                    "the module name must sit at the checkbox column (no indent, like the "
+                            + "System / Select all boxes); the profile rows are the indented ones, got "
+                            + (insets == null ? "null" : String.valueOf(insets.left)));
+        }
+
+        @Test
+        void togglingProfileCheckbox_keepsMenuOpen_andOutsideClickCloses() throws Exception {
+            if (GraphicsEnvironment.isHeadless()) {
+                return; // showing the popup requires a real display
+            }
+            final AtomicReference<JFrame> ownerRef = new AtomicReference<>();
+            final AtomicReference<Boolean> afterToggleRef = new AtomicReference<>();
+            final AtomicReference<Boolean> afterOutsideRef = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true);
+                h.setProfileScopes(List.of(LogScope.of("node", "mainnet")));
+                JFrame owner = new JFrame("profile-menu-stay-open-test");
+                owner.add(h);
+                owner.setSize(600, 200);
+                owner.setVisible(true);
+                ownerRef.set(owner);
+                JPopupMenu menu = (JPopupMenu) field(h, "profileMenu");
+                invokeVoid(h, "showProfileMenu");
+                long deadline = System.currentTimeMillis() + 2000;
+                while (!menu.isShowing() && System.currentTimeMillis() < deadline) {
+                    sleepQuietly(10);
+                }
+                JCheckBox checkbox = firstProfileCheckbox(h);
+                assertNotNull(checkbox, "a profile checkbox must exist to toggle");
+                click(checkbox);
+                afterToggleRef.set(menu.isShowing());
+                clickOutside(owner);
+                afterOutsideRef.set(menu.isShowing());
+                menu.setVisible(false);
+            });
+            try {
+                assertTrue(afterToggleRef.get(),
+                        "the profile menu must stay open after toggling a checkbox (multi-select)");
+                assertFalse(afterOutsideRef.get(),
+                        "the profile menu must close when the user clicks outside it");
+            } finally {
+                SwingUtilities.invokeAndWait(() -> {
+                    JFrame owner = ownerRef.get();
+                    if (owner != null) {
+                        owner.setVisible(false);
+                        owner.dispose();
+                    }
+                });
+            }
+        }
+        @Test
+        void profilesButton_opensWhenClosed_andStaysClosedWhenAlreadyOpen() throws Exception {
+            if (GraphicsEnvironment.isHeadless()) {
+                return; // showing the popup requires a real display
+            }
+            final AtomicReference<JFrame> ownerRef = new AtomicReference<>();
+            final AtomicReference<Boolean> afterOpenRef = new AtomicReference<>();
+            final AtomicReference<Boolean> afterCloseRef = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true);
+                h.setProfileScopes(List.of(LogScope.of("node", "mainnet")));
+                JFrame owner = new JFrame("profiles-button-toggle-test");
+                owner.add(h);
+                owner.setSize(600, 200);
+                owner.setVisible(true);
+                ownerRef.set(owner);
+                JPopupMenu menu = (JPopupMenu) field(h, "profileMenu");
+                JButton button = findButtonByTooltip(h, "Show/hide log lines by module and profile");
+                assertNotNull(button, "the Profiles button must exist");
+
+                // closed -> open: the action opens the dropdown.
+                click(button);
+                long deadline = System.currentTimeMillis() + 2000;
+                while (!menu.isShowing() && System.currentTimeMillis() < deadline) {
+                    sleepQuietly(10);
+                }
+                afterOpenRef.set(menu.isShowing());
+
+                // open -> close: the button press triggers the popup's native click-away
+                // dismissal, which hides the menu through hide() (recording the hide time).
+                // Simulate that dismissal, then fire the button's action on release, which
+                // must NOT re-show the menu (the dismiss-then-reshow flicker reported).
+                press(button);
+                menu.hide(); // the click-away dismissal
+                release(button);
+                sleepQuietly(150);
+                afterCloseRef.set(menu.isShowing());
+                menu.setVisible(false);
+            });
+            try {
+                assertTrue(afterOpenRef.get(), "clicking the Profiles button must open the dropdown");
+                assertFalse(afterCloseRef.get(),
+                        "clicking the Profiles button again while open must keep the dropdown closed");
+            } finally {
+                SwingUtilities.invokeAndWait(() -> {
+                    JFrame owner = ownerRef.get();
+                    if (owner != null) {
+                        owner.setVisible(false);
+                        owner.dispose();
+                    }
+                });
+            }
+        }
+
+
+
+        private static JLabel moduleHeaderOf(ConsoleFilterHeader header) {
+            JPopupMenu menu = (JPopupMenu) field(header, "profileMenu");
+            if (menu == null || menu.getComponentCount() == 0) {
+                return null;
+            }
+            return firstLabel((java.awt.Container) menu.getComponent(0));
+        }
+
+        /** The first {@link JLabel} under the given container (the bold module-name header). */
+        private static JLabel firstLabel(java.awt.Container container) {
+            for (java.awt.Component c : container.getComponents()) {
+                if (c instanceof JLabel label) {
+                    return label;
+                }
+                if (c instanceof java.awt.Container child) {
+                    JLabel found = firstLabel(child);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static JCheckBox firstProfileCheckbox(ConsoleFilterHeader header) {
+            return profileItems(header).values().iterator().next();
+        }
+
+        private static void click(java.awt.Component target) {
+            long t = System.currentTimeMillis();
+            int cx = target.getWidth() / 2;
+            int cy = target.getHeight() / 2;
+            target.dispatchEvent(new java.awt.event.MouseEvent(target, java.awt.event.MouseEvent.MOUSE_PRESSED,
+                    t, 0, cx, cy, 1, false, java.awt.event.MouseEvent.BUTTON1));
+            target.dispatchEvent(new java.awt.event.MouseEvent(target, java.awt.event.MouseEvent.MOUSE_RELEASED,
+                    t + 60, 0, cx, cy, 1, false, java.awt.event.MouseEvent.BUTTON1));
+        }
+        /** Dispatches a mouse press to the target's center (no release). */
+        private static void press(java.awt.Component target) {
+            dispatchAtCenter(target, java.awt.event.MouseEvent.MOUSE_PRESSED);
+        }
+
+        /** Dispatches a mouse release to the target's center. */
+        private static void release(java.awt.Component target) {
+            dispatchAtCenter(target, java.awt.event.MouseEvent.MOUSE_RELEASED);
+        }
+
+        private static void dispatchAtCenter(java.awt.Component target, int id) {
+            int cx = target.getWidth() / 2;
+            int cy = target.getHeight() / 2;
+            target.dispatchEvent(new java.awt.event.MouseEvent(target, id,
+                    System.currentTimeMillis(), 0, cx, cy, 1, false, java.awt.event.MouseEvent.BUTTON1));
+        }
+
+
+
+        private static void clickOutside(JFrame frame) {
+            long t = System.currentTimeMillis();
+            frame.dispatchEvent(new java.awt.event.MouseEvent(frame, java.awt.event.MouseEvent.MOUSE_PRESSED,
+                    t, 0, 5, 5, 1, false, java.awt.event.MouseEvent.BUTTON1));
+            frame.dispatchEvent(new java.awt.event.MouseEvent(frame, java.awt.event.MouseEvent.MOUSE_RELEASED,
+                    t + 60, 0, 5, 5, 1, false, java.awt.event.MouseEvent.BUTTON1));
+        }
+
+        private static void sleepQuietly(long ms) {
+            try {
+                Thread.sleep(ms);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -666,10 +1091,58 @@ class ConsoleFilterHeaderTest {
         return null;
     }
 
+    /**
+     * Reflects the header's private {@code profileItems} map (qualified
+     * {@code module.profile} name -> its checkbox row) for assertions on the
+     * dropdown's per-profile colors.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, JCheckBox> profileItems(ConsoleFilterHeader header) {
+        try {
+            java.lang.reflect.Field field = ConsoleFilterHeader.class.getDeclaredField("profileItems");
+            field.setAccessible(true);
+            return (Map<String, JCheckBox>) field.get(header);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot access ConsoleFilterHeader.profileItems", e);
+        }
+    }
+
+    /** Reflects a private field of {@code obj} by name. */
+    private static Object field(Object obj, String name) {
+        try {
+            java.lang.reflect.Field f = obj.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(obj);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot access field " + name, e);
+        }
+    }
+
+    /** Invokes a private no-arg method of {@code obj} by name. */
+    private static void invokeVoid(Object obj, String name) {
+        try {
+            java.lang.reflect.Method m = obj.getClass().getDeclaredMethod(name);
+            m.setAccessible(true);
+            m.invoke(obj);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot invoke " + name, e);
+        }
+    }
+
     private static LogEvent createErrorEvent() {
         return new LogEvent.Builder()
                 .level(LogLevel.ERROR)
                 .message("Connection refused")
+                .build();
+    }
+
+    /** Builds an INFO event carrying a {@code (module, profile)} scope. */
+    private static LogEvent eventWithScope(String module, String profile) {
+        return new LogEvent.Builder()
+                .level(LogLevel.INFO)
+                .message("message")
+                .module(module)
+                .profileName(profile)
                 .build();
     }
 }

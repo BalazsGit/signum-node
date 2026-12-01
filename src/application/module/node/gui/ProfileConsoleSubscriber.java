@@ -8,7 +8,7 @@ import javax.swing.text.StyledDocument;
 
 import application.utils.logging.event.LogEvent;
 import application.utils.logging.event.LogFilter;
-import application.utils.logging.event.LogLevel;
+import application.utils.logging.event.LogLevelColors;
 import application.utils.logging.gui.BaseConsoleSubscriber;
 
 /**
@@ -47,18 +47,21 @@ public final class ProfileConsoleSubscriber extends BaseConsoleSubscriber {
     public static final int DEFAULT_MAX_LINES = 500;
 
     // ── Color Scheme (level-based styling) ──────────────────────────────
+    // The canonical level colors live in {@link LogLevelColors}; the constants
+    // below are re-sourced from it (and kept public) for backward
+    // compatibility.
 
     /** ERROR level text color – bright red */
-    public static final Color COLOR_ERROR = new Color(244, 86, 93);
+    public static final Color COLOR_ERROR = LogLevelColors.ERROR;
 
     /** WARN level text color – amber/orange */
-    public static final Color COLOR_WARN = new Color(255, 187, 0);
+    public static final Color COLOR_WARN = LogLevelColors.WARN;
 
     /** INFO level text color – inherits from UIManager (null = default) */
-    public static final Color COLOR_INFO = null;
+    public static final Color COLOR_INFO = LogLevelColors.INFO;
 
     /** DEBUG/TRACE level text color – muted grey */
-    public static final Color COLOR_DEBUG = new Color(160, 160, 160);
+    public static final Color COLOR_DEBUG = LogLevelColors.DEBUG;
 
     // ── Fields ──────────────────────────────────────────────────────────
 
@@ -133,20 +136,7 @@ public final class ProfileConsoleSubscriber extends BaseConsoleSubscriber {
 
     @Override
     protected Color resolveLineColor(LogEvent event) {
-        return resolveColor(event.getLevel());
-    }
-
-    // ── Color Resolution ────────────────────────────────────────────────
-
-    private static Color resolveColor(LogLevel level) {
-        switch (level) {
-            case ERROR: return COLOR_ERROR;
-            case WARN:  return COLOR_WARN;
-            case DEBUG:
-            case TRACE: return COLOR_DEBUG;
-            case INFO:
-            default:    return COLOR_INFO; // null = use default foreground
-        }
+        return LogLevelColors.colorFor(event.getLevel());
     }
 
     // ── Legacy Smart Auto-Scroll (backward compat hook) ──────────────────

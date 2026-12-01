@@ -17,6 +17,8 @@ import application.utils.gui.console.ConsolePanelConfiguration;
 import application.utils.gui.console.UnifiedConsolePanel;
 import application.utils.logging.ConsoleColorScheme;
 import application.utils.logging.ConsoleLimits;
+import application.utils.logging.LogScope;
+import application.utils.logging.NodeLoggerRegistry;
 import application.utils.logging.SystemLogger;
 import application.utils.logging.event.LogFilter;
 import org.slf4j.Logger;
@@ -86,10 +88,11 @@ public class SystemConsoleModule implements Module {
         SystemConsoleSubscriber subscriber = (SystemConsoleSubscriber) unifiedPanel.getSubscriber();
         SystemLogger.getInstance().addSubscriber(subscriber);
 
-        // 3. Initialize filter header profile list
+        // 3. Initialize the grouped profile selector from the registry and keep
+        //    it in sync as new (module, profile) scopes start logging.
         if (unifiedPanel.getFilterHeader() != null) {
-            unifiedPanel.getFilterHeader().setProfiles("(all)");
-            unifiedPanel.getFilterHeader().rebuildFilter();
+            SwingUtilities.invokeLater(this::refreshProfileScopes);
+            subscriber.setProfileScopeSeenListener(scope -> refreshProfileScopes());
         }
 
         // 4. Flush bootstrap logs that occurred before GUI initialized
@@ -154,12 +157,26 @@ public class SystemConsoleModule implements Module {
     }
 
     /**
-     * Updates the profile dropdown in the filter header with current profiles.
+     * Re-populates the filter header's grouped profile selector from the current
+     * {@link NodeLoggerRegistry} scopes. Must be called on the Swing EDT.
      */
-    public void updateProfileList(java.util.List<String> profiles) {
-        if (unifiedPanel.getFilterHeader() != null) {
-            SwingUtilities.invokeLater(() -> unifiedPanel.getFilterHeader().setProfiles(profiles));
+    private void refreshProfileScopes() {
+        if (unifiedPanel != null && unifiedPanel.getFilterHeader() != null) {
+            unifiedPanel.getFilterHeader().setProfileScopes(NodeLoggerRegistry.scopes());
         }
+    }
+
+    /**
+     * Updates the profile selector in the filter header with the given scopes.
+     *
+     * @param scopes the known {@code (module, profile)} scopes (may be empty)
+     */
+    public void updateProfileList(java.util.Collection<LogScope> scopes) {
+        SwingUtilities.invokeLater(() -> {
+            if (unifiedPanel != null && unifiedPanel.getFilterHeader() != null) {
+                unifiedPanel.getFilterHeader().setProfileScopes(scopes);
+            }
+        });
     }
 
     /**

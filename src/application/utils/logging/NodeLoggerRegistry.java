@@ -2,8 +2,10 @@ package application.utils.logging;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -92,6 +94,22 @@ public final class NodeLoggerRegistry {
      * @param module the module id (e.g. "node"), never null
      * @return the registered loggers of that module (possibly empty, never null)
      */
+    /**
+     * Returns a snapshot of all currently registered {@code (module, profile)}
+     * scopes.
+     * <p>
+     * Intended for tooling/UI, e.g. the System Console's grouped profile
+     * selector. The returned set is a defensive copy: mutating it does not
+     * affect the registry, and later registrations/unregistrations are not
+     * reflected.
+     * </p>
+     *
+     * @return a set of the registered scopes (possibly empty, never null)
+     */
+    public static Set<LogScope> scopes() {
+        return new HashSet<>(REGISTRY.keySet());
+    }
+
     public static Collection<ProfileLogger> loggersForModule(String module) {
         if (module == null) {
             return java.util.Collections.emptyList();

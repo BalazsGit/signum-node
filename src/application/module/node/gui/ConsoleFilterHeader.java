@@ -2,45 +2,52 @@ package application.module.node.gui;
 
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.Insets;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 import javax.swing.AbstractButton;
 import javax.swing.Box;
+import javax.swing.JButton;
 import javax.swing.JCheckBox;
-import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
-import javax.swing.JTextField;
+import javax.swing.JSeparator;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.TitledBorder;
-import javax.swing.event.DocumentEvent;
-import javax.swing.event.DocumentListener;
-import javax.swing.text.JTextComponent;
 
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.gui.SearchMatchPanel;
+import application.utils.logging.ConsoleColorScheme;
+import application.utils.logging.LogScope;
 import application.utils.logging.event.CompositeFilter;
 import application.utils.logging.event.LevelFilter;
 import application.utils.logging.event.LogFilter;
 import application.utils.logging.event.LogLevel;
-import application.utils.logging.event.ModuleFilter;
+import application.utils.logging.event.LogLevelColors;
 import application.utils.logging.event.ProfileFilter;
 
 /**
  * Filter toolbar for the SystemConsole panel.
  * <p>
  * Provides interactive controls to filter log events displayed in the aggregated
- * console: level checkboxes, profile selector, module filter, and text search.
+ * console: level checkboxes, a grouped profile/System selector, and text search.
  * When any control changes, all active filters are combined into a single
  * {@link CompositeFilter} (AND logic) and delivered to the registered callback.
  * </p>
@@ -74,8 +81,41 @@ public final class ConsoleFilterHeader extends JPanel {
     private JCheckBox cbWarn;
     private JCheckBox cbError;
 
-    private JComboBox<String> profileCombo;
-    private JTextField moduleField;
+    private JButton profilesButton;
+    private JPopupMenu profileMenu;
+    private JCheckBox selectAllBox;
+    /**
+     * The always-present toggle for the "System" log — the global / bootstrap
+     * lines that carry no {@code (module, profile)} scope (rendered as
+     * {@code <system>}). Independent of the per-profile checkboxes.
+     */
+    private JCheckBox systemBox;
+    /** Qualified {@code module.profile} name -> its checkbox. */
+    private final Map<String, JCheckBox> profileItems = new LinkedHashMap<>();
+    /**
+     * When (in {@link System#currentTimeMillis()}) the profile menu last transitioned
+     * from visible to hidden, in milliseconds; {@code -1} if it has never been hidden.
+     * A press on the "Profiles" button dismisses an already-open menu <i>before</i> the
+     * button's action fires (the window activation hides the popup first), so this
+     * timestamp lets the action tell "this click just closed the open menu" (keep it
+     * closed) apart from "the menu was already closed" (open it) without a
+     * dismiss-then-reshow flicker. EDT-only.
+     */
+    private long profileMenuHiddenAtMs = -1L;
+    /**
+     * Maximum gap (ms) between the menu becoming hidden and the Profiles action firing
+     * for the action to treat the click as "close" rather than "open". A normal click
+     * releases well within this window; a stale timestamp (the menu closed earlier by an
+     * outside click) is older than this and is therefore treated as "open".
+     */
+    private static final long REOPEN_GUARD_MS = 500L;
+
+    /**
+     * Left indentation (px) applied to the per-profile rows so that the module
+     * name sits at the profile checkbox column and the two-level hierarchy
+     * (module → profile) is visible.
+     */
+    private static final int PROFILE_INDENT_PX = 16;
     /**
      * Unified search box (field, match counter, chevron buttons) — shared
      * with the node configuration panel's search. The header only wires its
@@ -92,8 +132,15 @@ public final class ConsoleFilterHeader extends JPanel {
 
     /** Whether the Profile section is part of this header (node console: false) */
     private final boolean showProfile;
-    /** Whether the Module section is part of this header (node console: false) */
-    private final boolean showModule;
+
+    /**
+     * The color scheme that tints each per-profile row in the grouped selector so
+     * the dropdown matches the profile body colors in the aggregated System
+     * Console. Defaults to {@link ConsoleColorScheme#getDefault()} — the same
+     * singleton the {@link SystemConsoleSubscriber} renders with — so the two
+     * always agree. A {@code null} scheme leaves rows in the default foreground.
+     */
+    private final ConsoleColorScheme profileColorScheme;
 
     private final Consumer<LogFilter> callback;
     private volatile LogFilter currentFilter = null;
@@ -140,9 +187,34 @@ public final class ConsoleFilterHeader extends JPanel {
      * @param showModule  whether the Module section should be shown
      */
     public ConsoleFilterHeader(Consumer<LogFilter> callback, boolean showProfile, boolean showModule) {
+        this(callback, showProfile, showModule, ConsoleColorScheme.getDefault());
+    }
+
+    /**
+     * Creates a filter header toolbar with selective sections and an explicit
+     * profile color scheme.
+     * <p>
+     * The initial filter expression is built eagerly, so
+     * {@link #getCurrentFilter()} is non-null right after construction
+     * (whenever any section produces a filter).
+     * </p>
+     *
+     * @param callback           receiver for combined filter changes (may be null)
+     * @param showProfile        whether the Profile section should be shown
+     * @param showModule         whether the Module section should be shown
+     * @param profileColorScheme color scheme for tinting the per-profile selector
+     *                           rows (null = default foreground; typically
+     *                           {@link ConsoleColorScheme#getDefault()})
+     */
+    public ConsoleFilterHeader(Consumer<LogFilter> callback, boolean showProfile, boolean showModule,
+                               ConsoleColorScheme profileColorScheme) {
         this.callback = callback;
         this.showProfile = showProfile;
-        this.showModule = showModule;
+        // showModule is accepted for source-compatibility with UnifiedConsolePanel;
+        // the free-text module field was replaced by the grouped profile selector
+        // (module filtering is inherent to the per-profile checkboxes), so it is
+        // intentionally ignored.
+        this.profileColorScheme = profileColorScheme;
         initUI();
         // Establish the initial filter from the default control state.
         rebuildFilter();
@@ -162,9 +234,6 @@ public final class ConsoleFilterHeader extends JPanel {
         addFilterSection(mainPanel, titledBoxes, levelPanel);
         if (showProfile) {
             addFilterSection(mainPanel, titledBoxes, buildProfilePanel());
-        }
-        if (showModule) {
-            addFilterSection(mainPanel, titledBoxes, buildModulePanel());
         }
         SearchMatchPanel searchMatchPanel = buildSearchPanel();
         addFilterSection(mainPanel, titledBoxes, searchMatchPanel);
@@ -214,7 +283,9 @@ public final class ConsoleFilterHeader extends JPanel {
     }
 
     private JCheckBox addLevelCheckbox(CheckboxGroupPanel panel, String text, LogLevel level) {
-        JCheckBox cb = panel.addCheckbox(text);
+        // Tint the checkbox with its level color (INFO keeps the default text
+        // color, because LogLevelColors.INFO is null).
+        JCheckBox cb = panel.addCheckbox(text, LogLevelColors.colorFor(level), true);
         cb.putClientProperty("LogLevel", level);
         return cb;
     }
@@ -222,38 +293,288 @@ public final class ConsoleFilterHeader extends JPanel {
     private JPanel buildProfilePanel() {
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         panel.setOpaque(false);
-        panel.setBorder(new TitledBorder("Profile"));
+        panel.setBorder(new TitledBorder("Show profiles"));
 
-        panel.add(new JLabel("Profile:"));
-
-        profileCombo = new JComboBox<>();
-        profileCombo.setEditable(true);
-        profileCombo.setPreferredSize(new java.awt.Dimension(130, profileCombo.getPreferredSize().height));
-
-        // ActionListener fires on dropdown selection changes
-        profileCombo.addActionListener(e -> rebuildFilter());
-
-        // Listen to text document changes on the editable combo box
-        JTextComponent editor = (JTextComponent) profileCombo.getEditor().getEditorComponent();
-        editor.getDocument().addDocumentListener(new DocListener(this::rebuildFilter));
-
-        panel.add(profileCombo);
+        profilesButton = new JButton("Profiles");
+        profilesButton.setToolTipText("Show/hide log lines by module and profile");
+        profilesButton.addActionListener(e -> {
+            // A press on the button dismisses an already-open menu before this action
+            // fires (the window activation hides the popup first), so by the time the
+            // action runs the menu is already hidden. If it was hidden very recently,
+            // this click is the one that closed it, so keep it closed; otherwise the
+            // menu was already closed, so open it. This yields a clean toggle with no
+            // dismiss-then-reshow flicker.
+            long hiddenAt = profileMenuHiddenAtMs;
+            if (hiddenAt >= 0L && System.currentTimeMillis() - hiddenAt < REOPEN_GUARD_MS) {
+                profileMenuHiddenAtMs = -1L;
+                return;
+            }
+            showProfileMenu();
+        });
+        panel.add(profilesButton);
         return panel;
     }
 
-    private JPanel buildModulePanel() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        panel.setOpaque(false);
-        panel.setBorder(new TitledBorder("Module"));
+    /**
+     * Populates the grouped profile selector with the given
+     * {@code (module, profile)} scopes.
+     * <p>
+     * The dropdown is arranged by module; each profile appears as a checkbox
+     * under its module. Check states for previously known scopes are preserved;
+     * newly appearing scopes default to <i>visible</i>. Must be called on the
+     * Swing EDT. No-op when this header has no Profile section.
+     * </p>
+     *
+     * @param scopes the known scopes (may be null or empty)
+     */
+    public void setProfileScopes(Collection<LogScope> scopes) {
+        if (profilesButton == null) {
+            return;
+        }
+        // Remember current check states so they survive the menu rebuild.
+        Map<String, Boolean> previous = new HashMap<>();
+        for (Map.Entry<String, JCheckBox> entry : profileItems.entrySet()) {
+            previous.put(entry.getKey(), entry.getValue().isSelected());
+        }
 
-        panel.add(new JLabel("Module:"));
+        // Group by module (module names sorted; profiles sorted within a module).
+        Map<String, List<LogScope>> byModule = new TreeMap<>();
+        if (scopes != null) {
+            for (LogScope scope : scopes) {
+                if (scope != null) {
+                    byModule.computeIfAbsent(scope.module(), k -> new ArrayList<>()).add(scope);
+                }
+            }
+        }
+        for (List<LogScope> list : byModule.values()) {
+            list.sort(Comparator.comparing(LogScope::profile));
+        }
 
-        moduleField = new JTextField(10);
-        moduleField.setToolTipText("Logger name substring to include (empty = all)");
-        moduleField.getDocument().addDocumentListener(new DocListener(this::rebuildFilter));
+        if (profileMenu == null) {
+            // Override hide() (the method the popup's click-away dismissal invokes) to
+            // record when the menu is dismissed, so the Profiles button can tell "this
+            // click closed the open menu" (keep it closed) apart from "the menu was
+            // already closed" (open it). A plain ComponentListener is not reliable here:
+            // a popup's isShowing() state changes without a component-visibility change.
+            profileMenu = new JPopupMenu() {
+                @Override
+                public void hide() {
+                    super.hide();
+                    profileMenuHiddenAtMs = System.currentTimeMillis();
+                }
+            };
+        }
+        profileMenu.removeAll();
+        profileItems.clear();
 
-        panel.add(moduleField);
-        return panel;
+        boolean previousSystem = systemBox == null || systemBox.isSelected();
+
+        // The popup holds a single panel of real JCheckBoxes (not
+        // JCheckBoxMenuItems). A JCheckBoxMenuItem collapses the shared
+        // MenuSelectionManager selection on click, which hides the popup and
+        // forces a hide/show cycle (a visible flicker). A plain JCheckBox inside
+        // a popup panel does not participate in that selection, so toggling it
+        // NEVER hides the popup. The popup still closes on an outside click
+        // (the JPopupMenu default), which is the desired behavior.
+        JComponent content = buildProfileContent(byModule, previous, previousSystem);
+        profileMenu.add(content);
+
+        syncSelectAllBox();
+        rebuildFilter();
+    }
+
+    /**
+     * Builds the panel of profile checkboxes that the grouped profile popup
+     * displays.
+     * <p>
+     * Layout (top to bottom): a "Select all" checkbox, a separator, the
+     * always-present "System" toggle, then each module as a bold header with its
+     * profiles indented underneath. A horizontal separator is drawn before every
+     * module block, so it sits under the "System" toggle (for the first module)
+     * and separates one module from the next (for the rest), grouping the rows.
+     * Every checkbox triggers the shared
+     * {@link #rebuildFilter()} after its change, and each profile row is tinted
+     * with the same per-profile color the System Console renders the body with
+     * (identical {@code resolveEventColor} call on the shared scheme), so the
+     * dropdown matches the console.
+     * </p>
+     *
+     * @param byModule       the scopes grouped by module (module names sorted,
+     *                       profiles sorted within a module)
+     * @param previous       previous check states by qualified name (preserved
+     *                       across rebuilds); unknown scopes default to visible
+     * @param previousSystem previous state of the System toggle
+     * @return the content panel to add to the popup
+     */
+    private JComponent buildProfileContent(Map<String, List<LogScope>> byModule,
+                                           Map<String, Boolean> previous,
+                                           boolean previousSystem) {
+        Box content = Box.createVerticalBox();
+        content.setOpaque(false);
+        content.setBorder(new EmptyBorder(6, 10, 6, 10));
+
+        selectAllBox = new JCheckBox("Select all", true);
+        selectAllBox.addActionListener(e -> {
+            boolean v = selectAllBox.isSelected();
+            if (systemBox != null) {
+                systemBox.setSelected(v);
+            }
+            for (JCheckBox box : profileItems.values()) {
+                box.setSelected(v);
+            }
+            rebuildFilter();
+        });
+        content.add(selectAllBox);
+
+        addSeparator(content);
+
+        // The always-present "System" scope toggles the global / bootstrap lines
+        // (the ones rendered as <system>). It sits at the checkbox column (no
+        // indent), ahead of the per-module groups.
+        systemBox = new JCheckBox("System", previousSystem);
+        systemBox.setToolTipText("Show/hide system (global, no-profile) log lines");
+        systemBox.addActionListener(e -> {
+            syncSelectAllBox();
+            rebuildFilter();
+        });
+        content.add(systemBox);
+
+        for (Map.Entry<String, List<LogScope>> module : byModule.entrySet()) {
+            // A separator before every module block: under the "System" toggle for
+            // the first module, and between one module and the next for the rest.
+            addSeparator(content);
+            // Bold module-name header, sitting in the checkbox column; the
+            // profile rows are indented underneath it (module -> profile).
+            JLabel header = new JLabel(module.getKey());
+            header.setFont(header.getFont().deriveFont(Font.BOLD));
+            header.setBorder(new EmptyBorder(6, 0, 2, 0));
+            content.add(header);
+            for (LogScope scope : module.getValue()) {
+                String qualified = scope.qualifiedName();
+                boolean selected = previous.containsKey(qualified) ? previous.get(qualified) : true;
+                JCheckBox box = new JCheckBox(scope.profile(), selected);
+                // Indent the profile rows so the module name sits at the
+                // checkbox column (visible module -> profile hierarchy).
+                box.setBorder(new EmptyBorder(0, PROFILE_INDENT_PX, 0, 0));
+                // Tint the row with the SAME per-profile color the System Console
+                // renders the body with (identical resolveEventColor call on the
+                // shared scheme), so the dropdown matches the console.
+                if (profileColorScheme != null) {
+                    box.setForeground(profileColorScheme.resolveEventColor(
+                            scope.qualifiedName(), scope.profile()));
+                }
+                box.addActionListener(e -> {
+                    syncSelectAllBox();
+                    rebuildFilter();
+                });
+                content.add(box);
+                profileItems.put(qualified, box);
+            }
+        }
+        return content;
+    }
+
+    /**
+     * Appends a horizontal separator, padded by 6px struts above and below, to the
+     * given vertical box. Used to group the profile popup's sections ("Select
+     * all" / "System" / each module block).
+     *
+     * @param content the vertical box to append the separator to
+     */
+    private void addSeparator(Box content) {
+        content.add(Box.createVerticalStrut(6));
+        content.add(new JSeparator(JSeparator.HORIZONTAL));
+        content.add(Box.createVerticalStrut(6));
+    }
+
+    /**
+     * Keeps the "Select all" checkbox in sync with the System toggle and the
+     * per-profile checkboxes (checked only while everything is visible).
+     */
+    private void syncSelectAllBox() {
+        if (selectAllBox == null) {
+            return;
+        }
+        boolean all = isSystemVisible();
+        for (JCheckBox item : profileItems.values()) {
+            if (!item.isSelected()) {
+                all = false;
+                break;
+            }
+        }
+        selectAllBox.setSelected(all);
+    }
+
+    /**
+     * Opens the grouped profile menu (or an empty hint when the selector has
+     * not been populated yet). The always-present "System" toggle keeps the
+     * menu non-empty once {@link #setProfileScopes(Collection)} has run.
+     */
+    private void showProfileMenu() {
+        if (profileMenu == null || (profileItems.isEmpty() && systemBox == null)) {
+            JPopupMenu empty = new JPopupMenu();
+            JMenuItem none = new JMenuItem("No profiles detected");
+            none.setEnabled(false);
+            empty.add(none);
+            empty.show(profilesButton, 0, profilesButton.getHeight());
+            return;
+        }
+        profileMenu.show(profilesButton, 0, profilesButton.getHeight());
+    }
+
+    /**
+     * @return the set of currently visible (checked) qualified
+     *         {@code module.profile} names (possibly empty, never null)
+     */
+    public Set<String> getVisibleProfiles() {
+        Set<String> visible = new HashSet<>();
+        for (Map.Entry<String, JCheckBox> entry : profileItems.entrySet()) {
+            if (entry.getValue().isSelected()) {
+                visible.add(entry.getKey());
+            }
+        }
+        return visible;
+    }
+
+    /**
+     * Sets which profiles are visible by qualified {@code module.profile} name.
+     * Names not present in the current scope set are ignored.
+     *
+     * @param qualifiedNames the qualified names to make visible (null = none)
+     */
+    public void setVisibleProfiles(Collection<String> qualifiedNames) {
+        if (profilesButton == null) {
+            return;
+        }
+        Set<String> wanted = new HashSet<>(qualifiedNames != null ? qualifiedNames : List.of());
+        for (Map.Entry<String, JCheckBox> entry : profileItems.entrySet()) {
+            entry.getValue().setSelected(wanted.contains(entry.getKey()));
+        }
+        syncSelectAllBox();
+        rebuildFilter();
+    }
+
+    /**
+     * @return {@code true} while the "System" scope (the global / bootstrap
+     *         lines rendered as {@code <system>}) is visible. Always {@code true}
+     *         before the selector is populated.
+     */
+    public boolean isSystemVisible() {
+        return systemBox == null || systemBox.isSelected();
+    }
+
+    /**
+     * Shows or hides the "System" scope (the global / bootstrap lines rendered
+     * as {@code <system>}). No-op when the selector is not populated yet.
+     *
+     * @param visible whether system lines should be visible
+     */
+    public void setSystemVisible(boolean visible) {
+        if (systemBox != null) {
+            systemBox.setSelected(visible);
+            syncSelectAllBox();
+            rebuildFilter();
+        }
     }
 
     private SearchMatchPanel buildSearchPanel() {
@@ -298,12 +619,6 @@ public final class ConsoleFilterHeader extends JPanel {
             filters.add(profileFilter);
         }
 
-        // Module filter
-        LogFilter moduleFilter = buildModuleFilter();
-        if (moduleFilter != null) {
-            filters.add(moduleFilter);
-        }
-
         // NOTE: the search field is a live "find in console" highlight, not a
         // filter — it is delivered via the search text listener instead.
 
@@ -330,12 +645,7 @@ public final class ConsoleFilterHeader extends JPanel {
      * detect no-op rebuilds without relying on {@code LogFilter} identity.
      */
     private String currentStateKey() {
-        Object selectedProfile = profileCombo != null && profileCombo.getItemCount() > 0
-                ? profileCombo.getSelectedItem()
-                : null;
-        return getSelectedLevels() + "|"
-                + String.valueOf(selectedProfile) + "|"
-                + (moduleField != null ? moduleField.getText() : "");
+        return getSelectedLevels() + "|" + getVisibleProfiles() + "|" + isSystemVisible() + "|";
     }
 
     /** Number of level checkboxes shown in the header (TRACE..ERROR) */
@@ -367,29 +677,42 @@ public final class ConsoleFilterHeader extends JPanel {
     }
 
     private LogFilter buildProfileFilter() {
-        if (profileCombo == null) {
-            return null;
-        }
-        Object selected = profileCombo.getSelectedItem();
-        if (selected == null) {
-            return null;
-        }
-        String value = selected.toString().trim();
-        if (value.isEmpty() || "(all)".equalsIgnoreCase(value)) {
-            return null; // Empty or "(all)" = accept all profiles
-        }
-        return ProfileFilter.including(value);
-    }
+        boolean systemVisible = isSystemVisible();
 
-    private LogFilter buildModuleFilter() {
-        if (moduleField == null) {
+        // No profiles are known yet: only the System toggle can filter.
+        if (profileItems.isEmpty()) {
+            return systemVisible ? null : ProfileFilter.excludingNullProfile();
+        }
+
+        Set<String> checked = getVisibleProfiles();
+        Set<String> known = new HashSet<>(profileItems.keySet());
+        boolean allProfilesVisible = checked.containsAll(known);
+
+        // Everything (all profiles + system) is visible: no profile filter.
+        if (allProfilesVisible && systemVisible) {
             return null;
         }
-        String value = moduleField.getText();
-        if (value == null || value.trim().isEmpty()) {
-            return null;
-        }
-        return ModuleFilter.including(value.trim());
+
+        // Otherwise decide per line: system lines follow the System toggle,
+        // profile lines follow the checked set (a full check = all pass).
+        return event -> {
+            if (event == null) {
+                return false;
+            }
+            String profile = event.getProfileName();
+            if (profile == null) {
+                return systemVisible; // system / bootstrap line
+            }
+            if (allProfilesVisible) {
+                return true;
+            }
+            String module = event.getModule();
+            if (checked.contains(profile)) {
+                return true;
+            }
+            return module != null && !module.isEmpty()
+                    && checked.contains(module + "." + profile);
+        };
     }
 
     // ── Search (live highlight, not a filter) ─────────────────────────────
@@ -480,35 +803,39 @@ public final class ConsoleFilterHeader extends JPanel {
         }
     }
 
-    // ── Profile Population ───────────────────────────────────────────────
+    // ── Legacy profile API (backward compatibility) ───────────────────────
 
     /**
-     * Populates the profile dropdown with known profile names.
-     * Always prepends "(all)" as the first option.
-     * No-op when this header has no Profile section.
+     * Legacy convenience that treats each name as a bare node profile and maps
+     * it to the {@code node} module scope.
      *
-     * @param profiles known profile names (may be null or empty)
+     * @param profiles bare profile names (may be null or empty)
+     * @deprecated use {@link #setProfileScopes(Collection)} with real
+     *             {@link LogScope} values so profiles are grouped by module
      */
+    @Deprecated(since = "4.0")
     public void setProfiles(List<String> profiles) {
-        if (profileCombo == null) {
-            return;
-        }
-        profileCombo.removeAllItems();
-        profileCombo.addItem("(all)");
+        List<LogScope> scopes = new ArrayList<>();
         if (profiles != null) {
-            for (String p : profiles) {
-                if (p != null && !p.isEmpty()) {
-                    profileCombo.addItem(p);
+            for (String name : profiles) {
+                if (name != null && !name.isEmpty() && !"(all)".equalsIgnoreCase(name.trim())) {
+                    scopes.add(LogScope.of("node", name.trim()));
                 }
             }
         }
+        setProfileScopes(scopes);
     }
 
     /**
-     * Convenience overload accepting varargs.
+     * Legacy convenience overload accepting varargs.
+     *
+     * @param profiles bare profile names (may be null or empty)
+     * @deprecated use {@link #setProfileScopes(Collection)} with real
+     *             {@link LogScope} values
      */
+    @Deprecated(since = "4.0")
     public void setProfiles(String... profiles) {
-        setProfiles(profiles != null ? Arrays.asList(profiles) : null);
+        setProfiles(profiles != null ? List.of(profiles) : null);
     }
 
     // ── Public Accessors / Mutators ──────────────────────────────────────
@@ -529,15 +856,17 @@ public final class ConsoleFilterHeader extends JPanel {
         cbWarn.setSelected(true);
         cbError.setSelected(true);
 
-        if (profileCombo != null) {
-            profileCombo.removeAllItems();
-            profileCombo.addItem("(all)");
-            profileCombo.setSelectedIndex(0);
+        // Profiles: make every known profile and the System scope visible again.
+        if (profilesButton != null) {
+            if (systemBox != null) {
+                systemBox.setSelected(true);
+            }
+            for (JCheckBox item : profileItems.values()) {
+                item.setSelected(true);
+            }
+            syncSelectAllBox();
         }
 
-        if (moduleField != null) {
-            moduleField.setText("");
-        }
         // Direct field access (no listener fire): resetToDefaults is a
         // programmatic reset, not a user keystroke.
         if (searchPanel != null) {
@@ -577,62 +906,60 @@ public final class ConsoleFilterHeader extends JPanel {
     }
 
     /**
-     * Returns the current profile filter text.
-     * Returns an empty string when this header has no Profile section.
+     * @return {@code "(all)"} while every known profile is visible (or none are
+     *         known); otherwise a {@code k/n} summary. An empty string when this
+     *         header has no Profile section.
+     * @deprecated use {@link #getVisibleProfiles()}
      */
+    @Deprecated(since = "4.0")
     public String getProfileText() {
-        if (profileCombo == null) {
+        if (profilesButton == null) {
             return "";
         }
-        Object sel = profileCombo.getSelectedItem();
-        return sel != null ? sel.toString().trim() : "";
+        int known = profileItems.size();
+        int checked = getVisibleProfiles().size();
+        if (known == 0 || checked == known) {
+            return "(all)";
+        }
+        return checked + "/" + known;
     }
 
     /**
-     * Sets the profile combo selection.
-     * No-op when this header has no Profile section.
+     * Selects "all profiles" (null/empty/"(all)") or only the named profile.
      *
-     * @param name the profile name to select, or "(all)" / empty string for all
+     * @param name the profile to show, or null/empty/"(all)" for all
+     * @deprecated use {@link #setVisibleProfiles(Collection)}
      */
+    @Deprecated(since = "4.0")
     public void setProfileText(String name) {
-        if (profileCombo == null) {
+        if (profilesButton == null) {
             return;
         }
-        // Ensure the combo has at least the "(all)" entry — setSelectedIndex(0)
-        // throws IllegalArgumentException on an empty combo (before setProfiles()).
-        if (profileCombo.getItemCount() == 0) {
-            profileCombo.addItem("(all)");
-        }
-        if (name == null || name.isEmpty()) {
-            profileCombo.setSelectedIndex(0);
+        if (name == null || name.isEmpty() || "(all)".equalsIgnoreCase(name.trim())) {
+            setVisibleProfiles(profileItems.keySet());
         } else {
-            profileCombo.setSelectedItem(name);
-            // If not found, set as text directly (editable combo)
-            if (profileCombo.getSelectedItem() == null) {
-                profileCombo.getEditor().setItem(name);
-            }
+            setVisibleProfiles(Set.of(name.trim()));
         }
-        rebuildFilter();
     }
 
     /**
-     * Returns the current module filter text.
-     * Returns an empty string when this header has no Module section.
+     * @return an empty string. The free-text module filter was removed; module
+     *         filtering is now inherent to the grouped profile selector.
+     * @deprecated module filtering was replaced by {@link #getVisibleProfiles()}
      */
+    @Deprecated(since = "4.0")
     public String getModuleText() {
-        return moduleField != null ? moduleField.getText() : "";
+        return "";
     }
 
     /**
-     * Sets the module filter text.
-     * No-op when this header has no Module section.
+     * @param name ignored (the free-text module filter was removed)
+     * @deprecated use {@link #setVisibleProfiles(Collection)}
      */
+    @Deprecated(since = "4.0")
     public void setModuleText(String name) {
-        if (moduleField == null) {
-            return;
-        }
-        moduleField.setText(name != null ? name : "");
-        rebuildFilter();
+        // Intentionally a no-op: the module filter was replaced by the grouped
+        // profile selector.
     }
 
     /**
@@ -654,33 +981,5 @@ public final class ConsoleFilterHeader extends JPanel {
     @Override
     public String toString() {
         return "ConsoleFilterHeader{filter=" + currentFilter + '}';
-    }
-
-    // ── Inner Classes ────────────────────────────────────────────────────
-
-    /**
-     * Minimal DocumentListener that delegates all three events to a single Runnable.
-     */
-    private static final class DocListener implements DocumentListener {
-        private final Runnable action;
-
-        DocListener(Runnable action) {
-            this.action = action;
-        }
-
-        @Override
-        public void insertUpdate(DocumentEvent e) {
-            action.run();
-        }
-
-        @Override
-        public void removeUpdate(DocumentEvent e) {
-            action.run();
-        }
-
-        @Override
-        public void changedUpdate(DocumentEvent e) {
-            action.run();
-        }
     }
 }

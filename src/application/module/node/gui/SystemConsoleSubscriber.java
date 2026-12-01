@@ -1,12 +1,18 @@
 package application.module.node.gui;
 
 import java.awt.Color;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import javax.swing.SwingUtilities;
 import javax.swing.text.StyledDocument;
 
 import application.utils.logging.ConsoleColorScheme;
+import application.utils.logging.LogScope;
 import application.utils.logging.event.LogEvent;
 import application.utils.logging.event.LogFilter;
-import application.utils.logging.event.LogLevel;
+import application.utils.logging.event.LogLevelColors;
 import application.utils.logging.gui.BaseConsoleSubscriber;
 
 /**
@@ -56,17 +62,30 @@ public final class SystemConsoleSubscriber extends BaseConsoleSubscriber {
     /** Default maximum console line count to prevent unbounded memory growth */
     public static final int DEFAULT_MAX_LINES = 1000;
 
-    // ── Level-based color scheme (same base as ProfileConsoleSubscriber) ──
-
-    private static final Color COLOR_ERROR = new Color(244, 86, 93);
-    private static final Color COLOR_WARN  = new Color(255, 187, 0);
-    private static final Color COLOR_INFO  = null;
-    private static final Color COLOR_DEBUG = new Color(160, 160, 160);
+    // ── Color scheme ─────────────────────────────────────────────────────
+    // Level colors come from {@link LogLevelColors}; per-profile (message)
+    // colors come from the injected {@link ConsoleColorScheme}.
 
     // ── Fields ───────────────────────────────────────────────────────────
 
     /** Per-profile color scheme for blended coloring */
     private final ConsoleColorScheme colorScheme;
+
+    /**
+     * Qualified {@code module.profile} names seen so far by this subscriber.
+     * Used to fire {@link #profileScopeSeenListener} exactly once per new
+     * profile, so the owning UI can grow its grouped profile selector without
+     * polling.
+     */
+    private final Set<String> seenQualifiedScopes = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Optional callback (invoked on the EDT) fired when a log event arrives
+     * from a {@code (module, profile)} scope this subscriber has not seen
+     * before. The owning console module uses it to refresh the grouped profile
+     * selector with the newly appearing profile.
+     */
+    private volatile Consumer<LogScope> profileScopeSeenListener;
 
     // ── Constructors ─────────────────────────────────────────────────────
 
@@ -116,18 +135,51 @@ public final class SystemConsoleSubscriber extends BaseConsoleSubscriber {
     }
 
     @Override
+    protected List<Segment> resolveSegments(LogEvent event) {
+        String full = formatLine(event);
+        if (full == null || full.isEmpty()) {
+            return List.of();
+        }
+        // Render the leading "[LEVEL] " identifier in its level color and the
+        // remaining body (timestamp, profile tag, logger name, message) in the
+        // per-profile/module color, so the level and the source profile are both
+        // distinguishable at a glance (INFO keeps the default text color).
+        String prefix = "[" + event.getLevel().getDisplayName() + "] ";
+        if (!full.startsWith(prefix)) {
+            // Unexpected format: fall back to a single composite-colored line.
+            return List.of(new Segment(full, resolveLineColor(event)));
+        }
+        Color levelColor = LogLevelColors.colorFor(event.getLevel());
+        Color profileColor = resolveProfileColor(event);
+        return List.of(
+                new Segment(prefix, levelColor),
+                new Segment(full.substring(prefix.length()), profileColor));
+    }
+
+    @Override
     protected Color resolveLineColor(LogEvent event) {
-        // Composite color: blend profile color with level color.
-        // Key the color by the qualified (module.profile) name, falling back to the
-        // bare profile name for legacy custom colors keyed by the bare name.
+        // Composite (whole-line) color: the profile color blended with the level
+        // color. Retained as the fallback for unexpected formats and for
+        // diagnostics; the multi-segment renderer in
+        // {@link #resolveSegments(LogEvent)} is the primary rendering path.
+        return blendColors(resolveProfileColor(event), LogLevelColors.colorFor(event.getLevel()));
+    }
+
+    /**
+     * Resolves the per-profile (message) color for an event, keying by the
+     * qualified {@code module.profile} name and falling back to the bare profile
+     * name for legacy custom colors keyed by the bare name.
+     *
+     * @param event the log event to resolve a color for (never null)
+     * @return the profile color (never null)
+     */
+    private Color resolveProfileColor(LogEvent event) {
         String profile = event.getProfileName();
         String module = event.getModule();
         String qualified = (module != null && profile != null && !profile.isEmpty())
                 ? module + "." + profile
                 : profile;
-        Color profileColor = colorScheme.resolveEventColor(qualified, profile);
-        Color levelColor = resolveLevelColor(event.getLevel());
-        return blendColors(profileColor, levelColor);
+        return colorScheme.resolveEventColor(qualified, profile);
     }
 
     // ── Log Line Formatting (Aggregated View) ───────────────────────────
@@ -156,21 +208,50 @@ public final class SystemConsoleSubscriber extends BaseConsoleSubscriber {
         return formatter.formatWithProfile(event, profileTag);
     }
 
-    // ── Color Resolution & Blending ─────────────────────────────────────
+    // ── Dynamic profile discovery ─────────────────────────────────────────
 
     /**
-     * Resolves the base color for a given log level.
+     * Forwards the event to the base subscriber and, the first time a new
+     * {@code (module, profile)} scope is observed, fires
+     * {@link #profileScopeSeenListener} (on the EDT) so the owning UI can add
+     * it to the grouped profile selector.
+     *
+     * @param event the incoming log event (never null)
      */
-    private static Color resolveLevelColor(LogLevel level) {
-        switch (level) {
-            case ERROR: return COLOR_ERROR;
-            case WARN:  return COLOR_WARN;
-            case DEBUG:
-            case TRACE: return COLOR_DEBUG;
-            case INFO:
-            default:    return COLOR_INFO; // null = use profile color only
+    @Override
+    public void onLogEvent(LogEvent event) {
+        super.onLogEvent(event);
+        maybeNotifyNewScope(event);
+    }
+
+    /**
+     * Registers a callback fired (on the EDT) the first time a log event
+     * arrives from each distinct {@code (module, profile)} scope.
+     *
+     * @param listener the callback, or {@code null} to clear
+     */
+    public void setProfileScopeSeenListener(Consumer<LogScope> listener) {
+        this.profileScopeSeenListener = listener;
+    }
+
+    /**
+     * Fires {@link #profileScopeSeenListener} the first time the given scope is
+     * seen. May be called from any thread; the callback is dispatched to the EDT.
+     */
+    private void maybeNotifyNewScope(LogEvent event) {
+        LogScope scope = event.getScope();
+        if (scope == null) {
+            return;
+        }
+        if (seenQualifiedScopes.add(scope.qualifiedName())) {
+            Consumer<LogScope> listener = profileScopeSeenListener;
+            if (listener != null) {
+                SwingUtilities.invokeLater(() -> listener.accept(scope));
+            }
         }
     }
+
+    // ── Color Blending ───────────────────────────────────────────────────
 
     /**
      * Blends a profile color with a level color.

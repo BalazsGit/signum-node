@@ -256,6 +256,41 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
      */
     protected abstract Color resolveLineColor(LogEvent event);
 
+    /**
+     * A single colored fragment of a rendered console line.
+     * <p>
+     * A line may be composed of several segments, e.g. a level-colored
+     * {@code [LEVEL]} prefix followed by a profile-colored message body.
+     * A {@code null} color means "use the default text foreground".
+     * </p>
+     *
+     * @param text  the fragment text (may be empty, in which case it is skipped)
+     * @param color the fragment foreground color, or {@code null} for default
+     */
+    public record Segment(String text, Color color) {
+    }
+
+    /**
+     * Resolves the ordered colored segments that make up a rendered console line.
+     * <p>
+     * The default implementation returns a single segment built from
+     * {@link #formatLine(LogEvent)} and {@link #resolveLineColor(LogEvent)},
+     * preserving the historic single-color-per-line behavior. Subclasses that
+     * need multiple colors on one line (e.g. a level-colored prefix plus a
+     * profile-colored body) override this method instead.
+     * </p>
+     *
+     * @param event the log event to render (never null)
+     * @return an ordered list of segments (never null; an empty list skips the event)
+     */
+    protected List<Segment> resolveSegments(LogEvent event) {
+        String text = formatLine(event);
+        if (text == null || text.isEmpty()) {
+            return List.of();
+        }
+        return List.of(new Segment(text, resolveLineColor(event)));
+    }
+
     // ── Shared Implementation ──────────────────────────────────────────────
 
     @Override
@@ -323,21 +358,26 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
      * @throws BadLocationException if the document was mutated concurrently
      */
     private void appendEvent(LogEvent event) throws BadLocationException {
-        String text = formatLine(event);
-        if (text == null || text.isEmpty()) {
+        List<Segment> segments = resolveSegments(event);
+        if (segments.isEmpty()) {
             return;
         }
+        for (Segment segment : segments) {
+            String text = segment.text();
+            if (text == null || text.isEmpty()) {
+                continue;
+            }
+            SimpleAttributeSet attrs = new SimpleAttributeSet();
+            Color lineColor = segment.color();
+            if (lineColor != null) {
+                StyleConstants.setForeground(attrs, lineColor);
+            }
+            // Tag the line with its log level so the UI can build on it
+            // (level-based visibility, statistics, etc.)
+            attrs.addAttribute(LEVEL_ATTRIBUTE, event.getLevel());
 
-        SimpleAttributeSet attrs = new SimpleAttributeSet();
-        Color lineColor = resolveLineColor(event);
-        if (lineColor != null) {
-            StyleConstants.setForeground(attrs, lineColor);
+            document.insertString(document.getLength(), text, attrs);
         }
-        // Tag the line with its log level so the UI can build on it
-        // (level-based visibility, statistics, etc.)
-        attrs.addAttribute(LEVEL_ATTRIBUTE, event.getLevel());
-
-        document.insertString(document.getLength(), text, attrs);
     }
 
     // ── Line Trimming ──────────────────────────────────────────────────────
