@@ -34,6 +34,7 @@ import javax.swing.event.ListDataEvent;
 import javax.swing.event.ListDataListener;
 import java.awt.Component;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionAdapter;
 import java.awt.event.MouseMotionListener;
@@ -276,9 +277,10 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         }
 
         // The node's four-state model keeps NO init snapshot: the init-state
-        // filter checkboxes of the core are unreachable here and hidden.
-        getSavedInitFilterCheckbox().setVisible(false);
-        getUnsavedInitFilterCheckbox().setVisible(false);
+        // filter checkboxes of the core are unreachable, so suppress them. A plain
+        // setVisible(false) is undone the next time a Refresh re-runs the mode-based
+        // filter layout — setInitFilterBoxesSuppressed keeps them hidden for good.
+        setInitFilterBoxesSuppressed(true);
 
         // Apply → push the selected profile's CURRENT values to the running node
         // at runtime (no restart — the node context is reconfigured in place)
@@ -934,7 +936,17 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         for (MouseListener original : originals) {
             combo.removeMouseListener(original);
         }
+        // Capture the combo's current UI so the hook can detect a later Look-and-Feel
+        // change: re-installing the combo's UI disposes the old combo popup, so the
+        // captured `originals` (the old UI's mouse listener) become stale — re-invoking
+        // one of them reaches the disposed popup's getDisplaySize, whose comboBox is null.
+        final javax.swing.plaf.ComponentUI uiAtBind = combo.getUI();
         MouseListener hook = new MouseListener() {
+            /** Whether the combo still carries the UI captured at bind time (no L&F change). */
+            private boolean uiUnchanged() {
+                return combo.getUI() == uiAtBind;
+            }
+
             @Override
             public void mousePressed(MouseEvent e) {
                 if (isOverCollapsedIconZone(combo, e)) {
@@ -945,6 +957,13 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
                     }
                     return; // consume the press: the dropdown stays closed
                 }
+                // After an L&F change the captured `originals` are the disposed old UI's
+                // mouse listener — re-invoking them NPEs. Do nothing instead: the
+                // combo's current UI mouse listener (in the event multicaster) opens the
+                // dropdown on its own.
+                if (!uiUnchanged()) {
+                    return;
+                }
                 for (MouseListener original : originals) {
                     original.mousePressed(e);
                 }
@@ -952,7 +971,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseReleased(MouseEvent e) {
-                if (!isOverCollapsedIconZone(combo, e)) {
+                if (!isOverCollapsedIconZone(combo, e) && uiUnchanged()) {
                     for (MouseListener original : originals) {
                         original.mouseReleased(e);
                     }
@@ -961,7 +980,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (!isOverCollapsedIconZone(combo, e)) {
+                if (!isOverCollapsedIconZone(combo, e) && uiUnchanged()) {
                     for (MouseListener original : originals) {
                         original.mouseClicked(e);
                     }
@@ -970,6 +989,9 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseEntered(MouseEvent e) {
+                if (!uiUnchanged()) {
+                    return;
+                }
                 for (MouseListener original : originals) {
                     original.mouseEntered(e);
                 }
@@ -977,6 +999,9 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseExited(MouseEvent e) {
+                if (!uiUnchanged()) {
+                    return;
+                }
                 for (MouseListener original : originals) {
                     original.mouseExited(e);
                 }
@@ -1129,6 +1154,12 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             cell.setIconTextGap(6);
             cell.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
             cell.setText(name + (hasDirtyProfileEdits(name) ? " *" : ""));
+            // The virtual (default) entry is rendered italic (the appearance
+            // panel's (default) convention) — it marks the L0 built-in baseline
+            // / the "no assignment" state. The list's font is the stable base so
+            // the shared renderer never leaks an italic font onto other rows.
+            Font baseFont = list.getFont();
+            cell.setFont(DEFAULT_PROFILE_ENTRY.equals(name) ? baseFont.deriveFont(Font.ITALIC) : baseFont);
             // The status colors (assigned green / selected yellow) are applied
             // in BOTH the selected and the unselected state — they stay visible
             // even while the item is highlighted in the open dropdown (the

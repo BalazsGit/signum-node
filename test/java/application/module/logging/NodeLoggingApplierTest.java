@@ -146,25 +146,20 @@ class NodeLoggingApplierTest {
     }
 
     @Test
-    @DisplayName("resolveLevel falls back to the reserved default file (L1) before the module default (L0)")
-    void resolveLevel_fallsBackToReservedDefaultFile() throws IOException {
+    @DisplayName("resolveLevel no longer consults the former L1 default.properties (it is eliminated)")
+    void resolveLevel_ignoresFormerL1DefaultFile() throws IOException {
         java.nio.file.Path file = tempDir.resolve("node").resolve("logging")
                 .resolve(LoggingProfileRepository.RESERVED_PROFILE_NAME + ".properties");
         Files.createDirectories(file.getParent());
         Files.writeString(file, "node.level = FINE\n");
 
-        assertEquals("FINE", NodeLoggingApplier.resolveLevel(tempDir.toString(), "unknown", MODULE),
-                "the reserved default file's active lines must override the hardcoded module default");
+        assertEquals("INFO", NodeLoggingApplier.resolveLevel(tempDir.toString(), "unknown", MODULE),
+                "the eliminated L1 default.properties must NOT override the hardcoded module default");
     }
 
     @Test
-    @DisplayName("the on-disk profile level (L2) wins over the reserved default file (L1)")
-    void resolveLevel_onDiskWinsOverReservedDefault() throws IOException {
-        java.nio.file.Path file = tempDir.resolve("node").resolve("logging")
-                .resolve(LoggingProfileRepository.RESERVED_PROFILE_NAME + ".properties");
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, "node.level = FINE\n");
-
+    @DisplayName("the on-disk profile level (L2) wins over the module default (L0)")
+    void resolveLevel_onDiskWinsOverModuleDefault() throws IOException {
         LoggingProfileRepository repo = new LoggingProfileRepository(tempDir.toString());
         java.util.Properties props = new java.util.Properties();
         props.setProperty("node.level", "SEVERE");

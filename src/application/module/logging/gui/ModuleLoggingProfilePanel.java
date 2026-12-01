@@ -63,6 +63,7 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.KeyboardFocusManager;
@@ -89,7 +90,7 @@ import javax.swing.text.JTextComponent;
  * (the "Show values" row-state filter — the Unsaved / Saved / Applied visibility
  * checkboxes plus the color-legend help button — the profile selector at its natural
  * width DIRECTLY TO THE LEFT of the live row search box, and the reserved host strip),
- * and the "Logger levels" frame — the configured level rows followed by an
+ * and the "Logging Levels" frame — the configured level rows followed by an
  * add-key section (key input on the left; initial-value input and a left-aligned
  * "log level" checkbox below it in the right column, with the flat "+" — the
  * node configuration list editors' plus — beside the input).
@@ -154,14 +155,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
             {"ERROR", "WARN", "INFO", "DEBUG", "TRACE", "OFF"};
 
     /**
-     * The virtual "Default" profile entry shown at the top of the profile
-     * selector. Selecting it loads the application's built-in default values
-     * into the editor — it is NOT an on-disk profile file: nothing is written
-     * to disk for it, and the reserved on-disk names ({@code default} — the
-     * user-editable L1 layer — and the legacy {@code logging-default}
-     * reference template) are not listed at all.
+     * The virtual {@code (default)} profile entry shown at the top of the
+     * profile selector. Selecting it loads the application's built-in default
+     * values (the hardcoded L0 baseline) into the editor — it is NOT an
+     * on-disk profile file: nothing is written to disk for it, and the legacy
+     * reserved on-disk names are not listed at all.
      */
-    public static final String DEFAULT_PROFILE_ENTRY = "Default";
+    public static final String DEFAULT_PROFILE_ENTRY = "(default)";
 
     /**
      * The ONE uniform gap used between every element of a row (the toolbar
@@ -184,6 +184,36 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * before any UI is built; immutable for the panel's lifetime.
      */
     private final boolean twoStateModuleMode;
+
+    /**
+     * Whether this host panel (System / Node) supports the no-profile two-state
+     * model: when enabled and no file-backed profile exists, the rows derive
+     * the applied two-state (applied / not-applied) instead of the full
+     * four-state model, and the Apply button pushes the editor values to the
+     * running context. The generic full-mode panel (and the two-state module
+     * definition tabs) leave this disabled — they always use the saved-axis /
+     * four-state model. Host panels enable it after construction — see
+     * {@link #setNoProfileTwoStateEnabled}.
+     */
+    private boolean noProfileTwoStateEnabled;
+    /**
+     * The number of file-backed (on-disk) profiles for this module, kept as the
+     * single source of truth for the dynamic 2↔4 mode decision (plan §4.2):
+     * the panel is in the no-profile two-state mode exactly when this count is
+     * zero (and the host no-profile flag is enabled and the static two-state
+     * module mode is off). Re-read from the repository on every
+     * {@link #refreshProfileList()} — never duplicated panel-locally.
+     */
+    private int fileProfileCount;
+    /**
+     * The host's no-profile Apply hook (plan F2/§4.3): receives the current
+     * editor values and pushes them to the running logging context (the host's
+     * own applier). Set via {@link #setApplyNoProfileHook}. A {@code null} hook
+     * leaves the no-profile Apply a no-op (the generic full-mode panel never
+     * reaches it). The core overrides the applied baseline with the pushed
+     * values afterwards, so every row re-reads as applied (green).
+     */
+    private java.util.function.Consumer<java.util.Properties> applyNoProfileHook;
 
     private JComboBox<String> profileCombo;
     /** key → editor (a CLASSIC — non-editable — {@code JComboBox} over the fixed
@@ -331,6 +361,15 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private JCheckBox showSavedBox;
     private JCheckBox showSavedInitBox;
     private JCheckBox showAppliedBox;
+    /**
+     * When {@code true}, the init-state "Show values" checkboxes (Unsaved Init /
+     * Saved Init) are suppressed: {@link #updateStatusFilterForMode()} keeps them
+     * hidden even in the four-state mode. Host panels whose row-state model has no
+     * init snapshot (the node / system four-state panels) set this at construction
+     * so a Refresh (which re-runs the mode-based filter layout) does not resurrect
+     * the unreachable init boxes the host hid.
+     */
+    private boolean initFilterBoxesSuppressed;
     /** The profile currently marked applied for this module (null = fall back to the built-in default). */
     private String appliedProfileName;
 
@@ -339,10 +378,33 @@ public class ModuleLoggingProfilePanel extends JPanel {
     /** Help button; created in the constructor, showing the core's structured default help (see {@link #buildDefaultHelpContent()}) until a host overrides it. */
     private JButton helpButton;
     private JButton toolbarNewButton;
-    private JButton toolbarCloneButton;
+    private JButton saveAsButton;
     private JButton toolbarRenameButton;
     private JButton toolbarCopyButton;
+    /**
+     * The "Reset to Default" toolbar button: copies this module's hardcoded
+     * default (L0) logging values into the current editor (unsaved). It sits
+     * next to the two baseline reset buttons (see {@link #resetSavedBtn} and
+     * {@link #resetAppliedBtn}) and keeps the former standalone reset action.
+     */
     private JButton resetToDefaultBtn;
+    /**
+     * The "Reset to Saved" toolbar button (plan F7): restores the editor rows
+     * from the selected profile's SAVED (on-disk) baseline. Yellow (the Saved
+     * state color) with the {@code FontAwesome.HDD_O} disk glyph — the icon
+     * signals the baseline it loads. Inactive while the profile list is empty
+     * (nothing to load from disk).
+     */
+    private JButton resetSavedBtn;
+    /**
+     * The "Reset to Applied" toolbar button (plan F7): restores the editor
+     * rows from the RUNNING applied baseline. Green (the Applied state color)
+     * with the {@code FontAwesome.DOWNLOAD} glyph. Inactive while every row is
+     * already applied (the editor matches the running context). In the
+     * no-profile mode this is what restores the built-in L0 defaults / the last
+     * Apply values.
+     */
+    private JButton resetAppliedBtn;
     private JButton toolbarRefreshButton;
     private JButton toolbarDeleteButton;
 
@@ -440,7 +502,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // to NORTH and PAGE_END to SOUTH, so adding several components to the
         // same side would silently REPLACE each other (0×0, invisible). The
         // entire top area is therefore ONE wrapper, added to NORTH exactly
-        // once; the level editor (the "Logger levels" frame) takes CENTER.
+        // once; the level editor (the "Logging Levels" frame) takes CENTER.
         add(buildTopArea(), BorderLayout.NORTH);
         add(buildLevelEditor(), BorderLayout.CENTER);
         // The row search is a core feature: on by default (the method is
@@ -493,7 +555,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * filters] [reserved host strip] — ONE left-aligned strip: every box
      * separated by the SAME uniform gap ({@link #ROW_GAP}), every box
      * stretched to the SAME height. The strip carries the node configuration
-     * panel's search-row margins (10px left, 5px right, 4px top/bottom), so it sits 10px right of the "Logger levels" frame (the node configuration
+     * panel's search-row margins (10px left, 5px right, 4px top/bottom), so it sits 10px right of the "Logging Levels" frame (the node configuration
      * panel's tab area runs flush, like the rows of its property tabs).
      */
     private JComponent buildSearchRow() {
@@ -588,6 +650,65 @@ public class ModuleLoggingProfilePanel extends JPanel {
         colorHelpBtn.addActionListener(e -> showColorLegendHelp());
         statusPanel.add(colorHelpBtn);
         filterBox.add(statusPanel);
+        // Apply the initial mode-specific labels / visibility (the no-profile
+        // two-state mode relabels to the applied axis; the four-state and the
+        // two-state module modes keep the defaults set above).
+        updateStatusFilterForMode();
+    }
+
+    /**
+     * Relabels and re-arranges the "Show values" filter for the current row-state
+     * model (plan F2/§4.2). In the no-profile two-state mode the rows derive
+     * only the applied two-state, so the filter shows the two APPLIED-axis
+     * states — "Applied" (the editor matches the running baseline) and "Not
+     * applied" (it diverges) — reusing the two reachable state boxes
+     * ({@code showAppliedBox} for applied, {@code showUnsavedBox} for not
+     * applied) and hiding the four saved-axis / init boxes. In every other mode
+     * the standard labels / visibility are restored (the two-state module mode
+     * then re-hides its unreachable init boxes as in {@link #buildStatusFilter()}).
+     * <p>
+     * Called from {@link #setNoProfileTwoStateEnabled(boolean)} and
+     * {@link #refreshProfileList()} — the two points where the mode can switch
+     * (the host flag toggles, or the file-backed profile count crosses zero).
+     * </p>
+     */
+    private void updateStatusFilterForMode() {
+        if (showUnsavedBox == null || showAppliedBox == null) {
+            return; // filter not built yet
+        }
+        if (isNoProfileTwoStateMode()) {
+            showUnsavedBox.setText("Not applied");
+            showUnsavedBox.setToolTipText(
+                    "Show / hide the values that differ from this view's running applied baseline.");
+            showAppliedBox.setText("Applied");
+            showAppliedBox.setToolTipText(
+                    "Show / hide the values that match exactly this view's running applied baseline.");
+            showUnsavedAppliedBox.setVisible(false);
+            showUnsavedInitBox.setVisible(false);
+            showSavedBox.setVisible(false);
+            showSavedInitBox.setVisible(false);
+        } else {
+            showUnsavedBox.setText("Unsaved");
+            showUnsavedBox.setToolTipText(
+                    "Show / hide dirty values that differ from the selected profile's saved content, applied "
+                            + "baseline, and initialization snapshot.");
+            showAppliedBox.setText("Saved Applied");
+            showAppliedBox.setToolTipText(
+                    "Show / hide the values that are saved in the selected profile AND match exactly the "
+                            + "applied baseline.");
+            showUnsavedAppliedBox.setVisible(true);
+            showUnsavedInitBox.setVisible(!initFilterBoxesSuppressed);
+            showSavedBox.setVisible(true);
+            showSavedInitBox.setVisible(!initFilterBoxesSuppressed);
+            if (twoStateModuleMode) {
+                // The two-state module mode has no applied reference and no init
+                // snapshot: only the Unsaved / Saved states are reachable.
+                showUnsavedAppliedBox.setVisible(false);
+                showUnsavedInitBox.setVisible(false);
+                showSavedInitBox.setVisible(false);
+                showAppliedBox.setVisible(false);
+            }
+        }
     }
 
     /**
@@ -596,6 +717,28 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * four-state model plus the logging-profile init comparisons.
      */
     private void showColorLegendHelp() {
+        if (isNoProfileTwoStateMode()) {
+            // The no-profile two-state mode reads on the applied axis only:
+            // each value is compared against the running applied baseline
+            // (there is no file-backed profile to compare the saved axis to).
+            String msg = "<html><body style='width: 350px'>" +
+                    "<h3>Color Coding Legend</h3>" +
+                    "<p>The logger rows are color-coded to indicate their current status. With no " +
+                    "file-backed profile, each value is compared against the running applied " +
+                    "baseline — the value actually in effect for this context.</p>" +
+                    "<ul>" +
+                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied())
+                    + "'>\u25A0 Applied Values:</font></b> " +
+                    "These values match exactly the running applied baseline.</li>" +
+                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved())
+                    + "'>\u25A0 Not Applied Values:</font></b> " +
+                    "These values differ from the running applied baseline. Not-applied rows are " +
+                    "additionally marked with a trailing <b>*</b> star on their label.</li>" +
+                    "</ul>" +
+                    "</body></html>";
+            JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         if (twoStateModuleMode) {
             String msg = "<html><body style='width: 350px'>" +
                     "<h3>Color Coding Legend</h3>" +
@@ -737,6 +880,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
             if (name != null && dirtyProfiles.contains(name)) {
                 setText(name + " *");
             }
+            // The virtual (default) entry is rendered italic (the appearance
+            // panel's (default) convention) — it marks the L0 built-in baseline
+            // / the "no assignment" state. The list's font is the stable base so
+            // the shared renderer never leaks an italic font onto other rows.
+            Font baseFont = list.getFont();
+            setFont(DEFAULT_PROFILE_ENTRY.equals(name) ? baseFont.deriveFont(Font.ITALIC) : baseFont);
             if (name != null && isAppliedProfile(name)) {
                 setIcon(appliedIcon);
                 setIconTextGap(4);
@@ -819,7 +968,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // reachable in a short window.
         JPanel wrap = new JPanel(new BorderLayout());
         wrap.setOpaque(false);
-        wrap.setBorder(BorderFactory.createTitledBorder("Logger levels"));
+        wrap.setBorder(BorderFactory.createTitledBorder("Logging Levels"));
         // Match the configuration category rows' 10px content inset after
         // accounting for the titled frame's own interior inset.
         JPanel gridWrap = new JPanel(new MigLayout("insets 0 5 0 5, fillx", "[grow]", "[]8[]"));
@@ -1179,12 +1328,91 @@ public class ModuleLoggingProfilePanel extends JPanel {
      */
     protected RowState resolveRowState(String key, String editorValue, String savedValue, String initValue,
             String appliedValue, boolean selectedIsDefault) {
+        if (isNoProfileTwoStateMode()) {
+            // No file-backed profile: derive the applied two-state only (the
+            // editor is judged against the running applied baseline) — the
+            // saved / init axes have no on-disk source to compare against.
+            return RowStateResolver.resolveAppliedTwoState(editorValue, appliedValue);
+        }
         if (twoStateModuleMode) {
             return RowStateResolver.resolveTwoState(editorValue, savedValue);
         }
         return selectedIsDefault
                 ? RowStateResolver.resolve(editorValue, savedValue, appliedValue)
                 : RowStateResolver.resolve(editorValue, savedValue, appliedValue, initValue);
+    }
+
+    /**
+     * Whether this panel is in the no-profile two-state mode (plan §4.2): the
+     * host no-profile flag is enabled, the static module-definition two-state
+     * mode is off, and the module has NO file-backed profiles (the repository
+     * is the single source of truth for the profile count). In this mode the
+     * rows derive the applied two-state (applied / not-applied) and the Apply
+     * button performs the no-profile Apply (pushing the editor values to the
+     * running context). The generic full-mode panel and the two-state module
+     * definition tabs never enter it.
+     *
+     * @return true when the no-profile two-state model is active
+     */
+    protected boolean isNoProfileTwoStateMode() {
+        return noProfileTwoStateEnabled && !twoStateModuleMode && fileProfileCount == 0;
+    }
+
+    /**
+     * The number of file-backed (on-disk) profiles for this module — the single
+     * source of truth for the dynamic 2↔4 mode decision (plan §4.2). Re-read
+     * from the repository on every {@link #refreshProfileList()}; never
+     * duplicated panel-locally.
+     *
+     * @return how many file-backed profiles the repository lists for the module
+     */
+    protected int profileCount() {
+        return fileProfileCount;
+    }
+
+    /**
+     * Enables or disables the no-profile two-state model on this host panel
+     * (plan F2/§4.2). The generic full-mode panel and the two-state module
+     * definition tabs leave this off (they always use the saved-axis / four-state
+     * model); the System and Node host panels enable it after construction so
+     * that, while the module has NO file-backed profiles, the rows derive the
+     * applied two-state (applied / not-applied) and the Apply button pushes the
+     * editor values to the running context.
+     * <p>
+     * Toggling the flag re-evaluates the {@link #isNoProfileTwoStateMode()}
+     * outcome: the "Show values" filter relabels to the applied axis (or back)
+     * and the row states / colors re-derive under the new mode. The applied
+     * baseline is intentionally kept (R5) so the 4↔2 coloring stays consistent
+     * against the running context across the switch.
+     * </p>
+     *
+     * @param enabled true for the no-profile two-state model, false for the
+     *                full four-state / saved-axis model
+     */
+    protected void setNoProfileTwoStateEnabled(boolean enabled) {
+        boolean before = isNoProfileTwoStateMode();
+        noProfileTwoStateEnabled = enabled;
+        updateStatusFilterForMode();
+        if (before != isNoProfileTwoStateMode()) {
+            reevaluateRowStates();
+        }
+    }
+
+    /**
+     * Registers the host's no-profile Apply hook (plan F2/§4.3). When the panel
+     * is in the no-profile two-state mode and the user presses Apply (with no
+     * file-backed profile selected), the current editor values are handed to
+     * this hook so the host can push them to its running logging context
+     * (System / Node each use their own applier). The core then overrides the
+     * applied baseline with those values so every row re-reads as applied
+     * (green).
+     *
+     * @param hook the no-profile Apply hook, or null to clear it (a null hook
+     *             leaves the no-profile Apply a no-op)
+     */
+    protected void setApplyNoProfileHook(java.util.function.Consumer<java.util.Properties> hook) {
+        this.applyNoProfileHook = hook;
+        updateProfileActionButtons();
     }
 
     /**
@@ -1367,11 +1595,33 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
     }
 
-    private static String stateTooltip(RowState state) {
+    private String stateTooltip(RowState state) {
         return "Status: " + stateDisplayName(state);
     }
 
-    private static String stateDisplayName(RowState state) {
+    /**
+     * The human-readable name of a row state, read on the APPLIED axis in the
+     * no-profile two-state mode (plan F2/§4.2): the two reachable states are
+     * {@link RowState#SAVED_APPLIED} ("Applied" — the editor matches the
+     * running baseline) and {@link RowState#UNSAVED} ("Not applied" — it
+     * diverges from it). In every other mode the standard saved-axis / four-state
+     * names are used.
+     *
+     * @param state the row's derived {@link RowState}
+     * @return the state's display name (no-profile-aware)
+     */
+    private String stateDisplayName(RowState state) {
+        if (isNoProfileTwoStateMode()) {
+            return switch (state) {
+                case SAVED_APPLIED -> "Applied";
+                case UNSAVED -> "Not applied";
+                default -> fullStateDisplayName(state);
+            };
+        }
+        return fullStateDisplayName(state);
+    }
+
+    private static String fullStateDisplayName(RowState state) {
         return switch (state) {
             case UNSAVED -> "Unsaved";
             case UNSAVED_APPLIED -> "Unsaved Applied";
@@ -2142,15 +2392,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         toolbarNewButton.addActionListener(e -> createNewProfile());
         panel.add(toolbarNewButton);
 
-        toolbarCloneButton = new JButton();
-        toolbarCloneButton.setToolTipText(ConfigurationUtils.profileTooltip("Clone Configuration to New Profile<br><br>Creates a new logging "
-                + "profile from the selected editor's current values, including unsaved changes. The source "
-                + "profile is left untouched."));
-        toolbarCloneButton.addActionListener(e -> cloneProfile());
-        panel.add(toolbarCloneButton);
-
         toolbarCopyButton = new JButton();
-        toolbarCopyButton.setToolTipText(ConfigurationUtils.profileTooltip("Copy Existing Configuration to This Profile<br><br>Selects another "
+        toolbarCopyButton.setToolTipText(ConfigurationUtils.profileTooltip("Copy Configuration<br><br>Selects another "
                 + "logging profile and loads its values into this editor as unsaved changes. Existing unsaved "
                 + "changes are discarded."));
         toolbarCopyButton.addActionListener(e -> copyConfiguration());
@@ -2163,6 +2406,28 @@ public class ModuleLoggingProfilePanel extends JPanel {
         resetToDefaultBtn.addActionListener(e -> resetToDefaults());
         panel.add(resetToDefaultBtn);
 
+        // The two baseline reset buttons (plan F7) sit next to the "Reset to
+        // Default" one: each restores the editor rows from one specific
+        // baseline (saved on-disk / running applied) — the icon + color
+        // deliberately matches that baseline's state color so the glyph alone
+        // signals which baseline it loads.
+        resetSavedBtn = new JButton();
+        resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Restores the editor values from the selected profile's "
+                        + "saved (on-disk) content. Does not save or apply — only resets the "
+                        + "editor. Inactive while there is no profile to load from disk."));
+        resetSavedBtn.addActionListener(e -> resetFromSaved());
+        panel.add(resetSavedBtn);
+
+        resetAppliedBtn = new JButton();
+        resetAppliedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Applied<br><br>Restores the editor values from the running applied "
+                        + "baseline. Does not save or apply — only resets the editor. In the "
+                        + "no-profile mode this restores the built-in L0 defaults / the last "
+                        + "Apply values. Inactive while every row is already applied."));
+        resetAppliedBtn.addActionListener(e -> resetFromApplied());
+        panel.add(resetAppliedBtn);
+
         toolbarRenameButton = new JButton();
         toolbarRenameButton.setToolTipText(ConfigurationUtils.profileTooltip("Rename Profile<br><br>Changes the name of the selected logging profile."));
         toolbarRenameButton.addActionListener(e -> renameProfile());
@@ -2173,6 +2438,17 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 + "Active only while there are unsaved changes."));
         saveBtn.addActionListener(e -> saveCurrentProfile());
         panel.add(saveBtn);
+
+        // Save As (the former "Clone Configuration"): saves the editor's current
+        // values to a NEW profile. Grouped immediately after Save (both are
+        // save-family actions; Save is the primary). The FILE_O (new document)
+        // glyph (vs Save's floppy) + saved color signal "save to a new destination".
+        saveAsButton = new JButton();
+        saveAsButton.setToolTipText(ConfigurationUtils.profileTooltip("Save As<br><br>Saves the selected editor's current "
+                + "values to a NEW logging profile, including unsaved changes. The source "
+                + "profile is left untouched."));
+        saveAsButton.addActionListener(e -> saveAsProfile());
+        panel.add(saveAsButton);
 
         // The two-state module mode has no Apply concept (the profile is a
         // definition only): the button is not created at all, and the
@@ -2236,12 +2512,23 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     private void updateProfileToolbarUI() {
+        // The "Reset to Default" button (the 8th argument) is styled through
+        // the shared profile-action toolbar; the two baseline reset buttons
+        // (plan F7) are styled with their own state-color glyphs below.
         ConfigurationUtils.configureProfileToolbar(toolbarNewButton, saveButton, applyButton, toolbarRenameButton,
                 toolbarDeleteButton, null, toolbarRefreshButton, resetToDefaultBtn, toolbarCopyButton,
-                toolbarCloneButton);
+                saveAsButton);
         float iconSize = GuiConstants.getToolBarIconSize();
         ConfigurationUtils.styleProfileIconButton(saveButton, FontAwesome.FLOPPY_O, GuiColors.getSaved(), iconSize);
         ConfigurationUtils.styleProfileIconButton(applyButton, FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(),
+                iconSize);
+        // The two baseline reset buttons: each carries the state color of the
+        // baseline it restores (saved yellow / applied green) — the disk glyph
+        // for the saved baseline, the download glyph for the running applied
+        // baseline.
+        ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                iconSize);
+        ConfigurationUtils.styleProfileIconButton(resetAppliedBtn, FontAwesome.DOWNLOAD, GuiColors.getApplied(),
                 iconSize);
         ConfigurationUtils.styleProfileIconButton(toolbarRefreshButton, FontAwesome.REFRESH,
                 GuiColors.getButtonIcon(), iconSize);
@@ -2261,17 +2548,27 @@ public class ModuleLoggingProfilePanel extends JPanel {
             profiles = List.of();
         }
         updateInitSnapshots(profiles);
+        // The file-backed profile count is the single source of truth for the
+        // dynamic 2↔4 mode (plan §4.2): creating the first profile or deleting
+        // the last one crosses the zero boundary and can switch the panel
+        // between the no-profile two-state mode and the full four-state mode.
+        boolean wasNoProfile = isNoProfileTwoStateMode();
+        fileProfileCount = profiles.size();
 
         // The model rebuild must not trigger the action listener (the
         // guarded, explicit switch happens afterwards, in the caller).
         isProgrammaticSelection = true;
         try {
-            // The combo lists only file-backed profiles discovered on disk.
-            // The virtual "Default" (L0 built-in values) is no longer a
-            // selectable entry — it remains as the internal baseline for
-            // the init snapshot (full mode only) and the "Reset to Defaults"
-            // action. (Two-state module mode: the init snapshot is not kept.)
+            // The combo lists the virtual "(default)" entry (the L0 built-in
+            // baseline — the "no assignment" marker) FIRST, followed by every
+            // file-backed profile discovered on disk. The virtual entry is a
+            // code-only sentinel (the appearance panel's (default) convention):
+            // selecting it loads the built-in defaults into the editor, and it
+            // is never written to disk. (Two-state module mode keeps no init
+            // snapshot, but the (default) reference entry is still listed so
+            // the L0 baseline is always reachable.)
             profileCombo.removeAllItems();
+            profileCombo.addItem(DEFAULT_PROFILE_ENTRY);
             for (String name : profiles) {
                 profileCombo.addItem(name);
             }
@@ -2288,6 +2585,15 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
 
         refreshAppliedMarker();
+        // The profile count just changed: re-derive the "Show values" filter
+        // labels / visibility for the (possibly new) mode, and re-derive the
+        // row states / colors when the mode actually crossed the zero boundary
+        // (4↔2 switch — the applied baseline is kept, so the coloring stays
+        // consistent against the running context, plan §4.2 / R5).
+        updateStatusFilterForMode();
+        if (wasNoProfile != isNoProfileTwoStateMode()) {
+            reevaluateRowStates();
+        }
         // Robust even when the selection did not change (the combo's action
         // listener may not fire for a no-op re-selection).
         updateProfileActionButtons();
@@ -2333,12 +2639,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
      *       the profile is NOT the applied one (assign it), while there are
      *       saved changes differ from the init/applied comparison references,
      *       or while the editor holds unsaved changes (which Apply does not
-     *       save);</li>
+     *       save); in the no-profile two-state mode it is usable while any
+     *       row diverges from the running baseline (there is a value to
+     *       push);</li>
      *   <li><b>Rename</b> / <b>Delete</b> — impossible for the virtual
      *       "Default" entry (no file to act on).</li>
+     *   <li><b>Reset to Saved</b> — only while there is a file-backed profile
+     *       to load the editor from (the profile list is non-empty, plan F7);</li>
+     *   <li><b>Reset to Applied</b> — only while at least one row diverges
+     *       from the running applied baseline (there is a baseline to restore,
+     *       plan F7).</li>
      * </ul>
-     * New Profile, Clone, Copy, Refresh and Reset stay enabled —
-     * they are all meaningful with "Default" selected.
+     * New Profile, Copy, Save As, Reset to Default and Refresh (re-scan) stay
+     * enabled — they are all meaningful with no selection.
      */
     private void updateProfileActionButtons() {
         if (saveButton == null) {
@@ -2346,7 +2659,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         Object selected = profileCombo.getSelectedItem();
         boolean hasSelection = selected != null;
-        saveButton.setEnabled(hasSelection && hasUnsavedRows());
+        // The virtual (default) entry is the built-in baseline: it has no
+        // on-disk file, so Save / Rename / Delete / Reset to Saved are
+        // impossible for it (the appearance panel's (default) convention).
+        boolean selectedIsDefault = !hasSelection || DEFAULT_PROFILE_ENTRY.equals(selected);
+        saveButton.setEnabled(hasSelection && !selectedIsDefault && hasUnsavedRows());
         // Apply is meaningful when the selected profile is not the applied
         // one (assign it — including the "nothing applied yet" case), when
         // saved changes wait for activation, or when the editor holds unsaved
@@ -2356,10 +2673,47 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (applyButton != null) {
             boolean selectedIsApplied = hasSelection
                     && selected.toString().equals(appliedProfileName);
-            applyButton.setEnabled(!selectedIsApplied || hasUnsavedRows() || hasSavedNotAppliedRows());
+            if (isNoProfileTwoStateMode()) {
+                // No file-backed profile: Apply pushes the editor values to the
+                // running context — meaningful exactly while a row diverges
+                // from the running baseline (a "not applied" row).
+                applyButton.setEnabled(hasNonAppliedRows());
+            } else {
+                applyButton.setEnabled(!selectedIsApplied || hasUnsavedRows() || hasSavedNotAppliedRows());
+            }
         }
-        renameButton.setEnabled(hasSelection);
-        deleteButton.setEnabled(hasSelection);
+        renameButton.setEnabled(hasSelection && !selectedIsDefault);
+        deleteButton.setEnabled(hasSelection && !selectedIsDefault);
+        // The two baseline reset buttons (plan F7): Reset to Saved needs a
+        // file-backed profile on disk; Reset to Applied needs a non-applied
+        // row to restore from the running baseline. (Reset to Default stays
+        // enabled — it is always meaningful.)
+        if (resetSavedBtn != null) {
+            resetSavedBtn.setEnabled(hasSelection && !selectedIsDefault);
+        }
+        if (resetAppliedBtn != null) {
+            resetAppliedBtn.setEnabled(hasNonAppliedRows());
+        }
+    }
+
+    /**
+     * @return {@code true} when at least one row diverges from the running
+     *         applied baseline — i.e. it is NOT applied on the applied axis
+     *         (plan F7/§4.5). In the no-profile two-state mode this is the
+     *         "Not applied" row ({@link RowState#UNSAVED}); in the four-state
+     *         model it is any row whose value is not represented by the
+     *         applied baseline ({@link RowState#UNSAVED},
+     *         {@link RowState#UNSAVED_APPLIED}, {@link RowState#SAVED} and
+     *         {@link RowState#SAVED_INIT}). A {@code null} state (no computed
+     *         state yet) counts as non-applied.
+     */
+    private boolean hasNonAppliedRows() {
+        for (RowState state : rowStates.values()) {
+            if (state == null || state != RowState.SAVED_APPLIED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2677,6 +3031,25 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
+     * Suppresses the init-state "Show values" checkboxes (Unsaved Init / Saved
+     * Init) so that {@link #updateStatusFilterForMode()} keeps them hidden —
+     * including on a Refresh, which re-runs the mode-based filter layout and
+     * would otherwise re-show them. Host panels whose row-state model has no init
+     * snapshot (the node / system four-state panels) call this at construction in
+     * place of a plain {@code setVisible(false)} (which a later layout pass undoes).
+     *
+     * @param suppressed {@code true} to keep the init boxes hidden across mode/layout
+     *                   passes; {@code false} to let the mode-based layout control them
+     */
+    public void setInitFilterBoxesSuppressed(boolean suppressed) {
+        this.initFilterBoxesSuppressed = suppressed;
+        if (showUnsavedInitBox != null && showSavedInitBox != null) {
+            showUnsavedInitBox.setVisible(!suppressed);
+            showSavedInitBox.setVisible(!suppressed);
+        }
+    }
+
+    /**
      * @return the "Saved Init" show-values filter checkbox (node-hosted panels
      *         hide it — the init states are unreachable in their state model)
      */
@@ -2750,13 +3123,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * Clone Configuration toolbar action: creates a new profile from the
-     * current (unsaved, editor) effective state; the source profile is left
-     * untouched.
+     * Save As toolbar action (the former "Clone Configuration"): creates a new
+     * profile from the current (unsaved, editor) effective state; the source
+     * profile is left untouched.
      */
-    private void cloneProfile() {
-        Object input = JOptionPane.showInputDialog(this, "New profile name:", "Clone Configuration",
-                JOptionPane.PLAIN_MESSAGE, null, null, "my-clone");
+    private void saveAsProfile() {
+        Object input = JOptionPane.showInputDialog(this, "New profile name:", "Save As",
+                JOptionPane.PLAIN_MESSAGE, null, null, "my-profile");
         if (input == null) {
             return;
         }
@@ -2781,9 +3154,15 @@ public class ModuleLoggingProfilePanel extends JPanel {
             LOGGER.warn("Failed to list profiles for '{}': {}", moduleId, e.getMessage());
             profiles = List.of();
         }
-        // Both "copy from profile" and the relocated reset-to-defaults action live in
-        // the same modal dialog: a real profile copies its values, while the virtual
-        // "Default" entry (or the dialog's Reset to Defaults button) resets the editor.
+        // No profiles to copy from: the button should have been disabled,
+        // but guard defensively (e.g. called from a keyboard shortcut).
+        if (profiles.isEmpty()) {
+            return;
+        }
+        // "Copy from profile" and the reset-to-default action live in the
+        // same modal dialog: a real profile copies its values, while the
+        // virtual "Default" entry (or the dialog's Reset to Defaults button)
+        // resets the editor.
         if (hasUnsavedRows()) {
             int confirm = DialogUtils.confirm(this,
                     DialogUtils.actionIcon(FontAwesome.CLIPBOARD, GuiColors.getButtonIcon()),
@@ -2855,6 +3234,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private void applyProfile() {
         String name = (String) profileCombo.getSelectedItem();
         if (name == null) {
+            // No file-backed profile is selected: in the no-profile two-state
+            // mode (host panels) the Apply pushes the editor values to the
+            // running context instead of assigning a profile (plan §4.3). The
+            // generic full-mode panel (no no-profile hook) has nothing to do.
+            applyNoProfile();
             return;
         }
         boolean isDefault = DEFAULT_PROFILE_ENTRY.equals(name);
@@ -2943,6 +3327,38 @@ public class ModuleLoggingProfilePanel extends JPanel {
             profileCombo.repaint();
         } catch (Exception e) {
             JOptionPane.showMessageDialog(this, "Failed to apply profile: " + e.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    /**
+     * The no-profile Apply path (plan F2/§4.3): with no file-backed profile
+     * selected (the profile combo is empty) the editor values are pushed to the
+     * running logging context via the host's no-profile hook — no profile is
+     * written, no assignment changes. The applied baseline is then overridden
+     * with the pushed values, so every row re-derives as applied (green)
+     * against the running context.
+     * <p>
+     * A no-op when the host has not registered a no-profile hook (the generic
+     * full-mode panel and the two-state module definition tabs never reach a
+     * meaningful no-profile Apply).
+     * </p>
+     */
+    private void applyNoProfile() {
+        if (applyNoProfileHook == null) {
+            return;
+        }
+        try {
+            // The current editor values are the source pushed to the running
+            // context (the host's own applier, see the hook's Javadoc).
+            Properties values = collectEditorProps();
+            applyNoProfileHook.accept(values);
+            // The applied baseline IS the pushed value: the rows read applied
+            // against the running context after the push.
+            overrideAppliedBaseline(values);
+            reevaluateRowStates();
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(this, "Failed to apply the logging settings: " + e.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -3066,7 +3482,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
     }
 
-    // ── Reset / Help helpers ───────────────────────────────────────────
+    // ── Reset / Help helpers ─────────────────────────────────────────────
 
     private void resetToDefaults() {
         // rowDefaults covers every row (provider defaults, common loggers and
@@ -3080,6 +3496,39 @@ public class ModuleLoggingProfilePanel extends JPanel {
         reevaluateRowStates();
         // Reset may have made the profile clean (or left it dirty): keep the
         // workspace (dirty set) in sync with the editor state.
+        syncWorkspaceForSelectedProfile();
+    }
+
+    /**
+     * The "Reset to Saved" action (plan F7): restores every editor row to the
+     * selected profile's SAVED (on-disk) baseline value, then re-derives the
+     * row states / colors and the button enablement. It only touches the
+     * editor — it does NOT save, apply, or change the applied assignment.
+     * With no file-backed profile the button is disabled (there is nothing to
+     * load from disk), so this is reached only with a profile selected.
+     */
+    private void resetFromSaved() {
+        for (Map.Entry<String, JComponent> entry : rowEditors.entrySet()) {
+            setEditorValue(entry.getValue(), savedBaselineFor(entry.getKey()));
+        }
+        reevaluateRowStates();
+        syncWorkspaceForSelectedProfile();
+    }
+
+    /**
+     * The "Reset to Applied" action (plan F7): restores every editor row to
+     * the RUNNING applied baseline value, then re-derives the row states /
+     * colors and the button enablement. It only touches the editor — it does
+     * NOT save, apply, or change the applied assignment. In the no-profile
+     * two-state mode this is what restores the built-in L0 defaults / the last
+     * Apply values (the applied baseline is kept across the 4↔2 switch,
+     * plan §4.2 / R5). Disabled while every row is already applied.
+     */
+    private void resetFromApplied() {
+        for (Map.Entry<String, JComponent> entry : rowEditors.entrySet()) {
+            setEditorValue(entry.getValue(), appliedBaselineFor(entry.getKey()));
+        }
+        reevaluateRowStates();
         syncWorkspaceForSelectedProfile();
     }
 
@@ -3162,14 +3611,22 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "saved, not yet applied changes. Apply does not save unsaved editor changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
                 "Renames the selected on-disk profile. The built-in Default entry cannot be renamed."));
-        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Defaults",
-                "Copies this module's hardcoded default logging values into the current editor "
-                        + "(unsaved). Press Save to persist the reset values to this profile."));
+        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
+                "Copies this module's hardcoded default logging values into the current editor (unsaved). "
+                        + "Press Save to persist."));
+        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
+                "Restores the editor values from the selected profile's saved (on-disk) content. "
+                        + "Does not save or apply — only resets the editor. "
+                        + "Inactive while there is no profile to load from disk."));
+        content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
+                "Restores the editor values from the running applied baseline. "
+                        + "Does not save or apply — only resets the editor. Inactive while every row "
+                        + "is already applied."));
         content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
                 "Copies another profile's values into this editor as unsaved changes; current unsaved edits "
                         + "are discarded."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILES_O, iconColor, "Clone Configuration",
-                "Creates a new profile from the current (unsaved, editor) effective state."));
+        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
+                "Saves the editor's current values to a NEW profile; the source profile is left untouched."));
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
                 "Re-scans the profiles on disk and re-reads the selected profile (discards unsaved edits)."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
@@ -3222,14 +3679,18 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "Active only while there are unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
                 "Renames the selected on-disk profile. The built-in Default entry cannot be renamed."));
-        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Defaults",
-                "Copies this module's hardcoded default logging values into the current editor "
-                        + "(unsaved). Press Save to persist the reset values to this profile."));
+        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
+                "Copies this module's hardcoded default logging values into the current editor (unsaved). "
+                        + "Press Save to persist."));
+        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
+                "Restores the editor values from the selected profile's saved (on-disk) content. "
+                        + "Does not save or apply — only resets the editor. "
+                        + "Inactive while there is no profile to load from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
                 "Copies another profile's values into this editor as unsaved changes; current unsaved edits "
                         + "are discarded."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILES_O, iconColor, "Clone Configuration",
-                "Creates a new profile from the current (unsaved, editor) effective state."));
+        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
+                "Saves the editor's current values to a NEW profile; the source profile is left untouched."));
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
                 "Re-scans the profiles on disk and re-reads the selected profile (discards unsaved edits)."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",

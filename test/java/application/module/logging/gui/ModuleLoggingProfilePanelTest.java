@@ -67,7 +67,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * inspection are pumped on the EDT, mirroring {@code LoggingPanelTest}/{@code NodeLoggingPanelTest}).
  * <p>
  * Verifies the icon-only CRUD toolbar (top, no header text), the search row (profile
- * selector right of the search, above the "Logger levels" frame), the per-key value-typed
+ * selector right of the search, above the "Logging Levels" frame), the per-key value-typed
  * editor rows, and the host extension points ({@code setLinkControl}, {@code setApplyHook}).
  * </p>
  */
@@ -398,24 +398,29 @@ class ModuleLoggingProfilePanelTest {
     }
 
     @Test
-    @DisplayName("the first profile actions are ordered New, Clone, Copy, Rename")
+    @DisplayName("the profile actions are ordered New, Copy, ..., Rename, Save, Save As")
     void profileActionsHaveRequestedOrderAndTooltips() {
         ModuleLoggingProfilePanel panel = newPanel();
         JButton newProfile = findButtonByTooltip(panel, "New Profile<br>");
-        JButton clone = findButtonByTooltip(panel, "Clone Configuration to New Profile");
-        JButton copy = findButtonByTooltip(panel, "Copy Existing Configuration to This Profile");
+        JButton copy = findButtonByTooltip(panel, "Copy Configuration<br>");
         JButton rename = findButtonByTooltip(panel, "Rename Profile<br>");
+        JButton save = findButtonByTooltip(panel, "Save<br>");
+        JButton saveAs = findButtonByTooltip(panel, "Save As<br>");
 
         assertNotNull(newProfile);
-        assertNotNull(clone);
         assertNotNull(copy);
         assertNotNull(rename);
-        assertSame(newProfile.getParent(), clone.getParent());
+        assertNotNull(save);
+        assertNotNull(saveAs);
         assertSame(newProfile.getParent(), copy.getParent());
         assertSame(newProfile.getParent(), rename.getParent());
-        assertTrue(componentIndex(newProfile) < componentIndex(clone));
-        assertTrue(componentIndex(clone) < componentIndex(copy));
+        assertSame(newProfile.getParent(), save.getParent());
+        assertSame(newProfile.getParent(), saveAs.getParent());
+        assertTrue(componentIndex(newProfile) < componentIndex(copy));
         assertTrue(componentIndex(copy) < componentIndex(rename));
+        // Save As sits immediately after Save (both are save-family actions).
+        assertTrue(componentIndex(rename) < componentIndex(save));
+        assertTrue(componentIndex(save) < componentIndex(saveAs));
     }
 
     private static int componentIndex(Component component) {
@@ -473,10 +478,10 @@ class ModuleLoggingProfilePanelTest {
 
         // The search row carries the node configuration panel's search-row
         // left margin: the row's FIRST box (the "Show values" filter) starts
-        // 10px right of the "Logger levels" frame (the frame runs flush,
+        // 10px right of the "Logging Levels" frame (the frame runs flush,
         // like the configuration tab's tab area).
-        Container frame = findTitledContainer(panel, "Logger levels");
-        assertNotNull(frame, "the 'Logger levels' titled frame is present");
+        Container frame = findTitledContainer(panel, "Logging Levels");
+        assertNotNull(frame, "the 'Logging Levels' titled frame is present");
         SearchMatchLabel firstRowLabel = findFirst(panel, SearchMatchLabel.class);
         assertNotNull(firstRowLabel, "the logger rows contain a searchable label");
         assertEquals(10, horizontalPosition(panel, firstRowLabel) - horizontalPosition(panel, frame),
@@ -650,6 +655,86 @@ class ModuleLoggingProfilePanelTest {
     }
 
     @Test
+    @DisplayName("no-profile host: applied two-state (green applied / yellow not applied) and applied-axis filter")
+    void noProfileModeShowsAppliedTwoState() {
+        // A dedicated module id so this test's (empty) profile state never
+        // pollutes the shared "test-mod" module the other panel tests rely on.
+        final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
+        onEdt(() -> holder[0] = new ModuleLoggingProfilePanel(new NoProfileTestProvider()));
+        ModuleLoggingProfilePanel panel = holder[0];
+        onEdt(() -> {
+            // Opt into the no-profile two-state model (as the System / Node
+            // host panels do) — the generic full-mode panel keeps the four-state
+            // model.
+            panel.setNoProfileTwoStateEnabled(true);
+            assertTrue(panel.isNoProfileTwoStateMode(),
+                    "a host panel with no file-backed profiles is in the no-profile two-state mode");
+            assertEquals(0, panel.profileCount(), "no file-backed profiles for the module");
+        });
+        // The untouched editor shows the L0 defaults, which match the running
+        // (L0) baseline -> every row is Applied (green).
+        SearchMatchLabel handler = labelWithText(panel, "test.handler");
+        assertNotNull(handler, "the test.handler row is rendered");
+        assertEquals(GuiColors.getApplied(), handler.getForeground(),
+                "an untouched row matches the running baseline -> Applied (green)");
+        // Editing the value diverges from the running baseline -> Not applied (yellow).
+        JTextField editor = rowEditorText(panel, "test.handler");
+        onEdt(() -> editor.setText("not-applied-handler"));
+        assertEquals(GuiColors.getUnsaved(), labelWithText(panel, "test.handler").getForeground(),
+                "editing the value diverges from the running baseline -> Not applied (yellow)");
+        assertEquals("Status: Not applied", editor.getToolTipText(),
+                "the no-profile state reads on the applied axis");
+        // The "Show values" filter is relabeled to the applied axis.
+        List<JCheckBox> boxes = findAll(panel, JCheckBox.class);
+        List<String> boxTexts = boxes.stream().map(JCheckBox::getText).toList();
+        assertTrue(boxTexts.contains("Applied"), "the Applied checkbox label is set; boxes=" + boxTexts);
+        assertTrue(boxTexts.contains("Not applied"), "the Not applied checkbox label is set; boxes=" + boxTexts);
+        assertFalse(boxTexts.contains("Saved Applied"),
+                "no Saved Applied label in the no-profile mode; boxes=" + boxTexts);
+    }
+
+    @Test
+    @DisplayName("F7: the two baseline reset buttons load the right baseline and toggle their enable")
+    void refreshBaselineButtonsLoadCorrectBaseline() throws Exception {
+        ModuleLoggingProfilePanel panel = newPanel();
+        String name = "refresh-baseline-" + System.nanoTime();
+        onEdt(() -> panel.createProfileFromCurrentState(name));
+        try {
+            // With a profile selected, "Reset to Saved" is enabled (there is disk
+            // content to load).
+            assertTrue(findButtonByTooltip(panel, "Reset to Saved<br>").isEnabled(),
+                    "Reset to Saved is enabled when a profile is selected");
+
+            // Editing a row drifts the editor from the running applied baseline ->
+            // "Reset to Applied" becomes enabled.
+            JTextField editor = rowEditorText(panel, "test.handler");
+            onEdt(() -> editor.setText("refresh-baseline-drift"));
+            assertTrue(findButtonByTooltip(panel, "Reset to Applied<br>").isEnabled(),
+                    "Reset to Applied is enabled while a row is not applied");
+
+            // Reset to Applied restores the editor to the running baseline: the
+            // drift is gone, so the button disables again and the row reads applied
+            // on the applied axis.
+            onEdt(findButtonByTooltip(panel, "Reset to Applied<br>")::doClick);
+            assertFalse(findButtonByTooltip(panel, "Reset to Applied<br>").isEnabled(),
+                    "Reset to Applied is disabled again once every row is applied");
+
+            // Reset to Saved reloads the editor from the saved (on-disk) baseline:
+            // the edited value is reverted to the profile's content.
+            onEdt(() -> editor.setText("refresh-baseline-drift"));
+            onEdt(findButtonByTooltip(panel, "Reset to Saved<br>")::doClick);
+            assertEquals("java.util.logging.ConsoleHandler", String.valueOf(editor.getText()),
+                    "Reset to Saved reverts the editor to the saved (on-disk) value");
+        } finally {
+            try {
+                new LoggingProfileRepository().delete("test-mod", name);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
     @DisplayName("an editable combo's status tooltip survives an L&F (updateUI) pass")
     void editableComboStatusTooltipSurvivesLafPass() {
         ModuleLoggingProfilePanel panel = newPanel();
@@ -708,8 +793,8 @@ class ModuleLoggingProfilePanelTest {
             panel.setSize(900, 280);
             layoutRecursively(panel);
         });
-        Container titled = findTitledContainer(panel, "Logger levels");
-        assertNotNull(titled, "the 'Logger levels' titled frame is present");
+        Container titled = findTitledContainer(panel, "Logging Levels");
+        assertNotNull(titled, "the 'Logging Levels' titled frame is present");
         // The add-key section (the flat "+" — no text button, no "+" character)
         // stays inside the frame but follows the configured level rows.
         JButton addKey = findButtonByTooltip(panel, "Add key");
@@ -768,9 +853,9 @@ class ModuleLoggingProfilePanelTest {
         Component search = findFirst(panel, SearchMatchPanel.class);
         assertNotNull(search, "the search box is present after enableSearch");
         assertNull(findFirst(titled, SearchMatchPanel.class),
-                "the search box must NOT sit inside the 'Logger levels' frame");
+                "the search box must NOT sit inside the 'Logging Levels' frame");
         assertTrue(verticalPosition(panel, search) < verticalPosition(panel, titled),
-                "the search row must sit ABOVE the 'Logger levels' frame (search y="
+                "the search row must sit ABOVE the 'Logging Levels' frame (search y="
                         + verticalPosition(panel, search) + ", frame y=" + verticalPosition(panel, titled) + ")");
     }
 
@@ -1537,11 +1622,18 @@ class ModuleLoggingProfilePanelTest {
         assertNotNull(findButtonByTooltip(panel, "Apply<br>").getIcon(), "Apply icon present");
         assertNotNull(findButtonByTooltip(panel, "Rename Profile<br>").getIcon(), "Rename icon present");
         assertNotNull(findButtonByTooltip(panel, "Delete<br>").getIcon(), "Delete icon present");
-        assertNotNull(findButtonByTooltip(panel, "Refresh<br>").getIcon(), "Refresh icon present");
-        // The Reset to Defaults action is no longer a toolbar button — it was relocated into
-        // the Copy Configuration dialog (the "Default" entry / its Reset to Defaults button).
-        assertNull(findButtonByTooltip(panel, "Reset to Defaults<br>"),
-                "the Reset to Defaults toolbar button is gone (relocated into the Copy dialog)");
+        assertNotNull(findButtonByTooltip(panel, "Refresh<br><br>").getIcon(), "Refresh icon present");
+        // Reset to Default is back as a toolbar button (the former standalone reset
+        // action, next to the two baseline reset buttons).
+        assertNotNull(findButtonByTooltip(panel, "Reset to Default<br>").getIcon(),
+                "Reset to Default icon present");
+        // The two baseline reset buttons (plan F7): the disk glyph (Saved color) and the
+        // download glyph (Applied color) — both carry icons, and the color matches the
+        // baseline the button loads.
+        assertNotNull(findButtonByTooltip(panel, "Reset to Saved<br>").getIcon(),
+                "Reset to Saved icon present");
+        assertNotNull(findButtonByTooltip(panel, "Reset to Applied<br>").getIcon(),
+                "Reset to Applied icon present");
         // The standalone Reload button is GONE — its function is merged into
         // the Refresh one.
         assertNull(findButtonByTooltip(panel, "Reload"),
@@ -1804,7 +1896,7 @@ class ModuleLoggingProfilePanelTest {
         // The actions that ARE meaningful with 'Default' selected stay enabled.
         assertTrue(findButtonByTooltip(panel, "New Profile<br>").isEnabled());
         assertTrue(findButtonByTooltip(panel, "Apply<br>").isEnabled());
-        assertTrue(findButtonByTooltip(panel, "Refresh<br>").isEnabled());
+        assertTrue(findButtonByTooltip(panel, "Refresh<br><br>").isEnabled());
 
         // The Help button shows the core's generic help out of the box (no host supplier).
         assertTrue(findButtonByTooltip(panel, "Help<br>").isEnabled(),
@@ -2186,7 +2278,7 @@ class ModuleLoggingProfilePanelTest {
                 throw new AssertionError(e);
             }
             // Re-scan the profiles (the Refresh button).
-            onEdt(findButtonByTooltip(panel, "Refresh<br>")::doClick);
+            onEdt(findButtonByTooltip(panel, "Refresh<br><br>")::doClick);
             onEdt(() -> panel.getProfileCombo().setSelectedItem(b));
             assertEquals("java.util.logging.ConsoleHandler",
                     rowEditorText(panel, "test.handler").getText(),
@@ -2472,7 +2564,7 @@ class ModuleLoggingProfilePanelTest {
 
         // The hover text carries the promise: the new profile's values WILL BE
         // the application default values. Carrying over the editor's current
-        // state is what Clone Configuration is for — New Profile never does it.
+        // state is what Save As is for — New Profile never does it.
         JButton newBtn = findButtonByTooltip(panel, "New Profile<br>");
         assertTrue(newBtn.getToolTipText().contains("initialized with"),
                 "the tooltip must say the profile is initialized with the defaults: "
@@ -2640,6 +2732,40 @@ class ModuleLoggingProfilePanelTest {
                 @Override
                 public String getDescription() {
                     return "test provider";
+                }
+
+                @Override
+                public Map<String, String> getDefaults() {
+                    return Map.of(
+                            "test.level", "INFO",
+                            "test.handler", "java.util.logging.ConsoleHandler");
+                }
+            };
+        }
+    }
+
+    /**
+     * A provider on a DEDICATED module id (never "test-mod"): the no-profile
+     * host test uses it so its (empty) profile state never pollutes the shared
+     * "test-mod" module the other panel tests rely on.
+     */
+    static final class NoProfileTestProvider extends ModuleLoggingProvider {
+        @Override
+        public ModuleLoggingProfile getProfile() {
+            return new ModuleLoggingProfile() {
+                @Override
+                public String getModuleId() {
+                    return "test-mod-noprofile";
+                }
+
+                @Override
+                public String getDisplayName() {
+                    return "No Profile Test Module";
+                }
+
+                @Override
+                public String getDescription() {
+                    return "no-profile test provider";
                 }
 
                 @Override

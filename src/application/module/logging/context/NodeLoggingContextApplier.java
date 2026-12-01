@@ -132,7 +132,7 @@ public final class NodeLoggingContextApplier {
             loadL2(root, profileName, l2);
         }
         final NodeLoggingConfigResolver.Resolved resolved = NodeLoggingConfigResolver.resolve(
-                new NodeLoggingConfigResolver.Layers(loadL0Node(), loadL0Global(), loadL1(root), l2),
+                new NodeLoggingConfigResolver.Layers(loadL0Node(), loadL0Global(), l2),
                 defaultFileLogDir(root));
         // The node pipeline writes ONLY its own generated node file (P2.4):
         // the global generated file belongs to the global context and is
@@ -178,7 +178,7 @@ public final class NodeLoggingContextApplier {
         final Properties l2 = new Properties();
         loadL2(root, profileName, l2);
         return new NodeLoggingConfigResolver.Layers(
-                loadL0Node(), loadL0Global(), loadL1(root), l2);
+                loadL0Node(), loadL0Global(), l2);
     }
 
     /**
@@ -193,10 +193,36 @@ public final class NodeLoggingContextApplier {
      */
     public static NodeLoggingConfigResolver.Layers loadGlobalLayers(Path confRoot) {
         final Path root = application.utils.io.PathUtils.resolvePath(confRoot.toString());
-        final Properties l1 = new Properties();
-        l1.putAll(loadL1(root));
-        l1.putAll(loadL1System(root)); // system L1 wins over the node L1 (global scope)
-        return new NodeLoggingConfigResolver.Layers(loadL0Node(), loadL0Global(), l1, new Properties());
+        // With the L1 default layer eliminated, the system's applied profile (the system's
+        // L2 — its assigned profile) now occupies the top (L2) slot of the global layers.
+        return new NodeLoggingConfigResolver.Layers(loadL0Node(), loadL0Global(), loadL1System(root));
+    }
+
+    /**
+     * The layers for a GLOBAL context resolution with a runtime override layer
+     * (the no-profile Apply, plan §4.4 variation A): identical to
+     * {@link #loadGlobalLayers(Path)} except the highest-priority L2 slot
+     * carries the given in-memory overrides (the editor's current values)
+     * instead of being empty — the standard global Apply never uses a disk L2,
+     * so the overrides win over the node L1, the system L1 and both L0 layers.
+     * The standard layer sources (the L0/L1 files) are unchanged; only the
+     * runtime override layer is new, and it is never written to disk.
+     *
+     * @param confRoot  the configuration root
+     * @param overrides the runtime override values (the editor's current
+     *                  values), or null/empty for no override
+     * @return the global layers with the overrides in the highest-priority slot
+     */
+    public static NodeLoggingConfigResolver.Layers loadGlobalLayersWithOverrides(Path confRoot,
+            Properties overrides) {
+        final Path root = application.utils.io.PathUtils.resolvePath(confRoot.toString());
+        // The top (L2) slot carries the system's applied profile with the runtime overrides
+        // winning over it (the no-profile Apply: the editor's current values).
+        final Properties l2 = loadL1System(root);
+        if (overrides != null) {
+            l2.putAll(overrides);
+        }
+        return new NodeLoggingConfigResolver.Layers(loadL0Node(), loadL0Global(), l2);
     }
 
     /**
@@ -217,7 +243,6 @@ public final class NodeLoggingContextApplier {
         final Path root = application.utils.io.PathUtils.resolvePath(confRoot.toString());
         final Properties merged = new Properties();
         merged.putAll(loadL0Node());
-        merged.putAll(loadL1(root));
         final Properties l2 = new Properties();
         loadL2(root, profileName, l2);
         merged.putAll(l2);
@@ -243,13 +268,6 @@ public final class NodeLoggingContextApplier {
             }
         }
         return props;
-    }
-
-    /** L1: the user-editable default layer ({@code {confRoot}/node/logging/default.properties}). */
-    static Properties loadL1(Path confRoot) {
-        final LoggingProfileRepository repository = new LoggingProfileRepository(confRoot.toString());
-        return readPropertiesQuietly(repository.getProfileFile(
-                ModuleIds.NODE, LoggingProfileRepository.RESERVED_PROFILE_NAME));
     }
 
     /**

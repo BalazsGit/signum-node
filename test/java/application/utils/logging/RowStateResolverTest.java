@@ -160,4 +160,47 @@ class RowStateResolverTest {
             }
         }
     }
+
+    // ------------------------ The no-profile applied two-state model ------------------------
+
+    @Nested
+    @DisplayName("No-profile applied two-state derivation (applied vs not-applied only)")
+    class AppliedTwoStateTests {
+
+        @Test
+        @DisplayName("editor == applied → SAVED_APPLIED (applied)")
+        void appliedWhenEditorMatchesApplied() {
+            assertEquals(RowState.SAVED_APPLIED, RowStateResolver.resolveAppliedTwoState("INFO", "INFO"));
+            assertEquals(RowState.SAVED_APPLIED, RowStateResolver.resolveAppliedTwoState(null, null));
+            assertEquals(RowState.SAVED_APPLIED, RowStateResolver.resolveAppliedTwoState(null, ""));
+        }
+
+        @Test
+        @DisplayName("editor != applied → UNSAVED (not applied)")
+        void notAppliedWhenEditorDiffersFromApplied() {
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveAppliedTwoState("FINE", "INFO"));
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveAppliedTwoState(null, "INFO"));
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveAppliedTwoState("", "INFO"));
+        }
+
+        @Test
+        @DisplayName("the comparison is normalized (trimmed, null = empty)")
+        void appliedTwoStateComparisonIsTrimmed() {
+            assertEquals(RowState.SAVED_APPLIED, RowStateResolver.resolveAppliedTwoState("INFO ", "INFO"));
+            assertEquals(RowState.SAVED_APPLIED, RowStateResolver.resolveAppliedTwoState("INFO", "  INFO  "));
+            assertEquals(RowState.UNSAVED, RowStateResolver.resolveAppliedTwoState("FINE ", "INFO"));
+        }
+
+        @Test
+        @DisplayName("only the SAVED_APPLIED (applied) / UNSAVED (not applied) states are ever derived")
+        void appliedOnlyTwoStatesReachable() {
+            for (String editor : new String[]{null, "", "INFO", "FINE", "INFO "}) {
+                for (String applied : new String[]{null, "", "INFO", "FINE", "INFO "}) {
+                    RowState state = RowStateResolver.resolveAppliedTwoState(editor, applied);
+                    assertTrue(state == RowState.SAVED_APPLIED || state == RowState.UNSAVED,
+                            "the applied two-state model derives only SAVED_APPLIED / UNSAVED, got " + state);
+                }
+            }
+        }
+    }
 }

@@ -233,11 +233,12 @@ public class NodeProfilePanel extends JPanel {
 
             nodeContextLogger().debug("Creating LoggerConfigurationPanel for profile: {}", profile.getName());
             loggingPanel = new NodeLoggingPanel(profile.getName(), this::applyLoggingLive);
-            JScrollPane loggingScrollPane = new JScrollPane(loggingPanel);
-            loggingScrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-            loggingScrollPane.getVerticalScrollBar().setUnitIncrement(16);
-            loggingScrollPane.setBorder(BorderFactory.createEmptyBorder());
-            innerTabbedPane.addTab("Logging", loggingScrollPane);
+            // The logging panel carries its own scroll pane INSIDE the "Logging
+            // Levels" frame (the level rows), so it is added directly to the tab.
+            // Wrapping it in an outer scroll pane would add a second, far-right
+            // scrollbar that scrolls the whole tab (toolbar + search + levels)
+            // instead of only the level rows.
+            innerTabbedPane.addTab("Logging", loggingPanel);
             nodeContextLogger().debug("Logging tab added successfully");
 
             nodeContextLogger().debug("Adding innerTabbedPane to CENTER (total tabs: {})", innerTabbedPane.getTabCount());

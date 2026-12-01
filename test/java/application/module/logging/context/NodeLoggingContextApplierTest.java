@@ -1,5 +1,6 @@
 package application.module.logging.context;
 
+import application.module.logging.LoggingAssignmentStore;
 import application.module.logging.LoggingProfileRepository;
 import application.module.logging.appender.ProfileConsoleAppender;
 import application.utils.config.ModuleIds;
@@ -49,18 +50,17 @@ class NodeLoggingContextApplierTest {
         manager.remove(profile);
     }
 
-    /** Writes the user-editable L1 layer ({@code conf/node/logging/default.properties}). */
-    private void writeL1(Properties props) throws Exception {
-        Path file = new LoggingProfileRepository(confRoot.toString())
-                .getProfileFile("node", LoggingProfileRepository.RESERVED_PROFILE_NAME);
-        if (!props.isEmpty()) {
-            Files.createDirectories(file.getParent());
-            try (var w = Files.newBufferedWriter(file)) {
-                props.store(w, "L1 test layer");
-            }
-        } else {
-            Files.deleteIfExists(file);
-        }
+    /**
+     * Writes an L2 logging profile and assigns it to the node profile (the L1
+     * {@code default.properties} layer has been eliminated — the only non-L0
+     * layer is now the node profile's assigned logging profile, i.e. L2).
+     */
+    private void assignL2(Properties props) throws Exception {
+        final LoggingProfileRepository repo = new LoggingProfileRepository(confRoot.toString());
+        final String loggingProfile = "l2-" + profile;
+        repo.saveProps(ModuleIds.NODE, loggingProfile, props);
+        new LoggingAssignmentStore(confRoot.toString())
+                .setAssignmentForModule(profile, ModuleIds.NODE, loggingProfile);
     }
 
     private String rootLevel(NodeLoggingContext ctx) {
@@ -92,7 +92,7 @@ class NodeLoggingContextApplierTest {
                 .getLogger("application.module.node.applier.TestEngine");
         assertFalse(before.isDebugEnabled(), "L0 default root INFO: debug is off before the full apply");
 
-        writeL1(props("node.level", "FINER"));
+        assignL2(props("node.level", "FINER"));
         NodeLoggingContext ctx = NodeLoggingContextApplier.applyFull(confRoot, manager, profile);
         assertSame(minimal, ctx, "the Apply must reconfigure the SAME context (no restart)");
         assertTrue(ctx.isStarted());
@@ -106,11 +106,11 @@ class NodeLoggingContextApplierTest {
     @Test
     @DisplayName("live re-Apply: changing L1 between Applies takes effect on the running context (GUI Apply, §9.1)")
     void liveReApply() throws Exception {
-        writeL1(props("node.level", "INFO"));
+        assignL2(props("node.level", "INFO"));
         NodeLoggingContext ctx = NodeLoggingContextApplier.applyFull(confRoot, manager, profile);
         assertEquals("INFO", rootLevel(ctx));
 
-        writeL1(props("node.level", "SEVERE"));
+        assignL2(props("node.level", "SEVERE"));
         ctx = NodeLoggingContextApplier.applyFull(confRoot, manager, profile);
         assertEquals("ERROR", rootLevel(ctx), "SEVERE maps to Log4j2 ERROR — live, no restart");
     }
@@ -118,7 +118,7 @@ class NodeLoggingContextApplierTest {
     @Test
     @DisplayName("stop -> applyFull restart path: the context starts again and picks up the config (Q6 via the applier)")
     void stopThenFullApply() throws Exception {
-        writeL1(props("node.level", "FINE"));
+        assignL2(props("node.level", "FINE"));
         NodeLoggingContext ctx = NodeLoggingContextApplier.applyFull(confRoot, manager, profile);
         assertEquals("DEBUG", rootLevel(ctx));
         ctx.stop();
@@ -130,7 +130,7 @@ class NodeLoggingContextApplierTest {
     }
 
     @Test
-    @DisplayName("layer loaders: L0-node from the registry, L1 from disk, L2 safe without assignment")
+    @DisplayName("layer loaders: L0-node from the registry, L2 safe without assignment")
     void layerLoaders() throws Exception {
         Properties l0Node = NodeLoggingContextApplier.loadL0Node();
         // the node provider may or may not be registered in the test JVM;
@@ -139,19 +139,12 @@ class NodeLoggingContextApplierTest {
             assertEquals("INFO", l0Node.getProperty("node.level"));
         }
 
-        writeL1(props("node.level", "FINE", "org.example.Gui.level", "OFF"));
-        Properties l1 = NodeLoggingContextApplier.loadL1(confRoot);
-        assertEquals("FINE", l1.getProperty("node.level"));
-        assertEquals("OFF", l1.getProperty("org.example.Gui.level"));
-
         Properties l2 = new Properties();
         NodeLoggingContextApplier.loadL2(confRoot, "no-assignment-" + profile, l2);
-        // an unassigned profile must not break the pipeline; without an
-        // assignment the effective profile is the reserved (default) one
-        for (String key : l2.stringPropertyNames()) {
-            assertEquals(l1.getProperty(key), l2.getProperty(key),
-                    "without an assignment L2 resolves to the reserved (default) profile");
-        }
+        // an unassigned profile must not break the pipeline; without an assignment
+        // the effective profile is the virtual (default), which has no on-disk file
+        assertTrue(l2.isEmpty(),
+                "without an assignment the L2 layer is empty (the (default) is virtual)");
 
         String dir = NodeLoggingContextApplier.defaultFileLogDir(confRoot).replace('\\', '/');
         assertEquals("logs/node", dir,
@@ -164,13 +157,12 @@ class NodeLoggingContextApplierTest {
     }
 
     @Test
-    @DisplayName("global layers: the ASSIGNED system profile overlays the node L1")
-    void loadGlobalLayers_systemL1Wins() throws Exception {
-        // node L1: global class at WARN, node level FINE
-        writeL1(props("org.example.Gui.level", "WARN", "node.level", "FINE"));
-        // system L1: the ASSIGNED system profile (via the applied marker,
-        // conf/system/logging/profile.json) — the same global class at ERROR
-        // (system scope has priority). No fixed default.properties is involved.
+    @DisplayName("global layers: the ASSIGNED system profile occupies the top (L2) slot")
+    void loadGlobalLayers_systemAppliedProfile() throws Exception {
+        // node L2: global class at WARN, node level FINE (assigned to the node profile)
+        assignL2(props("org.example.Gui.level", "WARN", "node.level", "FINE"));
+        // system: the ASSIGNED system profile (via the applied marker,
+        // conf/system/logging/profile.json) — the same global class at ERROR.
         final LoggingProfileRepository repo = new LoggingProfileRepository(confRoot.toString());
         final String systemProfile = "system-applied-" + profile;
         try {
@@ -181,16 +173,18 @@ class NodeLoggingContextApplierTest {
             NodeLoggingConfigResolver.Resolved resolved = NodeLoggingConfigResolver.resolve(layers,
                     NodeLoggingContextApplier.defaultFileLogDir(confRoot));
             assertEquals("ERROR", resolved.globalLoggerLevels.get("org.example.Gui"),
-                    "the assigned system profile must win over the node L1 for global-scope keys");
-            assertEquals("DEBUG", resolved.nodeRootLevel,
-                    "the node L1 still drives the node root level (FINE -> DEBUG)");
-            // the NODE pipeline must NOT see the system L1 (node scope only)
+                    "the assigned system profile must win for global-scope keys");
+            assertEquals("INFO", resolved.nodeRootLevel,
+                    "the global context's node root comes from L0 (the node L2 stays node-scoped)");
+            // the NODE pipeline must NOT see the system profile (node scope only)
             NodeLoggingConfigResolver.Layers nodeLayers =
-                    NodeLoggingContextApplier.loadLayers(confRoot, null);
+                    NodeLoggingContextApplier.loadLayers(confRoot, profile);
             NodeLoggingConfigResolver.Resolved nodeResolved = NodeLoggingConfigResolver.resolve(nodeLayers,
                     NodeLoggingContextApplier.defaultFileLogDir(confRoot));
             assertEquals("WARN", nodeResolved.globalLoggerLevels.get("org.example.Gui"),
-                    "the node pipeline resolves only from the node L1 (no system L1 leak)");
+                    "the node pipeline resolves from its own L2 (no system profile leak)");
+            assertEquals("DEBUG", nodeResolved.nodeRootLevel,
+                    "the node pipeline's node root comes from its L2 (FINE -> DEBUG)");
         } finally {
             repo.setApplied(ModuleIds.SYSTEM, null);
             repo.delete(ModuleIds.SYSTEM, systemProfile);
@@ -219,19 +213,18 @@ class NodeLoggingContextApplierTest {
     }
 
     @Test
-    @DisplayName("resolveConsoleMaxLines: L0-node default + L1 override (F4 console SSOT)")
+    @DisplayName("resolveConsoleMaxLines: L0-node default + L2 override (F4 console SSOT)")
     void resolveConsoleMaxLines_resolvesLayers() throws Exception {
-        // No L1 → the L0-node default (node.console.maxLines = 3000), whether from the
+        // No L2 → the L0-node default (node.console.maxLines = 3000), whether from the
         // registered provider or the ConsoleLimits fallback.
-        writeL1(new Properties());
         assertEquals(ConsoleLimits.DEFAULT_NODE_MAX_LINES,
                 NodeLoggingContextApplier.resolveConsoleMaxLines(confRoot, profile),
-                "no L1 → the L0-node default (3000)");
+                "no L2 → the L0-node default (3000)");
 
-        // The L1 node.console.maxLines must win over the L0 default.
-        writeL1(props("node.console.maxLines", "2500"));
+        // The L2 node.console.maxLines must win over the L0 default.
+        assignL2(props("node.console.maxLines", "2500"));
         assertEquals(2500, NodeLoggingContextApplier.resolveConsoleMaxLines(confRoot, profile),
-                "the L1 node.console.maxLines must win over the L0 default");
+                "the L2 node.console.maxLines must win over the L0 default");
     }
 
     @Test

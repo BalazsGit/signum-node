@@ -3,18 +3,12 @@ package application.module.logging;
 import application.utils.config.ConfigPaths;
 import application.utils.config.ModuleIds;
 import application.utils.config.PropertiesProfileLoader;
-import application.utils.io.PathUtils;
 import application.utils.logging.LoggingModuleRegistry;
 import application.utils.logging.LoggingProfileManager;
 import application.utils.logging.ModuleLoggingProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -34,7 +28,7 @@ import java.util.Set;
  *
  * <h3>Source precedence (highest → lowest)</h3>
  * {@link Source#RUNTIME_OVERRIDES} → {@link Source#ON_DISK}
- * → {@link Source#L1_BASE} → {@link Source#MODULE_DEFAULT}.
+ * → {@link Source#MODULE_DEFAULT}.
  *
  * <p>
  * The effective <b>value</b> is always taken from {@link LoggingProfileManager} (the
@@ -76,8 +70,6 @@ public final class EffectiveProfileResolver {
      * The layer that determines a logger key's effective value.
      */
     public enum Source {
-        /** The user-editable L1 layer ({@code conf/node/logging/default.properties}). */
-        L1_BASE("base"),
         /** A module's built-in defaults ({@code getDefaults()}) — the hardcoded L0 layer. */
         MODULE_DEFAULT("default"),
         /** On-disk profile file {@code conf/{module}/logging/{profile}.properties}. */
@@ -123,9 +115,7 @@ public final class EffectiveProfileResolver {
         Properties effective = new LoggingProfileManager()
                 .createCompositeProfile(confRoot, profileName, safeOverrides);
 
-        // Precompute the set of keys each layer has an opinion on.
-        Set<String> baseKeys = baseDefaultKeys();
-        Set<String> defaultKeys = providerKeys(provider -> provider.getProfile().getDefaults().keySet());
+        // Precompute the set of keys the on-disk profile file has an opinion on.
         Set<String> onDiskKeys = providerKeys(provider ->
                 PropertiesProfileLoader.loadProfile(confRoot, provider.getModuleId(), ModuleIds.CATEGORY_LOGGING, profileName).stringPropertyNames());
 
@@ -139,7 +129,7 @@ public final class EffectiveProfileResolver {
 
         List<EffectiveKey> result = new ArrayList<>(keys.size());
         for (String key : keys) {
-            Source source = sourceFor(key, baseKeys, defaultKeys, onDiskKeys, safeOverrides);
+            Source source = sourceFor(key, onDiskKeys, safeOverrides);
             result.add(new EffectiveKey(key, effective.getProperty(key), source));
         }
         LOGGER.debug("previewComposition({}) produced {} effective keys", profileName, result.size());
@@ -169,40 +159,17 @@ public final class EffectiveProfileResolver {
 
     // ── Private helpers ────────────────────────────────────────────────
 
-    private Source sourceFor(String key, Set<String> base, Set<String> defaults,
-            Set<String> onDisk, Map<String, String> overrides) {
+    private Source sourceFor(String key, Set<String> onDisk, Map<String, String> overrides) {
         if (overrides.containsKey(key)) {
             return Source.RUNTIME_OVERRIDES;
         }
         if (onDisk.contains(key)) {
             return Source.ON_DISK;
         }
-        if (base.contains(key)) {
-            return Source.L1_BASE;
-        }
-        // Defensive fallback: every key in the composite comes from a module.
-        return defaults.contains(key) ? Source.MODULE_DEFAULT : Source.L1_BASE;
-    }
-
-    private Set<String> baseDefaultKeys() {
-        // The user-editable L1 layer file lives in the NODE module's
-        // logging category — the single L1 layer for every logging profile.
-        Path baseFile = PathUtils.resolvePath(confRoot)
-                .resolve(ModuleIds.NODE)
-                .resolve(ModuleIds.CATEGORY_LOGGING)
-                .resolve(LoggingProfileManager.L1_BASE_PROFILE + ".properties");
-        if (!Files.exists(baseFile)) {
-            return Set.of();
-        }
-        try (InputStream is = Files.newInputStream(baseFile);
-                InputStreamReader reader = new InputStreamReader(is, StandardCharsets.UTF_8)) {
-            Properties props = new Properties();
-            props.load(reader);
-            return new HashSet<>(props.stringPropertyNames());
-        } catch (Exception e) {
-            LOGGER.debug("Failed to read base defaults for source labeling: {}", e.getMessage());
-            return Set.of();
-        }
+        // Every key in the composite comes from a module's L0 defaults or an
+        // on-disk profile; with the L1 layer eliminated the L0 baseline is the
+        // remaining fallback source.
+        return Source.MODULE_DEFAULT;
     }
 
     private interface KeyProvider {

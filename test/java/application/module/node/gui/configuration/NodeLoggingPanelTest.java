@@ -203,8 +203,15 @@ class NodeLoggingPanelTest {
             store.setAssignmentForModule(node, ModuleIds.NODE, profile);
 
             final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
-            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
-            assertEquals(profile, holder[0].getProfileCombo().getSelectedItem(),
+            final Object[] selected = new Object[1];
+            onEdt(() -> {
+                holder[0] = new NodeLoggingPanel(node, () -> { });
+                // Read the selection on the EDT (a Swing model read is not
+                // thread-safe off the EDT and can return a stale index under
+                // load): the value the panel actually ends up with.
+                selected[0] = holder[0].getProfileCombo().getSelectedItem();
+            });
+            assertEquals(profile, selected[0],
                     "the applied profile is pre-selected in the profile menu");
         } finally {
             try {
@@ -733,6 +740,32 @@ class NodeLoggingPanelTest {
     }
 
     @Test
+    @DisplayName("the node tab keeps the init filters hidden even after a Refresh (the mode-based filter layout re-runs)")
+    void initFiltersStayHiddenAfterRefresh() {
+        NodeLoggingPanel panel = newPanel();
+
+        // Precondition: the four-state model hides the init filters at construction.
+        JCheckBox savedInit = findCheckBox(panel, "Saved Init");
+        JCheckBox unsavedInit = findCheckBox(panel, "Unsaved Init");
+        assertNotNull(savedInit, "the 'Saved Init' checkbox exists in the tree");
+        assertNotNull(unsavedInit, "the 'Unsaved Init' checkbox exists in the tree");
+        assertFalse(savedInit.isVisible(), "the node tab hides the Saved Init filter initially");
+        assertFalse(unsavedInit.isVisible(), "the node tab hides the Unsaved Init filter initially");
+
+        // A Refresh re-runs the mode-based filter layout (updateStatusFilterForMode),
+        // which used to resurrect the unreachable init boxes.
+        JButton refresh = findButtonByTooltip(panel, "Refresh<br>");
+        assertNotNull(refresh, "the Refresh toolbar button is present");
+        onEdt(refresh::doClick);
+
+        assertFalse(savedInit.isVisible(),
+                "the node tab keeps the Saved Init filter hidden after a Refresh");
+        assertFalse(unsavedInit.isVisible(),
+                "the node tab keeps the Unsaved Init filter hidden after a Refresh");
+    }
+
+
+    @Test
     @DisplayName("the apply dialog message is the short form: profile + target node profile, then the restart outcome")
     void applyMessageStatesPerNodeScope() {
         final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
@@ -1028,19 +1061,19 @@ class NodeLoggingPanelTest {
 
         Container searchBox = findTitled(panel, "Search");
         Container showValues = findTitled(panel, "Show values");
-        Container levelsFrame = findTitled(panel, "Logger levels");
+        Container levelsFrame = findTitled(panel, "Logging Levels");
         assertNull(findTitled(panel, "Profile"),
                 "the former 'Profile' titled box must be gone (the selector is a plain combo on the toolbar row)");
         assertNotNull(searchBox, "the 'Search' titled box is present");
         assertNotNull(showValues, "the 'Show values' titled box is present");
-        assertNotNull(levelsFrame, "the 'Logger levels' titled frame is present");
+        assertNotNull(levelsFrame, "the 'Logging Levels' titled frame is present");
 
         // The search row carries the node configuration panel's search-row
         // left margin: the row's FIRST box (the "Show values" filter) starts
-        // 10px right of the "Logger levels" frame (the frame runs flush,
+        // 10px right of the "Logging Levels" frame (the frame runs flush,
         // like the configuration tab's tab area).
         assertEquals(horizontalPosition(panel, showValues) - horizontalPosition(panel, levelsFrame), 10,
-                "the search row's first box must start 10px right of the 'Logger levels' frame (the configuration panel's search-row left margin)");
+                "the search row's first box must start 10px right of the 'Logging Levels' frame (the configuration panel's search-row left margin)");
 
         // The row order: the "Show values" state filter first and the
         // "Search" box second (the profile selector left this row — it now

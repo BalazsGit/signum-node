@@ -76,6 +76,18 @@ public final class GlobalLoggingApplier {
     }
 
     /**
+     * Applies the global logging configuration with a runtime override layer
+     * using the standard conf root (the no-profile Apply, plan §4.4 variation
+     * A). See {@link #applyGlobalWithOverrides(String, java.util.Properties)}.
+     *
+     * @param overrides the runtime override values (the editor's current values)
+     * @return true when the global context was reconfigured
+     */
+    public static boolean applyGlobalWithOverrides(java.util.Properties overrides) {
+        return applyGlobalWithOverrides(PropertiesProfileLoader.DEFAULT_CONF_ROOT, overrides);
+    }
+
+    /**
      * Applies the global logging configuration (see the class javadoc for the
      * two-step pipeline). Never throws.
      *
@@ -86,7 +98,34 @@ public final class GlobalLoggingApplier {
         // Serialize concurrent global Applies (plan §9.2 / §14.4-A3): see GLOBAL_APPLY_LOCK.
         GLOBAL_APPLY_LOCK.lock();
         try {
-            return doApplyGlobal(confRoot);
+            return doApplyGlobal(confRoot, null);
+        } finally {
+            GLOBAL_APPLY_LOCK.unlock();
+        }
+    }
+
+    /**
+     * Applies the global logging configuration with a runtime override layer
+     * (the no-profile Apply, plan §4.4 variation A): the standard L0/L1 layer
+     * sources are resolved as usual, but the given in-memory overrides (the
+     * editor's current values) take priority over every layer, and the
+     * generated global file + context reconfigure start from that overlaid
+     * resolution. The overrides are NEVER written to disk — this is a pure
+     * runtime push (the disk SSOT is untouched), exactly the "Apply without
+     * save" of the profile mode.
+     * <p>
+     * Defensive: never throws (see {@link #applyGlobal(String)}).
+     * </p>
+     *
+     * @param confRoot  the base configuration root (e.g. {@code ./conf})
+     * @param overrides the runtime override values (the editor's current values)
+     * @return true when the global context was reconfigured
+     */
+    public static boolean applyGlobalWithOverrides(String confRoot, java.util.Properties overrides) {
+        // Serialize concurrent global Applies (plan §9.2 / §14.4-A3): see GLOBAL_APPLY_LOCK.
+        GLOBAL_APPLY_LOCK.lock();
+        try {
+            return doApplyGlobal(confRoot, overrides);
         } finally {
             GLOBAL_APPLY_LOCK.unlock();
         }
@@ -96,7 +135,7 @@ public final class GlobalLoggingApplier {
      * The actual two-step global Apply pipeline (global reconfigure, then per-node
      * re-apply). Runs under {@link #GLOBAL_APPLY_LOCK}; see {@link #applyGlobal(String)}.
      */
-    private static boolean doApplyGlobal(String confRoot) {
+    private static boolean doApplyGlobal(String confRoot, java.util.Properties overrides) {
         boolean globalApplied = false;
         try {
             // Portable resolution: the conf root is a RELATIVE reference
@@ -106,8 +145,13 @@ public final class GlobalLoggingApplier {
             // Resolve from the GLOBAL layer set (L0-global + the L1 layers —
             // the node L1 overlaid with the system L1 — and the global class
             // overrides; no profile L2: it only affects its own node file).
+            // A non-null overrides set is the no-profile runtime layer (plan
+            // §4.4 variation A): it takes priority over every standard layer.
+            NodeLoggingConfigResolver.Layers layers = overrides == null
+                    ? NodeLoggingContextApplier.loadGlobalLayers(root)
+                    : NodeLoggingContextApplier.loadGlobalLayersWithOverrides(root, overrides);
             NodeLoggingConfigResolver.Resolved resolved = NodeLoggingConfigResolver.resolve(
-                    NodeLoggingContextApplier.loadGlobalLayers(root),
+                    layers,
                     NodeLoggingContextApplier.defaultFileLogDir(root));
             final Path globalFile = NodeLoggingConfigWriter.writeGlobal(root, resolved);
             NodeSystemContext global = NodeSystemContext.shared();

@@ -70,14 +70,31 @@ import java.util.function.Supplier;
  * init states are unreachable here.
  * </p>
  *
+ * <h3>No-profile two-state model (dynamic)</h3>
+ * <p>
+ * The core is dynamic (see {@code ModuleLoggingProfilePanel#isNoProfileTwoStateMode}):
+ * while the system module has <b>no</b> file-backed logging profile the panel
+ * drops the four-state model and derives each row purely on the applied axis —
+ * <b>Applied</b> (green, the editor matches the running global context) or
+ * <b>Not applied</b> (yellow, it differs). The Apply button then performs the
+ * <b>no-profile Apply</b>: it pushes the editor's current values to the running
+ * global context at runtime (no restart) WITHOUT a profile file and WITHOUT
+ * changing the system's logging assignment — a pure runtime push
+ * ({@link GlobalLoggingApplier#applyGlobalWithOverrides(java.util.Properties)},
+ * the overrides are never written to disk). The moment the first profile is
+ * created the panel switches back to the four-state model above.
+ * </p>
+ *
  * <h3>Assignment (the check icon of the profile menu)</h3>
  * <p>
  * The profile menu renders an assignment check per profile: a green check means
  * the profile is the system's applied logging profile (the SSOT stays
  * {@code conf/system/logging/profile.json} via {@link LoggingProfileRepository});
  * a gray circle means it is not. Clicking the icon zone toggles the assignment
- * (without changing the selection) and auto-applies: the global context is
- * reconfigured live (no restart). While no profile is assigned the system runs
+ * (without changing the selection) and does NOT modify the applied values — the
+ * running global context is not reconfigured and the applied comparison baseline
+ * is left unchanged; the explicit Apply button is the only point that pushes
+ * values to the running context. While no profile is assigned the system runs
  * with the built-in L0 defaults (there is no "Default" menu entry — the profile
  * menu lists only the created profiles).
  * </p>
@@ -126,8 +143,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
      * applied comparison baseline instead of re-resolving from the system's
      * assigned profile, so the four-state coloring reflects the live global
      * context (a saved row reads saved-applied, a dirty row reads unsaved-
-     * applied). Cleared when the assignment changes via the check icon — the
-     * system then runs the newly assigned profile again.
+     * applied). The check icon (the assignment toggle) does NOT clear or modify
+     * this baseline — only an explicit Apply pushes values to the running
+     * context.
      */
     private Properties runtimeAppliedValues;
 
@@ -161,9 +179,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
             + "<br><br>"
             + "<b>Assignment (profile menu):</b> each profile carries a check icon — a green check means the "
             + "profile is the system's applied logging profile, a gray circle means it is not. Clicking the "
-            + "icon assigns / removes the assignment (without changing the selection) and applies it: the "
-            + "global context is reconfigured live. With no profile assigned the system runs with the "
-            + "built-in L0 default levels."
+            + "icon assigns / removes the assignment (without changing the selection); it does NOT apply the "
+            + "profile to the running context — use Apply for that. With no profile assigned the system runs "
+            + "with the built-in L0 default levels."
             + "</body></html>";
 
     /**
@@ -195,9 +213,10 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         refreshAppliedMarker();
 
         // The system's four-state model keeps NO init snapshot: the init-state
-        // filter checkboxes of the core are unreachable here and hidden.
-        getSavedInitFilterCheckbox().setVisible(false);
-        getUnsavedInitFilterCheckbox().setVisible(false);
+        // filter checkboxes of the core are unreachable, so suppress them. A plain
+        // setVisible(false) is undone the next time a Refresh re-runs the mode-based
+        // filter layout — setInitFilterBoxesSuppressed keeps them hidden for good.
+        setInitFilterBoxesSuppressed(true);
 
         // Apply → reconfigure the shared global (system) logging context in place
         // (no restart) WITHOUT saving and WITHOUT changing the system's logging
@@ -206,6 +225,15 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         // check icon. (The core already showed the confirmation.)
         setApplyConfirmationProvider((profileName, isDefault) -> systemApplyMessage(profileName, isDefault));
         setApplyHook(this::applySystemLoggingProfile);
+
+        // Enable the no-profile two-state model (plan §4.2): when no file-backed
+        // profile exists, the rows derive the applied two-state (applied /
+        // not-applied) and Apply pushes the editor values to the running global
+        // context WITHOUT a profile (the no-profile Apply, plan §4.3). The disk
+        // SSOT and the system's logging assignment are untouched — a pure
+        // runtime push (plan §4.4 variation A).
+        setNoProfileTwoStateEnabled(true);
+        setApplyNoProfileHook(this::applySystemLoggingNoProfile);
 
         // System-scoped Apply tooltip: this tab reconfigures the shared global
         // context at runtime — without saving and without changing the system's
@@ -222,7 +250,8 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
         // The system's profile menu carries the assignment check icon (green = the
         // system's applied profile, gray = not); clicking the icon toggles the
-        // assignment without changing the selection and auto-applies it.
+        // assignment without changing the selection (it does NOT apply the profile
+        // to the running context — the Apply button is the only explicit apply point).
         getProfileCombo().setRenderer(new SystemAssignmentCellRenderer());
         getProfileCombo().addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
             @Override
@@ -414,6 +443,31 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         getProfileCombo().repaint();
     }
 
+    /**
+     * This tab's no-profile Apply action (the core's no-profile hook, plan
+     * §4.3): push the CURRENT editor values to the running global (system)
+     * logging context at runtime, WITHOUT a profile file and WITHOUT changing
+     * the system's logging assignment. The global context is reconfigured live
+     * from a runtime override layer (no restart, no disk write — plan §4.4
+     * variation A). The applied comparison baseline is set to exactly the
+     * editor values just pushed, so the two-state coloring immediately reads
+     * every row as applied.
+     *
+     * @param values the current editor values (the core's collectEditorProps)
+     */
+    void applySystemLoggingNoProfile(Properties values) {
+        runtimeAppliedValues = values;
+        overrideAppliedBaseline(values);
+        LOGGER.info("System logging values applied to the running global context (no profile, runtime only, no disk write)");
+        try {
+            GlobalLoggingApplier.applyGlobalWithOverrides(values);
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to re-apply the system logging configuration (no profile): {}", t.getMessage());
+        }
+        reevaluateRowStates();
+        getProfileCombo().repaint();
+    }
+
     // ── Assignment (the profile menu's check icon) ──────────────────────
 
     /**
@@ -479,8 +533,12 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
     /**
      * Toggles the system's logging assignment on the profile menu's check icon
-     * (WITHOUT changing the selection) and auto-applies the new effective profile:
-     * the global context is reconfigured live (no restart).
+     * (WITHOUT changing the selection). The check icon ONLY sets the profile
+     * assignment (which profile the system uses at startup); it does NOT modify
+     * the applied values — the running global context is not reconfigured and the
+     * applied comparison baseline (the four-state coloring's reference) is left
+     * unchanged. The explicit Apply button is the only point that pushes values
+     * to the running context.
      *
      * @param profileName the profile the icon was clicked on
      */
@@ -503,18 +561,11 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
             JOptionPane.showMessageDialog(this, "Failed to save the system logging assignment: " + e.getMessage());
             return;
         }
-        // Auto-apply: the global context is reconfigured live (no restart).
-        try {
-            GlobalLoggingApplier.applyGlobal();
-        } catch (Throwable t) {
-            LOGGER.warn("Failed to re-apply the system logging configuration: {}", t.getMessage());
-        }
-        // The applied baseline follows the new effective profile: a new assignment
-        // means the system runs the newly assigned profile, so drop any runtime Apply
-        // baseline and re-read it, then re-derive the four-state row coloring.
-        runtimeAppliedValues = null;
-        refreshAppliedMarker();
-        reevaluateRowStates();
+        // The check icon ONLY sets the profile assignment: the running global
+        // context is not reconfigured and the applied comparison baseline is left
+        // unchanged (the four-state coloring is untouched). The explicit Apply
+        // button is the only point that pushes values to the running context.
+        // Repaint so the toggled check icon (re-read from disk) shows in place.
         getProfileCombo().revalidate();
         getProfileCombo().repaint();
     }
@@ -570,9 +621,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
                     return;
                 }
                 // Toggle the assignment of THIS row only and consume the press: no
-                // selection, no popup close. toggleAssignment persists the assignment,
-                // auto-applies it (the global context reconfigures live) and re-derives
-                // the four-state row coloring; repaint shows the toggled check in place.
+                // selection, no popup close. toggleAssignment persists the assignment
+                // only (it does NOT modify the applied values — the running context and
+                // the applied baseline are unchanged); repaint shows the toggled check.
                 toggleAssignment(name);
                 list.repaint();
             }
@@ -733,7 +784,17 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         for (MouseListener original : originals) {
             combo.removeMouseListener(original);
         }
+        // Capture the combo's current UI so the hook can detect a later Look-and-Feel
+        // change: re-installing the combo's UI disposes the old combo popup, so the
+        // captured `originals` (the old UI's mouse listener) become stale — re-invoking
+        // one of them reaches the disposed popup's getDisplaySize, whose comboBox is null.
+        final javax.swing.plaf.ComponentUI uiAtBind = combo.getUI();
         MouseListener hook = new MouseListener() {
+            /** Whether the combo still carries the UI captured at bind time (no L&F change). */
+            private boolean uiUnchanged() {
+                return combo.getUI() == uiAtBind;
+            }
+
             @Override
             public void mousePressed(MouseEvent e) {
                 if (isOverCollapsedIconZone(combo, e)) {
@@ -744,6 +805,13 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
                     }
                     return; // consume the press: the dropdown stays closed
                 }
+                // After an L&F change the captured `originals` are the disposed old UI's
+                // mouse listener — re-invoking them NPEs. Do nothing instead: the
+                // combo's current UI mouse listener (in the event multicaster) opens the
+                // dropdown on its own.
+                if (!uiUnchanged()) {
+                    return;
+                }
                 for (MouseListener original : originals) {
                     original.mousePressed(e);
                 }
@@ -751,7 +819,7 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseReleased(MouseEvent e) {
-                if (!isOverCollapsedIconZone(combo, e)) {
+                if (!isOverCollapsedIconZone(combo, e) && uiUnchanged()) {
                     for (MouseListener original : originals) {
                         original.mouseReleased(e);
                     }
@@ -760,7 +828,7 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (!isOverCollapsedIconZone(combo, e)) {
+                if (!isOverCollapsedIconZone(combo, e) && uiUnchanged()) {
                     for (MouseListener original : originals) {
                         original.mouseClicked(e);
                     }
@@ -769,6 +837,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseEntered(MouseEvent e) {
+                if (!uiUnchanged()) {
+                    return;
+                }
                 for (MouseListener original : originals) {
                     original.mouseEntered(e);
                 }
@@ -776,6 +847,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
             @Override
             public void mouseExited(MouseEvent e) {
+                if (!uiUnchanged()) {
+                    return;
+                }
                 for (MouseListener original : originals) {
                     original.mouseExited(e);
                 }

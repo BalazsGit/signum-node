@@ -124,4 +124,30 @@ public final class RowStateResolver {
                 ? RowState.SAVED
                 : RowState.UNSAVED;
     }
+
+    /**
+     * Derives a row state with the no-profile two-state model (the host
+     * logging panels — System / Node — when no profile is selected): the
+     * editor is compared against the APPLIED baseline only (the running
+     * context). There is no saved axis and no initialization snapshot in
+     * this scope.
+     * <pre>
+     *   editor = applied  → SAVED_APPLIED  (applied: the runtime runs with this value)
+     *   editor != applied → UNSAVED        (not applied: a pending edit)
+     * </pre>
+     * Reuses the existing {@link RowState#SAVED_APPLIED} (green) and
+     * {@link RowState#UNSAVED} (yellow) tags so the row coloring and the
+     * "Show applied" / "Show unsaved" filters work unchanged; the host panel
+     * relabels them as "Applied" / "Not applied".
+     *
+     * @param editorValue  the value currently in the row's editor (may be null)
+     * @param appliedValue the running context's applied value for the row (may be null)
+     * @return the row's derived {@link RowState} ({@link RowState#SAVED_APPLIED}
+     *         for "applied", {@link RowState#UNSAVED} for "not applied")
+     */
+    public static RowState resolveAppliedTwoState(String editorValue, String appliedValue) {
+        return normalize(editorValue).equals(normalize(appliedValue))
+                ? RowState.SAVED_APPLIED
+                : RowState.UNSAVED;
+    }
 }

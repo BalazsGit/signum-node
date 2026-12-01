@@ -63,13 +63,13 @@ import java.util.concurrent.ConcurrentMap;
 public final class LoggingProfileRepository {
 
     /**
-     * The canonical reserved L1 profile name: the user-editable
-     * {@code default.properties} file (auto-created at first start, protected
-     * from user CRUD — see {@link #isReserved}). The legacy
-     * {@code logging-default} reference template stays reserved as well
-     * (SSOT: {@link ReservedNames}).
+     * The canonical virtual {@code (default)} profile name — the hardcoded L0
+     * baseline (the {@code (default)} entry, backed by the module's built-in
+     * defaults, NOT an on-disk file). With the intermediate L1
+     * {@code default.properties} layer eliminated, this is the fallback for an
+     * invalid or unassigned logging profile (see {@link #resolveEffective}).
      */
-    public static final String RESERVED_PROFILE_NAME = ReservedNames.DEFAULT_PROFILE_NAME;
+    public static final String RESERVED_PROFILE_NAME = "(default)";
 
     /** JSON key holding the applied profile name in {@code profile.json}. */
     private static final String APPLIED_PROFILE_KEY = "appliedProfile";

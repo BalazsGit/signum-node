@@ -135,12 +135,6 @@ public final class NodeLoggingApplier {
         if (value != null) {
             return value;
         }
-        // L1: the user-editable default layer file (its active lines only).
-        value = readLevelKey(
-                repository.getProfileFile(moduleId, LoggingProfileRepository.RESERVED_PROFILE_NAME), key);
-        if (value != null) {
-            return value;
-        }
         // L0: the hardcoded module default.
         ModuleLoggingProvider provider = LoggingModuleRegistry.getInstance().getProvider(moduleId);
         if (provider == null) {

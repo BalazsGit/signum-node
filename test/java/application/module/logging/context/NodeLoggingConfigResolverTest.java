@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * P1.2: {@link NodeLoggingConfigResolver} — the L0/L1/L2 priority chain,
+ * P1.2: {@link NodeLoggingConfigResolver} — the L2/L0 priority chain,
  * class-ownership split, JUL level-name spacing and the generated-file
  * pattern (plan §8, §6.4) plus a real LoggerContext round-trip of the
  * rendered node config (the P0 spike pattern: the file must load standalone).
@@ -34,54 +34,48 @@ class NodeLoggingConfigResolverTest {
     }
 
     private NodeLoggingConfigResolver.Resolved resolve(Properties l0Node, Properties l0Global,
-                                                       Properties l1, Properties l2) {
+                                                       Properties l2) {
         return NodeLoggingConfigResolver.resolve(
-                new NodeLoggingConfigResolver.Layers(l0Node, l0Global, l1, l2), tempDir.toString());
+                new NodeLoggingConfigResolver.Layers(l0Node, l0Global, l2), tempDir.toString());
     }
 
     @Test
-    @DisplayName("node root level follows the chain: L2 -> L1 -> L0-node -> global root")
+    @DisplayName("node root level follows the chain: L2 -> L0-node -> global root")
     void nodeRootLevelChain() {
         Properties l0Node = props("node.level", "INFO", "org.eclipse.jetty.level", "OFF");
         Properties l0Global = props("level", "WARN");
         // stage 3a: L2 wins
-        assertEquals("DEBUG", resolve(l0Node, l0Global, props(), props("node.level", "FINE"))
-                .nodeRootLevel);
-        // stage 3b: L1 next
-        assertEquals("DEBUG", resolve(l0Node, l0Global, props("node.level", "FINE"), props())
-                .nodeRootLevel);
-        // stage 3c: L0-node next
-        assertEquals("INFO", resolve(l0Node, l0Global, props(), props()).nodeRootLevel);
+        assertEquals("DEBUG", resolve(l0Node, l0Global, props("node.level", "FINE")).nodeRootLevel);
+        // stage 3b: L0-node next
+        assertEquals("INFO", resolve(l0Node, l0Global, props()).nodeRootLevel);
         // stage 4: falls back to the global root when no node layer sets node.level
         Properties l0NodeBare = props();
-        assertEquals("WARN", resolve(l0NodeBare, l0Global, props(), props()).nodeRootLevel);
+        assertEquals("WARN", resolve(l0NodeBare, l0Global, props()).nodeRootLevel);
     }
 
     @Test
-    @DisplayName("node motor class overrides follow L2 -> L1 -> L0, only when present")
+    @DisplayName("node motor class overrides follow L2 -> L0, only when present")
     void nodeClassOverrideChain() {
         String c = "application.module.node.peer.Peers";
         Properties l0Node = props(c + ".level", "FINE");
-        Properties l1 = props(c + ".level", "FINEST");
         Properties l2 = props(c + ".level", "SEVERE");
 
-        assertEquals("ERROR", resolve(l0Node, props(), l1, l2).nodeLoggerLevels.get(c));
-        assertEquals("TRACE", resolve(l0Node, props(), l1, props()).nodeLoggerLevels.get(c));
-        assertEquals("DEBUG", resolve(l0Node, props(), props(), props()).nodeLoggerLevels.get(c));
+        assertEquals("ERROR", resolve(l0Node, props(), l2).nodeLoggerLevels.get(c));
+        assertEquals("DEBUG", resolve(l0Node, props(), props()).nodeLoggerLevels.get(c));
         // no layer has an opinion -> no entry (the class inherits the node root)
-        assertTrue(resolve(props(), props(), props(), props()).nodeLoggerLevels.isEmpty());
+        assertTrue(resolve(props(), props(), props()).nodeLoggerLevels.isEmpty());
     }
 
     @Test
     @DisplayName("class ownership: node motor vs gui/profile/logging prefixes vs external")
     void classOwnership() {
-        Properties l1 = props(
+        Properties l2 = props(
                 "application.module.node.peer.Peers.level", "DEBUG",
                 "application.module.node.gui.NodePanel.level", "DEBUG",
                 "application.module.node.profile.NodeProfileRepository.level", "DEBUG",
                 "application.module.node.logging.NodeLoggingProfile.level", "DEBUG",
                 "org.eclipse.jetty.server.Server.level", "INFO");
-        NodeLoggingConfigResolver.Resolved r = resolve(props(), props(), l1, props());
+        NodeLoggingConfigResolver.Resolved r = resolve(props(), props(), l2);
 
         assertEquals(1, r.nodeLoggerLevels.size());
         assertTrue(r.nodeLoggerLevels.containsKey("application.module.node.peer.Peers"));
@@ -120,7 +114,7 @@ class NodeLoggingConfigResolverTest {
                 "node.gui.consoleLogSize", "100000",
                 "node.level", "INFO",
                 "org.jooq.Constants.level", "OFF");
-        NodeLoggingConfigResolver.Resolved r = resolve(l0Node, props(), props(), props());
+        NodeLoggingConfigResolver.Resolved r = resolve(l0Node, props(), props());
 
         assertFalse(r.nodeLoggerLevels.keySet().stream()
                 .anyMatch(k -> k.startsWith("java.util.logging.") || k.equals("node")));
@@ -133,7 +127,7 @@ class NodeLoggingConfigResolverTest {
     void nodeRenderPattern() {
         String dir = "C:\\signum\\logs\\node";
         Properties l2 = props("node.fileLog.dir", dir);
-        NodeLoggingConfigResolver.Resolved r = resolve(props(), props(), props(), l2);
+        NodeLoggingConfigResolver.Resolved r = resolve(props(), props(), l2);
         String rendered = NodeLoggingConfigResolver.renderNodeProperties(r, "mainnet");
 
         assertTrue(rendered.startsWith("# GENERATED by Node - do not edit\n"));
@@ -154,12 +148,12 @@ class NodeLoggingConfigResolverTest {
     @DisplayName("fileLog: disabled omits the RollingFile block; a level sets the appenderRef level")
     void fileLogVariants() {
         NodeLoggingConfigResolver.Resolved off =
-                resolve(props(), props(), props(), props("node.fileLog.enable", "false"));
+                resolve(props(), props(), props("node.fileLog.enable", "false"));
         String renderedOff = NodeLoggingConfigResolver.renderNodeProperties(off, "mainnet");
         assertFalse(renderedOff.contains("nodefile"));
 
         NodeLoggingConfigResolver.Resolved leveled =
-                resolve(props(), props(), props(), props("node.fileLog.level", "FINE"));
+                resolve(props(), props(), props("node.fileLog.level", "FINE"));
         String renderedOn = NodeLoggingConfigResolver.renderNodeProperties(leveled, "mainnet");
         assertTrue(renderedOn.contains("rootLogger.appenderRef.nodefile.level = DEBUG"));
     }
@@ -168,7 +162,7 @@ class NodeLoggingConfigResolverTest {
     @DisplayName("global render: levels only, no appender blocks")
     void globalRenderPattern() {
         NodeLoggingConfigResolver.Resolved r =
-                resolve(props("org.eclipse.jetty.level", "OFF"), props("level", "WARN"), props(), props());
+                resolve(props("org.eclipse.jetty.level", "OFF"), props("level", "WARN"), props());
         String rendered = NodeLoggingConfigResolver.renderGlobalProperties(r);
 
         assertTrue(rendered.contains("rootLogger.level = WARN\n"));
@@ -180,7 +174,7 @@ class NodeLoggingConfigResolverTest {
     @Test
     @DisplayName("writer: files land in the §6.4 layout with the rendered content")
     void writerLayout() throws Exception {
-        NodeLoggingConfigResolver.Resolved r = resolve(props(), props(), props(), props());
+        NodeLoggingConfigResolver.Resolved r = resolve(props(), props(), props());
         Path[] written = NodeLoggingConfigWriter.write(tempDir, "mainnet", r);
 
         Path global = written[0];
@@ -196,10 +190,10 @@ class NodeLoggingConfigResolverTest {
     }
 
     @Test
-    @DisplayName("file log size/max are configurable (L2 -> L1 -> L0 -> defaults) and rendered")
+    @DisplayName("file log size/max are configurable (L2 -> L0 -> defaults) and rendered")
     void fileLogSizeMaxChain() {
         // defaults (no layer opinion)
-        NodeLoggingConfigResolver.Resolved def = resolve(props(), props(), props(), props());
+        NodeLoggingConfigResolver.Resolved def = resolve(props(), props(), props());
         assertEquals(NodeLoggingConfigResolver.DEFAULT_FILE_LOG_SIZE, def.fileLogSize);
         assertEquals(NodeLoggingConfigResolver.DEFAULT_FILE_LOG_MAX, def.fileLogMax);
         String renderedDefault = NodeLoggingConfigResolver.renderNodeProperties(def, "mainnet");
@@ -208,21 +202,14 @@ class NodeLoggingConfigResolverTest {
 
         // L0 node layer
         NodeLoggingConfigResolver.Resolved l0 =
-                resolve(props("node.fileLog.size", "20MB", "node.fileLog.max", "7"), props(), props(), props());
+                resolve(props("node.fileLog.size", "20MB", "node.fileLog.max", "7"), props(), props());
         assertEquals("20MB", l0.fileLogSize);
         assertEquals(7, l0.fileLogMax);
 
-        // L1 beats L0
-        NodeLoggingConfigResolver.Resolved l1 = resolve(
-                props("node.fileLog.size", "20MB", "node.fileLog.max", "7"),
-                props(), props("node.fileLog.size", "1MB"), props());
-        assertEquals("1MB", l1.fileLogSize);
-        assertEquals(7, l1.fileLogMax);
-
-        // L2 beats L1 (and L0)
+        // L2 beats L0
         NodeLoggingConfigResolver.Resolved l2 = resolve(
                 props("node.fileLog.size", "20MB"), props(),
-                props("node.fileLog.size", "1MB"), props("node.fileLog.size", "50MB", "node.fileLog.max", "3"));
+                props("node.fileLog.size", "50MB", "node.fileLog.max", "3"));
         assertEquals("50MB", l2.fileLogSize);
         assertEquals(3, l2.fileLogMax);
         String rendered = NodeLoggingConfigResolver.renderNodeProperties(l2, "mainnet");
@@ -231,18 +218,18 @@ class NodeLoggingConfigResolverTest {
 
         // invalid values fall back to the defaults (never break the generated file)
         NodeLoggingConfigResolver.Resolved bad =
-                resolve(props("node.fileLog.max", "not-a-number"), props(), props(), props());
+                resolve(props("node.fileLog.max", "not-a-number"), props(), props());
         assertEquals(NodeLoggingConfigResolver.DEFAULT_FILE_LOG_MAX, bad.fileLogMax);
     }
 
     @Test
     @DisplayName("round-trip: the rendered node file loads into a real LoggerContext with the resolved levels")
     void renderedNodeConfigLoadsIntoRealContext() throws Exception {
-        Properties l1 = props("application.module.node.peer.Peers.level", "FINEST");
-        Properties l2 = props("node.level", "FINE",
+        Properties l2 = props("application.module.node.peer.Peers.level", "FINEST",
+                "node.level", "FINE",
                 "node.fileLog.dir", tempDir.resolve("logs").toString());
         NodeLoggingConfigResolver.Resolved r = resolve(
-                props("org.eclipse.jetty.level", "OFF"), props("level", "WARN"), l1, l2);
+                props("org.eclipse.jetty.level", "OFF"), props("level", "WARN"), l2);
 
         Path file = NodeLoggingConfigWriter.writeNode(tempDir, "mainnet", r);
         LoggerContext ctx = new LoggerContext("rt-node", null, file.toUri());

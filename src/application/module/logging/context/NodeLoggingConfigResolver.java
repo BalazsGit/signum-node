@@ -90,13 +90,11 @@ public final class NodeLoggingConfigResolver {
     public static final class Layers {
         private final Properties l0Node;
         private final Properties l0Global;
-        private final Properties l1;
         private final Properties l2;
 
-        public Layers(Properties l0Node, Properties l0Global, Properties l1, Properties l2) {
+        public Layers(Properties l0Node, Properties l0Global, Properties l2) {
             this.l0Node = l0Node != null ? l0Node : new Properties();
             this.l0Global = l0Global != null ? l0Global : new Properties();
-            this.l1 = l1 != null ? l1 : new Properties();
             this.l2 = l2 != null ? l2 : new Properties();
         }
     }
@@ -152,7 +150,6 @@ public final class NodeLoggingConfigResolver {
 
         String nodeDefault = toLog4jLevel(firstNonNull(
                 valueOr(layers.l2, KEY_NODE_LEVEL, null),
-                valueOr(layers.l1, KEY_NODE_LEVEL, null),
                 valueOr(layers.l0Node, KEY_NODE_LEVEL, null),
                 globalRoot));
 
@@ -162,7 +159,7 @@ public final class NodeLoggingConfigResolver {
         mergedL0.putAll(layers.l0Global);
         mergedL0.putAll(layers.l0Node); // node-module L0 wins over other-module L0
 
-        for (Properties layer : new Properties[]{layers.l2, layers.l1, mergedL0}) {
+        for (Properties layer : new Properties[]{layers.l2, mergedL0}) {
             for (String key : layer.stringPropertyNames()) {
                 if (!key.endsWith(".level") || !isLoggerKey(key)) {
                     continue;
@@ -179,24 +176,19 @@ public final class NodeLoggingConfigResolver {
 
         boolean fileLogEnabled = Boolean.parseBoolean(
                 firstNonNull(valueOr(layers.l2, KEY_FILE_LOG_ENABLE, null),
-                        valueOr(layers.l1, KEY_FILE_LOG_ENABLE, null),
                         valueOr(layers.l0Node, KEY_FILE_LOG_ENABLE, null), "true"));
         String fileLogDir = firstNonNull(
                 valueOr(layers.l2, KEY_FILE_LOG_DIR, null),
-                valueOr(layers.l1, KEY_FILE_LOG_DIR, null),
                 valueOr(layers.l0Node, KEY_FILE_LOG_DIR, null), defaultFileLogDir);
         String fileLogLevelName = firstNonNull(
                 valueOr(layers.l2, KEY_FILE_LOG_LEVEL, null),
-                valueOr(layers.l1, KEY_FILE_LOG_LEVEL, null),
                 valueOr(layers.l0Node, KEY_FILE_LOG_LEVEL, null));
         String fileLogLevel = fileLogLevelName == null ? null : toLog4jLevel(fileLogLevelName);
         String fileLogSize = firstNonNull(
                 valueOr(layers.l2, KEY_FILE_LOG_SIZE, null),
-                valueOr(layers.l1, KEY_FILE_LOG_SIZE, null),
                 valueOr(layers.l0Node, KEY_FILE_LOG_SIZE, null), DEFAULT_FILE_LOG_SIZE);
         int fileLogMax = parseIntOrDefault(firstNonNull(
                 valueOr(layers.l2, KEY_FILE_LOG_MAX, null),
-                valueOr(layers.l1, KEY_FILE_LOG_MAX, null),
                 valueOr(layers.l0Node, KEY_FILE_LOG_MAX, null)), DEFAULT_FILE_LOG_MAX);
 
         return new Resolved(nodeDefault, nodeLevels, globalRoot, globalLevels,

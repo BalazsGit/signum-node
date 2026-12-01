@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Unit tests for {@link EffectiveProfileResolver}.
  * <p>
  * Verifies the effective composition values and per-key source labels across the
- * five layers (base, default, preset, on-disk, runtime override).
+ * three layers (default, on-disk, runtime override).
  */
 @DisplayName("EffectiveProfileResolver Tests")
 class EffectiveProfileResolverTest {
@@ -36,15 +36,10 @@ class EffectiveProfileResolverTest {
     private EffectiveProfileResolver resolver;
 
     @BeforeEach
-    void setUp() throws IOException {
+    void setUp() {
         LoggingModuleRegistry.getInstance().clear();
         new TestProvider().register();
         resolver = new EffectiveProfileResolver(tempDir.toString());
-
-        // User-editable L1 layer: the node module's logging category
-        Path l1Dir = tempDir.resolve("node").resolve("logging");
-        Files.createDirectories(l1Dir);
-        Files.writeString(l1Dir.resolve("default.properties"), "base.only=ALL\n");
     }
 
     @AfterEach
@@ -54,31 +49,6 @@ class EffectiveProfileResolverTest {
 
     private static EffectiveKey findKey(List<EffectiveKey> keys, String key) {
         return keys.stream().filter(k -> k.key().equals(key)).findFirst().orElse(null);
-    }
-
-    @Test
-    @DisplayName("L1 template entries appear with L1_BASE source")
-    void preview_l1BaseEntries_labeledL1Base() {
-        List<EffectiveKey> keys = resolver.previewComposition("p");
-
-        EffectiveKey base = findKey(keys, "base.only");
-        assertNotNull(base);
-        assertEquals("ALL", base.value());
-        assertEquals(Source.L1_BASE, base.source());
-    }
-
-    @Test
-    @DisplayName("L1 template overrides module defaults (L1 > L0) for the same key")
-    void preview_l1BaseOverridesModuleDefaults() throws IOException {
-        Path l1Dir = tempDir.resolve("node").resolve("logging");
-        Files.writeString(l1Dir.resolve("default.properties"),
-                "base.only=ALL\nresmod.a=CONFIG\n");
-
-        List<EffectiveKey> keys = resolver.previewComposition("p");
-
-        EffectiveKey a = findKey(keys, "resmod.a");
-        assertEquals("CONFIG", a.value(), "the L1 template line must override the L0 module default");
-        assertEquals(Source.L1_BASE, a.source());
     }
 
     @Test
