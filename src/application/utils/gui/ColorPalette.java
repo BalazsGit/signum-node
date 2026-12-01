@@ -64,7 +64,7 @@ public class ColorPalette {
                 for (Map.Entry<String, String> entry : stringMap.entrySet()) {
                     if (!"name".equals(entry.getKey()) && !entry.getKey().startsWith("_")) {
                         try {
-                            colorMap.put(entry.getKey(), Color.decode(entry.getValue()));
+                            colorMap.put(entry.getKey(), decodeColor(entry.getValue()));
                         } catch (NumberFormatException e) {
                             logger.warn("Invalid color format for key '{}' in palette '{}': {}", entry.getKey(),
                                     paletteName, entry.getValue());
@@ -77,5 +77,41 @@ public class ColorPalette {
             logger.error("Failed to load color palette from resource: {}", resourcePath, e);
             return new ColorPalette("Error", Collections.emptyMap());
         }
+    }
+
+    /**
+     * Decodes a palette color string. In addition to the formats supported by
+     * {@link Color#decode(String)} ({@code #RGB}, {@code #RRGGBB} and named
+     * colors), this also accepts {@code #ARGB} (4 hex digits) and {@code #AARRGGBB}
+     * (8 hex digits) so semi-transparent palette entries survive loading —
+     * {@link Color#decode(String)} throws on those, which would silently drop the
+     * key from the palette.
+     *
+     * @param value the color string (a {@code #}-prefixed hex value or a named color)
+     * @return the decoded color
+     * @throws NumberFormatException if the value is not a recognizable color
+     */
+    static Color decodeColor(String value) {
+        String trimmed = value.trim();
+        if (trimmed.startsWith("#")) {
+            String hex = trimmed.substring(1);
+            if (hex.length() == 8) {
+                return new Color((int) Long.parseLong(hex, 16), true);
+            }
+            if (hex.length() == 4) {
+                // Expand #ARGB to #AARRGGBB by doubling each nibble.
+                long argb = 0;
+                for (int i = 0; i < 4; i++) {
+                    int nibble = Character.digit(hex.charAt(i), 16);
+                    if (nibble < 0) {
+                        throw new NumberFormatException("Invalid hex digit in " + value);
+                    }
+                    argb = (argb << 4) | nibble;
+                    argb = (argb << 4) | nibble;
+                }
+                return new Color((int) argb, true);
+            }
+        }
+        return Color.decode(value);
     }
 }
