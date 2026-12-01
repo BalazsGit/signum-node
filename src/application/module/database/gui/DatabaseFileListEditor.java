@@ -11,6 +11,7 @@ import jiconfont.icons.font_awesome.FontAwesome;
 import net.miginfocom.swing.MigLayout;
 
 import javax.swing.*;
+import javax.swing.text.JTextComponent;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Cursor;
@@ -436,9 +437,24 @@ public final class DatabaseFileListEditor extends JPanel {
         }
         isProgrammaticChange = true;
         try {
+            // Swap the dropdown model (the saved value + the current value)
+            // WITHOUT disturbing the user's editing. Swapping the model
+            // resets the editable editor to the new model's first entry, so we
+            // capture the typed text and the caret BEFORE the swap and re-apply
+            // them after: re-applying the text via setItem resets the caret to
+            // the end, so the caret is re-placed explicitly. Without this, an
+            // in-place rename would drop every character after the first at
+            // the line end (the previous "keep the typed value" setItem had
+            // exactly that caret-reset side effect).
+            JTextComponent field = combo.getEditor().getEditorComponent() instanceof JTextComponent f
+                    ? f : null;
+            int caret = field != null ? field.getCaretPosition() : 0;
+            String typed = field != null ? field.getText() : current;
             combo.setModel(new DefaultComboBoxModel<>(items.toArray(new String[0])));
-            // Keep the (typed) current value in the editor after the swap.
-            combo.getEditor().setItem(current);
+            combo.getEditor().setItem(typed);
+            if (field != null) {
+                field.setCaretPosition(Math.min(caret, field.getDocument().getLength()));
+            }
         } finally {
             isProgrammaticChange = false;
         }

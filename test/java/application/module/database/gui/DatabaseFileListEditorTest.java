@@ -127,6 +127,42 @@ class DatabaseFileListEditorTest {
     }
 
     @Test
+    @DisplayName("editing a file name in place keeps the caret where it was (no end-of-line repositioning)")
+    void midTextEditKeepsCaretPosition() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            editor.addItem("signum.sqlite.db");
+            editor.setItemSavedValues(List.of("signum.sqlite"));
+            JComboBox<String> combo = editor.itemCombos().get(0);
+            javax.swing.text.JTextComponent field =
+                    (javax.swing.text.JTextComponent) combo.getEditor().getEditorComponent();
+            // Place the caret in the MIDDLE of the name (just before the ".")
+            // and type one character there, exactly as the user does when
+            // renaming an existing file in the field.
+            field.setCaretPosition(6);
+            try {
+                field.getDocument().insertString(6, "x", null);
+            } catch (javax.swing.text.BadLocationException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        });
+        // Let the deferred state-aware refresh (the model rebuild) settle.
+        SwingUtilities.invokeAndWait(() -> { });
+        AtomicReference<String> text = new AtomicReference<>();
+        AtomicReference<Integer> caret = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            JComboBox<String> combo = editor.itemCombos().get(0);
+            javax.swing.text.JTextComponent field =
+                    (javax.swing.text.JTextComponent) combo.getEditor().getEditorComponent();
+            text.set(field.getText());
+            caret.set(field.getCaretPosition());
+        });
+        assertEquals("signumx.sqlite", text.get(),
+                "the typed character lands where the caret was");
+        assertEquals(7, caret.get(),
+                "the caret stays after the typed character, not reset to the end of the line");
+    }
+
+    @Test
     @DisplayName("the trash asks confirmation only for saved files (by the saved name); new rows remove at once")
     void trashConfirmationTargetsTheSavedFileOnly() throws Exception {
         AtomicInteger confirmations = new AtomicInteger();

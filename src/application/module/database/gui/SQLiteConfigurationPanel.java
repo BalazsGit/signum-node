@@ -103,6 +103,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private DatabaseFileListEditor databaseFileEditor;
     private Path databaseDirectory;
     private String loadedActiveFile;
+    private boolean loadedHadActiveFile;
     private CardLayout contentCardLayout;
     private JPanel contentContainer;
     private JTabbedPane sqliteTabs;
@@ -150,7 +151,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
 
         newProfileBtn = new JButton();
         newProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "New Profile<br><br>Create a SQLite profile using the setup wizard or as an empty profile."));
+                "New SQLite Database<br><br>Create a SQLite database using the setup wizard, or create an empty "
+                        + "profile (no database file yet)."));
         newProfileBtn.addActionListener(e -> createNewProfile());
         toolbarRow.add(newProfileBtn);
 
@@ -361,8 +363,9 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
 
         // The profile's database URL is DERIVED (the profile directory + the
         // active file — see SQLiteProfile): parse it back into the database
-        // directory and the active-file fallback for when the directory holds
-        // no *.db yet.
+        // directory and the active file the node would connect to. The file
+        // LIST itself is discovered from disk (a profile with no *.db file yet
+        // shows an empty list — see loadDatabaseFileList).
         String fullUrl = currentProfile.getDbUrl();
         SqliteDatabasePaths.SqliteUrlParts urlParts = SqliteDatabasePaths.splitUrl(fullUrl);
         databaseDirectory = urlParts != null ? urlParts.dir()
@@ -380,7 +383,11 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         // from disk.
         databaseFileEditor = new DatabaseFileListEditor();
         databaseFileEditor.setCandidates(refreshDatabaseFileCandidates(fileName));
-        List<String> discoveredFiles = loadDatabaseFileList(fileName);
+        List<String> discoveredFiles = loadDatabaseFileList();
+        // Snapshot of whether the profile's directory held any database file WHEN
+        // LOADED — the row's dirty state uses it to tell an untouched (never-had-
+        // a-file) profile apart from one whose active file was just removed.
+        loadedHadActiveFile = !discoveredFiles.isEmpty();
         // The per-row saved values (without .db) drive the save-time renames
         // and the trash's target (the SAVED file, not the not-yet-existing one).
         databaseFileEditor.setItemsWithProtected(discoveredFiles, new java.util.HashSet<>(discoveredFiles));
@@ -608,82 +615,38 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
 
     /**
      * The initial database-file list of the loaded profile: the {@code *.db}
-     * files discovered in the profile directory (the filesystem is the source
-     * of truth for the list — the SAME case-insensitive discovery the derived
-     * URL's active file uses, so the editor's first row is the active
-     * database). When the directory holds no database file yet but the
-     * profile's derived URL references one, that file is
-     * offered alone (the database is created lazily, on save / first run).
+     * files discovered in the profile directory. The filesystem is the source
+     * of truth for the list — a profile whose directory holds no database file
+     * yet shows an EMPTY list (only the add row), so the tab reflects reality.
+     * The active file the node would connect to lazily is NOT shown as a phantom
+     * row; the user adds a file explicitly (the add row) to create one.
      */
-    private List<String> loadDatabaseFileList(String activeFile) {
-        List<String> files = SqliteDatabasePaths.discoverDbFiles(getProfilePath(loadedProfileName));
-        if (files.isEmpty() && activeFile != null && !activeFile.isBlank()) {
-            files = new ArrayList<>(List.of(activeFile));
-        }
-        return files;
+    private List<String> loadDatabaseFileList() {
+        return new ArrayList<>(SqliteDatabasePaths.discoverDbFiles(getProfilePath(loadedProfileName)));
     }
 
     /**
-     * Two-step confirmation for permanent database file deletion. The first
-     * dialog warns that the file will be removed; the second emphasizes that
-     * ALL associated files (WAL, SHM, journal) will be permanently deleted and
-     * the operation is IRREVERSIBLE. Only when the user confirms BOTH does the
-     * deletion proceed (the file + related files are removed from disk).
+     * Single confirmation for permanent database file deletion. A standard
+     * question dialog — the same icon the other confirmation popups use — warns
+     * that the file and its associated data will be deleted. Once the user
+     * confirms, the {@code .db} file and all related files (WAL, SHM, journal)
+     * are removed from disk.
      *
      * @param fileName the {@code .db} file name being removed
-     * @return true if the user confirmed both dialogs (proceed with deletion),
-     *         false otherwise (abort)
+     * @return true if the user confirmed (proceed with deletion), false otherwise (abort)
      */
     private boolean confirmDatabaseFileDeletion(String fileName) {
-        // Step 1: initial warning
         int r1 = JOptionPane.showConfirmDialog(this,
                 "Are you sure you want to remove the database file '" + fileName + "' from this profile?\n\n"
                         + "This will delete the database file and all its associated data.",
                 "Remove Database File",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
         if (r1 != JOptionPane.OK_OPTION) {
-            return false;
-        }
-        // Step 2: permanent, irreversible confirmation. The explicit "Delete"
-        // button (instead of a generic "OK") makes the destructive action
-        // unmistakable.
-        String relatedFiles = listRelatedDbFiles(fileName);
-        Object[] options = { "Delete", "Cancel" };
-        JOptionPane pane = new JOptionPane(
-                "⚠ PERMANENT AND IRREVERSIBLE ⚠\n\n"
-                        + "The following files will be DELETED from disk:\n\n"
-                        + relatedFiles + "\n\n"
-                        + "This operation CANNOT be undone. All data in the database will be LOST.\n\n"
-                        + "Do you want to proceed?",
-                JOptionPane.ERROR_MESSAGE, JOptionPane.DEFAULT_OPTION,
-                null, options, options[0]);
-        JDialog dialog = pane.createDialog(this, "Confirm Permanent Deletion");
-        dialog.setResizable(false);
-        dialog.setVisible(true);
-        boolean confirmed = "Delete".equals(pane.getValue());
-        dialog.dispose();
-        if (!confirmed) {
             return false;
         }
         // Proceed: delete the .db file and all related files from disk.
         deleteDatabaseFilesFromDisk(fileName);
         return true;
-    }
-
-    private String listRelatedDbFiles(String fileName) {
-        Path dir = getProfilePath(loadedProfileName);
-        StringBuilder sb = new StringBuilder();
-        String[] suffixes = {"", "-wal", "-shm", "-journal"};
-        for (String suffix : suffixes) {
-            Path p = dir.resolve(fileName + suffix);
-            if (Files.exists(p)) {
-                sb.append("  • ").append(p.getFileName()).append("\n");
-            }
-        }
-        if (sb.isEmpty()) {
-            sb.append("  • ").append(fileName).append(" (not yet on disk)\n");
-        }
-        return sb.toString();
     }
 
     private void deleteDatabaseFilesFromDisk(String fileName) {
@@ -739,20 +702,41 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         allPropertyRows.add(row);
     }
 
+    /**
+     * The visible text of a state-aware select: the editor item when the select
+     * is editable, the selected item otherwise.
+     * <p>
+     * The editor is read null-safely. During a global look-and-feel refresh
+     * ({@code AppearanceModule.updateAllUIs()} → {@code FlatLaf.updateUI()}) a
+     * combo's UI is uninstalled and reinstalled, and a layout pass can reach
+     * this method (through the state-aware renderer,
+     * {@link #stateAwareItemRenderer}) in the transient window where the
+     * select still reports {@code isEditable()} while its editor is {@code null}.
+     * Without the guard that layout pass throws an NPE ({@code getEditor()}
+     * returning {@code null}).
+     */
     private String comboEditorText(JComboBox<String> combo) {
-        Object item = combo.isEditable() ? combo.getEditor().getItem() : combo.getSelectedItem();
-        return item == null ? "" : item.toString();
+        if (combo.isEditable()) {
+            ComboBoxEditor editor = combo.getEditor();
+            Object item = editor != null ? editor.getItem() : null;
+            return item == null ? "" : item.toString();
+        }
+        Object selected = combo.getSelectedItem();
+        return selected == null ? "" : selected.toString();
     }
 
     /**
      * The database URL the editor currently represents: the canonical
      * file-based URL of the profile's database directory composed from the
-     * ACTIVE (first) file of the list. The URL is a derived value — it is
-     * never stored in the profile's JSON (see {@code SQLiteProfile}).
+     * ACTIVE (first) file of the list. When the list is empty (the profile
+     * holds no database file yet) the URL falls back to the profile's derived
+     * active file, so it stays consistent with the node's connection target
+     * (the visible list is still empty — the URL is a derived, never-stored
+     * value; see {@code SQLiteProfile}).
      */
     private String databaseUrlFromControls() {
         List<String> files = databaseFileEditor == null ? List.of() : databaseFileEditor.getItems();
-        String file = files.isEmpty() ? "" : files.get(0);
+        String file = files.isEmpty() ? savedActiveFileName() : files.get(0);
         return SqliteDatabasePaths.composeUrl(databaseDirectory, file);
     }
 
@@ -890,37 +874,43 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
 
     /**
      * Whether the property row still carries unsaved changes. The database
-     * file row is dirty when the file list differs from the profile directory
-     * ON DISK (a renamed — not yet moved — or a not-yet-created file is an
-     * unsaved change, while a deleted file leaves no trace — the trash removes
-     * it from disk immediately), or when the profile's derived URL points at a
-     * file that is not the editor's active one (the save composes the URL from
-     * the active file).
+     * file list reflects the files ON DISK, so the row is dirty when a listed
+     * file is not yet on disk (a renamed — not yet moved — or a newly added,
+     * not-yet-created file), or when a file on disk is no longer listed
+     * (a to-be-deleted file). Re-pointing the active (first) file also changes
+     * the derived URL — but only when the profile actually held an active file
+     * on disk when loaded: a profile that never had a file shows an empty list
+     * and is untouched, not dirty (the trash removes an existing file from disk
+     * immediately, so a deleted file leaves no trace).
      */
     private boolean rowDirty(String key) {
         if (SQLiteProfile.CFG_URL.equals(key)) {
             List<String> current = databaseFileEditor == null ? List.of() : databaseFileEditor.getItems();
             Set<String> onDisk = listDatabaseFileNames(getProfilePath(loadedProfileName));
-            // A file the profile's derived DB.URL references but that does not
-            // exist on disk yet (a freshly created profile) is not an unsaved
-            // change — the database file is created lazily (on save / first run).
-            String savedFile = savedActiveFileName();
+            // A listed file that is not on disk is a newly added (not yet
+            // created) or renamed (not yet moved) file → an unsaved change.
             for (String file : current) {
-                if (!onDisk.contains(file) && !file.equals(savedFile)) {
+                if (!onDisk.contains(file)) {
                     return true;
                 }
             }
+            // A file on disk that is no longer listed is a to-be-deleted file
+            // → an unsaved change.
             for (String file : onDisk) {
                 if (!current.contains(file)) {
                     return true;
                 }
             }
-            // The derived URL's active file differing from the editor's first
-            // file is a real pending change: the save composes the URL from the
-            // first file.
-            if (savedFile != null && SqliteDatabasePaths.isDbFile(savedFile)
-                    && !savedFile.equals(current.isEmpty() ? "" : current.get(0))) {
-                return true;
+            // Re-pointing the active (first) file changes the derived URL (the
+            // save composes it from the first file) — a real pending change, but
+            // only when the profile held an active file on disk when loaded. A
+            // profile that never had a file shows an empty list and is untouched.
+            if (loadedHadActiveFile) {
+                String savedFile = savedActiveFileName();
+                if (savedFile != null && SqliteDatabasePaths.isDbFile(savedFile)
+                        && !savedFile.equals(current.isEmpty() ? "" : current.get(0))) {
+                    return true;
+                }
             }
             return false;
         }
@@ -984,13 +974,14 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private void createNewProfile() {
         NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this, true,
                 "Launch SQLite Database Wizard",
-                "Create a new SQLite database profile or an empty profile. To add a file to an existing profile, "
-                        + "use the + button below its Database File field.");
+                "Create a new SQLite database, or add a new database file to an existing one, or create "
+                        + "an empty profile. To add a file to an existing profile you can also use the + button "
+                        + "below its Database File field.");
         if (choice == null) {
             return;
         }
         if (choice == NewProfileChoiceDialog.Choice.WIZARD) {
-            String created = SqliteDatabaseProfileWizard.showForNewProfile(this);
+            String created = SqliteDatabaseProfileWizard.show(this);
             if (created != null) {
                 refreshProfileList();
                 profileComboBox.setSelectedItem(created);

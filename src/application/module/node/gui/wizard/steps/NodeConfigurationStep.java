@@ -79,7 +79,7 @@ import java.util.function.Consumer;
  * <p>
  * The advanced settings are an icon that opens the <b>full node profile
  * configuration</b> (all category tabs + the live search) in its own modal
- * dialog with a Clone Profile / Save / Cancel button row — the same
+ * dialog with a Save As / Save / Cancel button row — the same
  * profile-discovery / copy action the node console offers. The editor works on
  * the wizard's <b>virtual in-memory profile</b>
  * profile {@link WizardContext#getVirtualProfile()}) — the profile FILE is created
@@ -174,7 +174,7 @@ public class NodeConfigurationStep implements WizardStep {
         content.add(Box.createVerticalStrut(8));
 
         // The advanced settings: an icon that opens the full profile editor in
-        // its own modal dialog (Clone Profile / Save / Cancel button row).
+        // its own modal dialog (Save As / Save / Cancel button row).
         advancedBtn.setMargin(new Insets(0, 0, 0, 0));
         advancedBtn.setBorderPainted(false);
         advancedBtn.setFocusPainted(false);

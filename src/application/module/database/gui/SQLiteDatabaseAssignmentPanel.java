@@ -69,12 +69,10 @@ import java.util.Set;
  * profile that at least one module profile assigns is listed (profiles
  * without an assigned module are not listed). The table has three columns -
  * the SQLite profile, its database file and the assigned module profile:
- * one row per module (a module may share the profile and the file with
- * other modules). The profile value is TOP-aligned in the first row of the
- * profile's rows and the file value in the first row of the file's rows
- * (the JDK's table UI has no merged-cell support, so the span-aware cells
- * and the selection are painted by {@link #paintTable}); selecting a row
- * highlights ONLY that row, never the whole span. A module counts as
+ * one row per module, each row writing out all three values in full (no
+ * merged cells) - a module that shares its profile and file with other
+ * modules simply repeats them in its own row. Selecting a row highlights
+ * ONLY that row. A module counts as
  * assigned when its EFFECTIVE
  * database URL - the explicit {@code DB.Url}, or the built-in
  * {@code Props.DB_URL} default the module opens when the property is unset -
@@ -93,8 +91,9 @@ import java.util.Set;
  * settings.
  * The icon is the jiconfont FontAwesome {@code QUESTION_CIRCLE} glyph at the
  * UI-font-proportional help size (see {@link GuiConstants#getHelpIconSize()})
- * — the same glyph the node/profile configuration and the logging panels
- * use, following the font scaling. The search field filters the rows and
+ * in the standard help color ({@link GuiColors#getHelpIcon()}) - the same
+ * glyph and color the node/profile configuration rows' HelpButton uses,
+ * following the font scaling. The search field filters the rows and
  * highlights
  * the matching text with the node/profile/configuration pattern: every
  * occurrence of the query in a visible cell is ONE match (the counter shows
@@ -134,24 +133,11 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
     private final Map<Integer, List<SearchMatchLabel.HighlightBand>> moduleBands = new HashMap<>();
     /** The rows currently shown in the table (the search-filtered subset of {@link #allRows}, in table order). */
     private final List<FlatRow> visibleRows = new ArrayList<>();
-    /**
-     * The merged-cell spans of the VISIBLE rows, per column: for the profile
-     * column the span length on the first row of each profile group (0 on
-     * the group's continuation rows), for the file column the span length on
-     * the first row of each file block. Rebuilt by {@link #applySearch}.
-     */
-    private int[] profileSpan = new int[0];
-    private int[] fileSpan = new int[0];
     private int searchActiveIndex = -1;
 
     /**
      * One flat table row: a (SQLite profile, database file, module profile)
-     * combination. The profile cell is merged across all rows of one
-     * profile group and the file cell across all rows of one file, so the
-     * MODEL carries the profile / file values only on the FIRST row of each
-     * span (continuation rows hold null in that cell) - the spans themselves
-     * are the {@link #profileSpan}/{@link #fileSpan} arrays, rebuilt on
-     * every (filtered) rebuild.
+     * combination, written out in full in its own row (no merged cells).
      *
      * @param profile  the SQLite profile the row belongs to (always set - used to group the rows)
      * @param file     the database file the row belongs to (always set; may be blank when the consumer's URL carries none)
@@ -313,39 +299,13 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
                 visibleRows.add(row);
             }
         }
-        // The merged cells (profile / file) span the VISIBLE rows of their
-        // group: recompute the spans, then rebuild the model - the profile
-        // and file cells are filled on the first visible row of each span
-        // only (a filtered group of one row shows all three values again).
+        // No merged cells: every visible row writes out its own profile,
+        // file and module values in full, so the model is filled row by row.
         int count = visibleRows.size();
-        profileSpan = new int[count];
-        fileSpan = new int[count];
-        int i = 0;
-        while (i < count) {
-            int j = i;
-            while (j + 1 < count && visibleRows.get(j + 1).profile().equals(visibleRows.get(i).profile())) {
-                j++;
-            }
-            profileSpan[i] = j - i + 1;
-            int k = i;
-            while (k <= j) {
-                int m = k;
-                while (m + 1 <= j && visibleRows.get(m + 1).file().equalsIgnoreCase(visibleRows.get(k).file())) {
-                    m++;
-                }
-                fileSpan[k] = m - k + 1;
-                k = m + 1;
-            }
-            i = j + 1;
-        }
         model.setRowCount(0);
         for (int row = 0; row < count; row++) {
             FlatRow flat = visibleRows.get(row);
-            model.addRow(new Object[] {
-                    profileSpan[row] > 0 ? flat.profile() : null,
-                    fileSpan[row] > 0 ? flat.file() : null,
-                    flat.module()
-            });
+            model.addRow(new Object[] {flat.profile(), flat.file(), flat.module()});
         }
         if (searchActive) {
             // Every occurrence in every visible cell is one real match
@@ -372,7 +332,7 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         table.repaint();
     }
 
-    /** @return the model text of the cell ("" for a merged continuation cell). */
+    /** @return the model text of the cell ("" when the model value is null). */
     private String cellText(int row, int column) {
         Object value = model.getValueAt(row, column);
         return value == null ? "" : value.toString();
@@ -543,21 +503,15 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
                 GuiConstants.getHelpIconSize()).getWidth() + DETAILS_ICON_MARGIN;
     }
 
-    // --- Span-aware painting ---
+    // --- Cell painting ---
     //
-    // The JDK's BasicTableUI paints EVERY cell and EVERY grid line - it has
-    // no merged-cell (rowspan) support - so the cells are painted here
-    // instead: a span's value sits in the span's FIRST row (top-aligned)
-    // and the span's continuation rows carry no value - a selected
-    // continuation row gets the selection background fill, an unselected
-    // one stays on the table background. The selection is PER-ROW: only the
-    // selected row's band is highlighted, never the whole span (a partial
-    // repaint of that band - a selection change or scrolling - repaints
-    // exactly the band's cells, so nothing in it can vanish into the
-    // background fill). The GRID is painted as a full table grid - every
-    // row boundary and every column boundary, including inside the spans -
-    // and it is painted AFTER the cells so the opaque selection fills
-    // never hide a line.
+    // The cells are painted here row by row (no merged cells) and the full
+    // grid over them. The selection is PER-ROW: only the selected row's band
+    // is highlighted (a partial repaint of that band - a selection change or
+    // scrolling - repaints exactly the band's cells, so nothing in it can
+    // vanish into the background fill). The GRID is painted as a full table
+    // grid - every row and column boundary - AFTER the cells so the opaque
+    // selection fills never hide a line.
 
     /** Paints the table: the background, the span-aware cells and the (full) grid over them. */
     private void paintTable(Graphics g) {
@@ -581,7 +535,7 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         if (rMax < 0) {
             rMax = rowCount - 1;
         }
-        paintCellsWithSpans(g, rMin, rMax);
+        paintCells(g, rMin, rMax);
         paintGrid(g, rMin, rMax);
     }
 
@@ -614,41 +568,17 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         }
     }
 
-    /** @return the span length at the given (view) row of the column; 0 = a span continuation row. */
-    private int spanAt(int row, int column) {
-        if (row < 0 || row >= profileSpan.length) {
-            return column == COL_MODULE_INDEX ? 1 : 0;
-        }
-        return switch (column) {
-            case 0 -> profileSpan[row];
-            case 1 -> fileSpan[row];
-            default -> 1;
-        };
-    }
-
     /**
-     * The cells, span-aware: a span's start cell is painted over its OWN
-     * row only - the value TOP-aligned at the span's first row - and the
-     * span's continuation rows carry no value: a selected one gets the
-     * selection background fill, an unselected one stays on the table
-     * background. The selection is PER-ROW: the highlighted band is
-     * exactly the selected row, never the whole span.
+     * The cells, painted row by row: every cell shows its own value and the
+     * selection is PER-ROW - the highlighted band is exactly the selected
+     * row, never the other rows.
      */
-    private void paintCellsWithSpans(Graphics g, int rMin, int rMax) {
+    private void paintCells(Graphics g, int rMin, int rMax) {
         for (int row = rMin; row <= rMax; row++) {
             for (int column = 0; column < table.getColumnCount(); column++) {
                 Rectangle cell = table.getCellRect(row, column, false);
                 boolean selected = !table.isPaintingForPrint()
                         && table.getSelectionModel().isSelectedIndex(row);
-                if (spanAt(row, column) == 0) {
-                    // A span continuation row: no value - only the row's
-                    // own selection highlight (the grid is painted over it).
-                    if (selected) {
-                        g.setColor(table.getSelectionBackground());
-                        g.fillRect(cell.x, cell.y, cell.width, cell.height);
-                    }
-                    continue;
-                }
                 boolean hasFocus = selected && table.isFocusOwner()
                         && table.getSelectionModel().getLeadSelectionIndex() == row;
                 TableCellRenderer renderer = table.getCellRenderer(row, column);
@@ -973,10 +903,14 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         if (file.isBlank()) {
             content.add(valueLabel("(none on disk yet)"), "wrap");
         } else {
-            // The file name + its absolute path on a separate, muted line.
-            String path = profileDir.resolve(file).toAbsolutePath().normalize().toString();
+            // The file name, then its absolute path and its CWD-relative
+            // path on separate, muted lines (the same two-path layout the
+            // other panels use).
+            Path filePath = profileDir.resolve(file);
+            String absolutePath = filePath.toAbsolutePath().normalize().toString();
+            String relativePath = SqliteDatabasePaths.normalize(filePath.toString());
             content.add(new JLabel("<html>" + escapeHtml(file) + "<br><font color='#888888'>"
-                    + escapeHtml(path) + "</font>"), "wrap");
+                    + escapeHtml(absolutePath) + "<br>" + escapeHtml(relativePath) + "</font>"), "wrap");
         }
         if (consumer != null) {
             content.add(fieldLabel("Assigned Module Profile:"));
@@ -1050,7 +984,6 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
      */
     private final class ProfileCellRenderer extends SearchMatchLabel implements TableCellRenderer {
         private final int column;
-        private boolean selected;
         private boolean detailsCell;
 
         ProfileCellRenderer(int column) {
@@ -1092,7 +1025,6 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
             // them. For a non-selected cell the table's own row background
             // shows through (the same color), so the look is unchanged.
             setOpaque(isSelected);
-            this.selected = isSelected;
             List<SearchMatchLabel.HighlightBand> bands = bandsFor(this.column).get(row);
             if (bands != null && !bands.isEmpty()) {
                 setHighlightBands(bands);
@@ -1112,8 +1044,7 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
                 // paint, so the icon follows the font scaling (the built
                 // icon is memoized per (code, size, color) in IconFontCache).
                 Icon icon = IconFontCache.buildIcon(FontAwesome.QUESTION_CIRCLE,
-                        GuiConstants.getHelpIconSize(),
-                        selected ? getForeground() : GuiColors.getButtonIcon());
+                        GuiConstants.getHelpIconSize(), GuiColors.getHelpIcon());
                 icon.paintIcon(this, g, getWidth() - DETAILS_ICON_MARGIN - icon.getIconWidth(),
                         (getHeight() - icon.getIconHeight()) / 2);
             }

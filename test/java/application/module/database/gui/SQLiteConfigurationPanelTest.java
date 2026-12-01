@@ -15,6 +15,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.JComponent;
 import javax.swing.JTable;
 import javax.swing.JComboBox;
+import javax.swing.ComboBoxEditor;
 import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -43,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @DisplayName("SQLite profile configuration")
 class SQLiteConfigurationPanelTest {
@@ -94,6 +98,11 @@ class SQLiteConfigurationPanelTest {
         String name = "test_sqlite_editor_" + System.nanoTime();
         createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", name)
                 .toAbsolutePath().normalize();
+        // A real database file: the editor lists the files that exist on disk (a
+        // profile with no *.db file shows an empty list), so the rename under
+        // test (setActiveFileText) has a file to act on.
+        Files.createDirectories(createdProfile);
+        Files.createFile(createdProfile.resolve("signum.sqlite.db"));
         AtomicReference<SQLiteConfigurationPanel> panelRef = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             IconFontSwing.register(FontAwesome.getIconFont());
@@ -149,6 +158,11 @@ class SQLiteConfigurationPanelTest {
         String name = "test_sqlite_bands_" + System.nanoTime();
         createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", name)
                 .toAbsolutePath().normalize();
+        // A real database file: the "Database File" row is present (a profile
+        // with no *.db file shows an empty list), so the search under test has a
+        // file row to band (the 11-component expectation counts it).
+        Files.createDirectories(createdProfile);
+        Files.createFile(createdProfile.resolve("signum.sqlite.db"));
         AtomicReference<SQLiteConfigurationPanel> panelRef = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             IconFontSwing.register(FontAwesome.getIconFont());
@@ -484,6 +498,10 @@ class SQLiteConfigurationPanelTest {
         String name = "test_sqlite_dirty_marker_" + System.nanoTime();
         createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", name)
                 .toAbsolutePath().normalize();
+        // A real database file: renaming it (setActiveFileText) is an unsaved
+        // change (a profile with no *.db file shows an empty list — nothing to rename).
+        Files.createDirectories(createdProfile);
+        Files.createFile(createdProfile.resolve("signum.sqlite.db"));
         AtomicReference<SQLiteConfigurationPanel> panelRef = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             IconFontSwing.register(FontAwesome.getIconFont());
@@ -676,6 +694,41 @@ class SQLiteConfigurationPanelTest {
         SwingUtilities.invokeAndWait(() -> { });
         assertEquals("Database File *", rowLabels(panel).get(SQLiteProfile.CFG_URL),
                 "removing the active file re-points the DB.URL — a real unsaved change");
+    }
+
+    @Test
+    @DisplayName("a profile with no database file shows an empty file list and no unsaved marker (no phantom active file)")
+    void noDatabaseFileShowsEmptyListAndNoUnsavedMarker() throws Exception {
+        String name = "test_sqlite_no_db_file_" + System.nanoTime();
+        createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", name)
+                .toAbsolutePath().normalize();
+        // Only the profile.json — the directory holds no *.db file.
+        Files.createDirectories(createdProfile);
+        new SQLiteProfile(name).saveToProfileJson();
+
+        AtomicReference<SQLiteConfigurationPanel> panelRef = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            IconFontSwing.register(FontAwesome.getIconFont());
+            SQLiteConfigurationPanel panel = new SQLiteConfigurationPanel();
+            panel.loadProfile(name, new GlobalSettings());
+            panelRef.set(panel);
+        });
+        SQLiteConfigurationPanel panel = panelRef.get();
+
+        Map<String, String> labels = new java.util.HashMap<>();
+        SwingUtilities.invokeAndWait(() -> labels.putAll(rowLabels(panel)));
+        assertEquals("Database File", labels.get(SQLiteProfile.CFG_URL),
+                "a profile whose directory holds no *.db file is untouched — no unsaved marker");
+        assertFalse(panel.hasUnsavedChanges(),
+                "loading a profile with no database file is not an unsaved change");
+
+        AtomicReference<List<String>> itemsRef = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            DatabaseFileListEditor editor = (DatabaseFileListEditor) getField(panel, "databaseFileEditor");
+            itemsRef.set(editor.getItems());
+        });
+        assertTrue(itemsRef.get().isEmpty(),
+                "the file list reflects the disk (empty) — the derived active file is not shown as a phantom row");
     }
 
     private static String profileCellText(SQLiteConfigurationPanel panel, String name) throws Exception {
@@ -1061,7 +1114,7 @@ class SQLiteConfigurationPanelTest {
     }
 
     @Test
-    @DisplayName("multiple modules may share one profile and file; the rows merge per profile and per file")
+    @DisplayName("multiple modules may share one profile and file; every row writes out its values")
     void multipleModulesShareOneProfileAndFile() throws Exception {
         String dbProfileName = "test_sqlite_multi_" + System.nanoTime();
         createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", dbProfileName)
@@ -1086,20 +1139,21 @@ class SQLiteConfigurationPanelTest {
         tableField.setAccessible(true);
         JTable table = (JTable) tableField.get(assignments.get());
         assertEquals(3, table.getRowCount(), "one row per consumer module");
-        assertEquals(dbProfileName, table.getValueAt(0, 0), "the profile cell starts the merged group");
-        assertNull(table.getValueAt(1, 0), "the group's continuation rows merge into the profile cell");
-        assertNull(table.getValueAt(2, 0), "the group's continuation rows merge into the profile cell");
-        assertEquals("alpha.db", table.getValueAt(0, 1), "the file cell starts its own merged block");
-        assertNull(table.getValueAt(1, 1), "both alpha.db consumers share the file cell");
-        assertEquals("beta.db", table.getValueAt(2, 1), "the second file starts a new block");
+        // No merged cells: every row writes out its profile and file in full.
+        for (int row = 0; row < 3; row++) {
+            assertEquals(dbProfileName, table.getValueAt(row, 0), "row " + row + " carries the profile value");
+        }
+        assertEquals("alpha.db", table.getValueAt(0, 1), "node_x opens alpha.db");
+        assertEquals("alpha.db", table.getValueAt(1, 1), "node_z also opens alpha.db");
+        assertEquals("beta.db", table.getValueAt(2, 1), "node_y opens beta.db");
         assertEquals("Node/node_x", table.getValueAt(0, 2));
         assertEquals("Node/node_z", table.getValueAt(1, 2));
         assertEquals("Node/node_y", table.getValueAt(2, 2));
     }
 
     @Test
-    @DisplayName("the merged profile/file cells keep the full table grid (inner borders drawn)")
-    void mergedCellsKeepTheFullTableGrid() throws Exception {
+    @DisplayName("the assignments table keeps the full grid (a line at every row and column boundary)")
+    void tableKeepsTheFullGrid() throws Exception {
         String dbProfileName = "test_sqlite_merge_" + System.nanoTime();
         createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", dbProfileName)
                 .toAbsolutePath().normalize();
@@ -1122,8 +1176,8 @@ class SQLiteConfigurationPanelTest {
         Field tableField = SQLiteDatabaseAssignmentPanel.class.getDeclaredField("table");
         tableField.setAccessible(true);
         JTable table = (JTable) tableField.get(assignments.get());
-        // 3 rows: profile span 3, file spans 2 (alpha) + 1 (beta), the module
-        // column unmerged.
+        // 3 rows: two alpha.db consumers and one beta.db consumer, each writing
+        // out its profile, file and module values.
         assertEquals(3, table.getRowCount());
         Color gridColor = table.getGridColor();
 
@@ -1140,29 +1194,27 @@ class SQLiteConfigurationPanelTest {
         });
 
         // The grid is a FULL table grid: every row boundary carries a line in
-        // EVERY column - the merged profile / file cells keep their inner
-        // borders too (painted over the cells, so even a selected span's
+        // EVERY column (painted over the cells, so even a selected row's
         // opaque fill does not hide them).
         int boundary0 = table.getCellRect(0, 0, true).y + table.getCellRect(0, 0, true).height - 1;
         assertTrue(hasGridLinePixel(rendered[0], boundary0, table.getCellRect(0, 0, false), gridColor),
-                "the inner border is drawn inside the merged profile cell");
+                "the profile cell keeps its row border");
         assertTrue(hasGridLinePixel(rendered[0], boundary0, table.getCellRect(0, 1, false), gridColor),
-                "the inner border is drawn inside the merged file cell");
+                "the file cell keeps its row border");
         assertTrue(hasGridLinePixel(rendered[0], boundary0, table.getCellRect(0, 2, false), gridColor),
                 "the module column keeps its row border");
 
-        // The boundary below row 1 still lies inside the profile span, but it
-        // also separates the two file blocks: the full grid carries the line
-        // in all three columns.
+        // The boundary below row 1: the full grid carries the line in all
+        // three columns.
         int boundary1 = table.getCellRect(1, 0, true).y + table.getCellRect(1, 0, true).height - 1;
         assertTrue(hasGridLinePixel(rendered[0], boundary1, table.getCellRect(1, 0, false), gridColor),
-                "the profile cell keeps the full grid across the file blocks");
+                "the profile cell keeps the row border");
         assertTrue(hasGridLinePixel(rendered[0], boundary1, table.getCellRect(1, 1, false), gridColor),
-                "the file blocks keep the border between them");
+                "the file cell keeps the row border");
         assertTrue(hasGridLinePixel(rendered[0], boundary1, table.getCellRect(1, 2, false), gridColor),
                 "the module column keeps its row border");
 
-        // The column separators run the FULL table height (through the spans).
+        // The column separators run the FULL table height (through every row).
         for (int column = 0; column < 3; column++) {
             int x = table.getCellRect(0, column, true).x + table.getCellRect(0, column, true).width - 1;
             int yTop = table.getCellRect(0, 0, true).y + 2;
@@ -1403,10 +1455,10 @@ class SQLiteConfigurationPanelTest {
         application.utils.gui.SearchMatchPanel searchPanel =
                 (application.utils.gui.SearchMatchPanel) getField(panel, "searchMatchPanel");
         assertEquals(3, table.getRowCount(), "one row per consumer module");
-        assertEquals(dbProfileName, table.getValueAt(0, 0), "the profile cell starts the merged group");
-        assertEquals("search.db", table.getValueAt(0, 1), "the file cell starts the merged block");
-        assertNull(table.getValueAt(1, 0), "the group's continuation rows merge into the profile cell");
-        assertNull(table.getValueAt(2, 0), "the group's continuation rows merge into the profile cell");
+        assertEquals(dbProfileName, table.getValueAt(0, 0), "every row writes out its profile value");
+        assertEquals("search.db", table.getValueAt(0, 1), "every row writes out its file value");
+        assertEquals(dbProfileName, table.getValueAt(1, 0), "no merged cells - row 1 repeats the profile");
+        assertEquals(dbProfileName, table.getValueAt(2, 0), "no merged cells - row 2 repeats the profile");
         assertEquals("Node/alpha_one", table.getValueAt(0, 2));
         assertEquals("Node/beta_two", table.getValueAt(1, 2));
         assertEquals("Node/gamma_three", table.getValueAt(2, 2));
@@ -1416,7 +1468,7 @@ class SQLiteConfigurationPanelTest {
         SwingUtilities.invokeAndWait(() -> searchPanel.setSearchText("beta"));
         assertEquals(1, table.getRowCount(), "only the matching row stays visible");
         assertEquals(dbProfileName, table.getValueAt(0, 0),
-                "the surviving row re-opens its merged cells (a span of one)");
+                "the surviving row still carries the profile value");
         assertEquals("search.db", table.getValueAt(0, 1));
         assertEquals("Node/beta_two", table.getValueAt(0, 2));
         assertEquals("1/1", searchPanel.getMatchIndicatorText());
@@ -1523,8 +1575,8 @@ class SQLiteConfigurationPanelTest {
     }
 
     @Test
-    @DisplayName("a selection change (band repaint) keeps the top-aligned name and highlights only the row")
-    void partialRepaintKeepsMergedCellText() throws Exception {
+    @DisplayName("every assignment row writes out its profile, file and module (no merged cells)")
+    void everyRowWritesOutAllCells() throws Exception {
         // The screenshot scenario: one profile, one file, three modules.
         String dbProfileName = "test_sqlite_partial_" + System.nanoTime();
         createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", dbProfileName)
@@ -1547,10 +1599,16 @@ class SQLiteConfigurationPanelTest {
         tableField.setAccessible(true);
         JTable table = (JTable) tableField.get(assignments.get());
         assertEquals(3, table.getRowCount());
-        assertEquals(dbProfileName, table.getValueAt(0, 0), "the profile cell starts the merged group");
+        // No merged cells: every row writes out the same profile and file in
+        // full (not just the group's first row), plus its own module value.
+        for (int row = 0; row < 3; row++) {
+            assertEquals(dbProfileName, table.getValueAt(row, 0), "row " + row + " carries the profile value");
+            assertEquals("partial.db", table.getValueAt(row, 1), "row " + row + " carries the file value");
+            assertNotNull(table.getValueAt(row, 2), "row " + row + " carries its module value");
+        }
 
-        // A FULL paint: the profile name is TOP-aligned in the span's FIRST
-        // row; the span's continuation rows carry no value.
+        // A FULL paint: the profile name is visible in EVERY row's cell (not
+        // only the group's first one).
         final BufferedImage[] full = new BufferedImage[1];
         SwingUtilities.invokeAndWait(() -> {
             table.setSize(1200, 300);
@@ -1562,51 +1620,11 @@ class SQLiteConfigurationPanelTest {
             g.dispose();
             full[0] = img;
         });
-        java.awt.Rectangle firstRowCell = table.getCellRect(0, 0, false);
-        assertTrue(hasNonBackgroundPixels(full[0], firstRowCell, table.getBackground()),
-                "the full paint shows the profile name in the span's first row (top-aligned)");
-
-        Color selectionBackground = table.getSelectionBackground();
-
-        // A selection change repaints ONLY the changed row band. Select the
-        // MIDDLE (span continuation) row and simulate its clipped band paint
-        // exactly as the viewport would: the band shows the row's OWN
-        // selection highlight, never the whole span.
-        final BufferedImage[] partial = new BufferedImage[1];
-        SwingUtilities.invokeAndWait(() -> {
-            table.getSelectionModel().setSelectionInterval(1, 1);
-            java.awt.Rectangle band = table.getCellRect(1, 0, false);
-            BufferedImage img = new BufferedImage(table.getWidth(), table.getHeight(),
-                    BufferedImage.TYPE_INT_ARGB);
-            Graphics2D g = img.createGraphics();
-            g.setClip(0, band.y, table.getWidth(), band.height);
-            table.paint(g);
-            g.dispose();
-            partial[0] = img;
-        });
-        java.awt.Rectangle bandProfileCell = table.getCellRect(1, 0, false);
-        assertTrue(hasNearColorPixels(partial[0], bandProfileCell, selectionBackground),
-                "the continuation row's band is painted selected on its own (per-row selection)");
-
-        // Select the FIRST row (the row that carries the name) and repaint
-        // only its band: the name must survive the band repaint (the old bug
-        // erased the merged cell's text into the background fill).
-        SwingUtilities.invokeAndWait(() -> {
-            table.getSelectionModel().setSelectionInterval(0, 0);
-            java.awt.Rectangle band = table.getCellRect(0, 0, false);
-            BufferedImage img = new BufferedImage(table.getWidth(), table.getHeight(),
-                    BufferedImage.TYPE_INT_ARGB);
-            Graphics2D g = img.createGraphics();
-            g.setClip(0, band.y, table.getWidth(), band.height);
-            table.paint(g);
-            g.dispose();
-            partial[0] = img;
-        });
-        java.awt.Rectangle topBand = table.getCellRect(0, 0, false);
-        assertTrue(hasNearColorPixels(partial[0], topBand, selectionBackground),
-                "the first row's band is painted selected");
-        assertTrue(hasNonBackgroundPixels(partial[0], topBand, selectionBackground),
-                "the profile name survives the band repaint");
+        for (int row = 0; row < 3; row++) {
+            java.awt.Rectangle cell = table.getCellRect(row, 0, false);
+            assertTrue(hasNonBackgroundPixels(full[0], cell, table.getBackground()),
+                    "the full paint shows the profile name in row " + row);
+        }
     }
 
     @Test
@@ -1683,6 +1701,54 @@ class SQLiteConfigurationPanelTest {
                 }
             });
         }
+    }
+
+    @Test
+    @DisplayName("comboEditorText reads a transiently editor-less (editable) combo null-safely instead of NPE")
+    void comboEditorTextIsNullSafeWhileTheComboUiIsMidRefresh() throws Exception {
+        // The fix is a pure reader of the combo, so a panel instance is only
+        // needed to host the private method (constructed on the EDT, like the
+        // other tests in this class).
+        AtomicReference<SQLiteConfigurationPanel> panelRef = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panelRef.set(new SQLiteConfigurationPanel()));
+        Method method = SQLiteConfigurationPanel.class.getDeclaredMethod("comboEditorText", JComboBox.class);
+        method.setAccessible(true);
+
+        // The bug case: during a global look-and-feel refresh (AppearanceModule
+        // updateAllUIs -> FlatLaf.updateUI) an editable select's UI is uninstalled
+        // and reinstalled, and a layout pass can reach the state-aware renderer in
+        // the transient window where isEditable() is true but getEditor() is null.
+        // getEditor() is null by default on the mock (the unstubbed return).
+        @SuppressWarnings("unchecked")
+        JComboBox<String> midRefresh = (JComboBox<String>) mock(JComboBox.class);
+        when(midRefresh.isEditable()).thenReturn(true);
+        assertEquals("", (String) method.invoke(panelRef.get(), midRefresh),
+                "an editable select with a transient null editor must read as empty, not throw");
+
+        // Normal editable path: the editor item is the visible text.
+        @SuppressWarnings("unchecked")
+        JComboBox<String> editable = (JComboBox<String>) mock(JComboBox.class);
+        ComboBoxEditor editor = mock(ComboBoxEditor.class);
+        when(editable.isEditable()).thenReturn(true);
+        when(editable.getEditor()).thenReturn(editor);
+        when(editor.getItem()).thenReturn("WAL");
+        assertEquals("WAL", (String) method.invoke(panelRef.get(), editable),
+                "an editable select reads its editor item");
+
+        // Non-editable path: the selected item is the visible text.
+        @SuppressWarnings("unchecked")
+        JComboBox<String> nonEditable = (JComboBox<String>) mock(JComboBox.class);
+        when(nonEditable.isEditable()).thenReturn(false);
+        when(nonEditable.getSelectedItem()).thenReturn("8192");
+        assertEquals("8192", (String) method.invoke(panelRef.get(), nonEditable),
+                "a non-editable select reads its selected item");
+
+        // Non-editable with no selection reads as empty.
+        @SuppressWarnings("unchecked")
+        JComboBox<String> emptyNonEditable = (JComboBox<String>) mock(JComboBox.class);
+        when(emptyNonEditable.isEditable()).thenReturn(false);
+        assertEquals("", (String) method.invoke(panelRef.get(), emptyNonEditable),
+                "a non-editable select with no selection reads as empty");
     }
 
     /**

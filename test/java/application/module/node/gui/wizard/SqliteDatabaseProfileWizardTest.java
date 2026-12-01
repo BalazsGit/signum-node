@@ -10,9 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.SwingUtilities;
-import java.awt.Window;
 import java.io.IOException;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -93,6 +91,39 @@ class SqliteDatabaseProfileWizardTest {
     }
 
     @Test
+    @DisplayName("createProfile also creates the (empty) database file in the profile directory")
+    void createProfileCreatesDatabaseFile() throws IOException {
+        String name = "wiz_dbfile_" + System.nanoTime();
+        Path dir = sqliteProfileDir(name);
+        try {
+            SqliteDatabaseProfileWizard.createProfile(name, "signum.sqlite.db");
+
+            Path dbFile = dir.resolve("signum.sqlite.db");
+            assertTrue(Files.isRegularFile(dbFile), "the named database file must be created");
+            assertEquals(0L, Files.size(dbFile),
+                    "the database file is created empty (SQLite initializes it on first connection)");
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    @DisplayName("withDbSuffix / stripDbSuffix round-trip and tolerate an already-suffixed value")
+    void dbSuffixHelpers() {
+        assertEquals("custom.db", SqliteDatabaseProfileWizard.withDbSuffix("custom"));
+        assertEquals("custom.db", SqliteDatabaseProfileWizard.withDbSuffix("custom.db"),
+                "an already-suffixed value must not be doubled");
+        assertEquals("custom.DB", SqliteDatabaseProfileWizard.withDbSuffix("custom.DB"),
+                "the .db check is case-insensitive (an already-suffixed value is not doubled)");
+        assertEquals("signum.sqlite.db", SqliteDatabaseProfileWizard.withDbSuffix("signum.sqlite"));
+        assertEquals("", SqliteDatabaseProfileWizard.withDbSuffix(""));
+        assertEquals("", SqliteDatabaseProfileWizard.withDbSuffix(null));
+        assertEquals("signum.sqlite", SqliteDatabaseProfileWizard.stripDbSuffix("signum.sqlite.db"));
+        assertEquals("custom", SqliteDatabaseProfileWizard.stripDbSuffix("custom"));
+        assertEquals("signum.sqlite", SqliteDatabaseProfileWizard.stripDbSuffix("signum.sqlite.DB"));
+    }
+
+    @Test
     @DisplayName("createProfile rejects invalid input and creates nothing")
     void createProfileRejectsInvalidInput() throws IOException {
         String name = "wiz_invalid_" + System.nanoTime();
@@ -125,33 +156,8 @@ class SqliteDatabaseProfileWizardTest {
     }
 
     @Test
-    @DisplayName("checkConflict flags an existing profile paired with an already existing file")
-    void checkConflictFlagsExistingPair() throws IOException {
-        String name = "wiz_conflict_" + System.nanoTime();
-        Path dir = sqliteProfileDir(name);
-        try {
-            SqliteDatabaseProfileWizard.createProfile(name, "signum.sqlite.db");
-            // The database file of the profile (SQLite would create it on first
-            // write; the conflict check sees the on-disk file):
-            Files.createFile(dir.resolve("signum.sqlite.db"));
-            // The (profile, existing file) pair is a conflict...
-            String conflict = SqliteDatabaseProfileWizard.checkConflict(name, "signum.sqlite.db");
-            assertNotNull(conflict, "existing profile + existing file must conflict");
-            assertTrue(conflict.contains("please change the database profile name or the database file name"),
-                    "the conflict message must tell the user to change a name: " + conflict);
-            // ...but a NEW file into the existing profile is free (the new purpose)...
-            assertNull(SqliteDatabaseProfileWizard.checkConflict(name, "second.db"),
-                    "a not-yet-existing file into an existing profile is free");
-            // ...as is a brand-new profile.
-            assertNull(SqliteDatabaseProfileWizard.checkConflict("wiz_new_" + System.nanoTime(), "signum.sqlite.db"));
-        } finally {
-            deleteRecursively(dir);
-        }
-    }
-
-    @Test
-    @DisplayName("createProfile into an EXISTING profile leaves profile.json untouched (no overwrite)")
-    void createProfileIntoExistingProfileKeepsProfileJson() throws IOException {
+    @DisplayName("createProfile adds a new file to an existing profile (settings preserved) and rejects a duplicate file")
+    void createProfileAddsFileToExistingProfile() throws IOException {
         String name = "wiz_existing_" + System.nanoTime();
         Path dir = sqliteProfileDir(name);
         try {
@@ -159,33 +165,102 @@ class SqliteDatabaseProfileWizardTest {
             Path profileJson = dir.resolve("profile.json");
             String before = Files.readString(profileJson);
 
-            // Place a new database file into the existing profile (no file on disk yet:
-            // SQLite creates it on first write — only the directory must be ensured).
+            // adding a NEW file to the existing profile succeeds, the file is created, and
+            // the existing profile's settings stay untouched (no overwrite)
             assertEquals(name, SqliteDatabaseProfileWizard.createProfile(name, "second.db"));
+            assertTrue(Files.isRegularFile(dir.resolve("second.db")), "the new file must be created");
             assertEquals(before, Files.readString(profileJson),
-                    "the existing profile's settings must stay untouched");
+                    "the existing profile's settings must stay untouched (no overwrite)");
+
+            // re-adding the SAME file is the only rejection: the database file already exists
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> SqliteDatabaseProfileWizard.createProfile(name, "second.db"));
+            assertTrue(ex.getMessage().contains("already exists"),
+                    "the rejection must say the database file already exists: " + ex.getMessage());
         } finally {
             deleteRecursively(dir);
         }
     }
 
     @Test
-    @DisplayName("the dialog constructs with the SSOT default file and an empty name (on the EDT)")
+    @DisplayName("databaseFileExists is false before and true after createProfile (the only disk conflict)")
+    void databaseFileExistsReflectsCreation() throws IOException {
+        String name = "wiz_fileexists_" + System.nanoTime();
+        Path dir = sqliteProfileDir(name);
+        try {
+            assertFalse(SqliteDatabaseProfileWizard.databaseFileExists(name, "signum.sqlite.db"),
+                    "must not exist yet");
+            SqliteDatabaseProfileWizard.createProfile(name, "signum.sqlite.db");
+            assertTrue(SqliteDatabaseProfileWizard.databaseFileExists(name, "signum.sqlite.db"),
+                    "the created file must be discoverable");
+            assertFalse(SqliteDatabaseProfileWizard.databaseFileExists(name, "other.db"),
+                    "a different (absent) file must not be reported as existing");
+            assertFalse(SqliteDatabaseProfileWizard.databaseFileExists("", "signum.sqlite.db"),
+                    "a blank name yields false");
+            assertFalse(SqliteDatabaseProfileWizard.databaseFileExists(name, ""),
+                    "a blank file yields false");
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    @DisplayName("the profile dropdown lists existing profiles and the file dropdown lists the profile's *.db files (on the EDT)")
+    void dropdownsListExistingProfilesAndFiles() throws Exception {
+        String name = "wiz_dropdown_" + System.nanoTime();
+        Path dir = sqliteProfileDir(name);
+        final boolean[] nameListed = new boolean[1];
+        final int[] fileCount = new int[1];
+        final boolean[] fileListed = new boolean[1];
+        try {
+            SqliteDatabaseProfileWizard.createProfile(name, "signum.sqlite.db");
+            SqliteDatabaseProfileWizard.createProfile(name, "second.db");
+            SwingUtilities.invokeAndWait(() -> {
+                SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
+                try {
+                    javax.swing.JComboBox<?> nameCombo = wizard.getNameCombo();
+                    for (int i = 0; i < nameCombo.getItemCount(); i++) {
+                        if (name.equals(nameCombo.getItemAt(i))) {
+                            nameListed[0] = true;
+                        }
+                    }
+                    wizard.prefillName(name);
+                    javax.swing.JComboBox<?> fileCombo = wizard.getDbFileCombo();
+                    fileCount[0] = fileCombo.getItemCount();
+                    for (int i = 0; i < fileCombo.getItemCount(); i++) {
+                        if ("second".equals(fileCombo.getItemAt(i))) {
+                            fileListed[0] = true;
+                        }
+                    }
+                } finally {
+                    wizard.dispose();
+                }
+            });
+        } finally {
+            deleteRecursively(dir);
+        }
+        assertTrue(nameListed[0], "the existing profile must appear in the profile dropdown");
+        assertTrue(fileListed[0], "an existing database file must appear in the file dropdown");
+        assertEquals(2, fileCount[0], "both of the profile's .db files are listed");
+    }
+
+    @Test
+    @DisplayName("the dialog constructs with the default file (base; .db shown as a suffix) and an empty name (on the EDT)")
     void dialogConstructsWithDefaults() throws Exception {
-        @SuppressWarnings("unchecked")
         final SqliteDatabaseProfileWizard[] holder = new SqliteDatabaseProfileWizard[1];
         final Object[] out = new Object[4];
         SwingUtilities.invokeAndWait(() -> {
             SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
             holder[0] = wizard;
             out[0] = wizard.getTitle();
-            out[1] = comboText(wizard.getDbFileField());
-            out[2] = comboText(wizard.getNameField());
+            out[1] = wizard.getDbFileCombo().getEditor().getItem();
+            out[2] = wizard.getNameCombo().getEditor().getItem();
             out[3] = wizard.getCreatedProfileName();
         });
         try {
             assertEquals(SqliteDatabaseProfileWizard.TITLE, out[0]);
-            assertEquals(ProfileCreateDefaults.DEFAULT_SQLITE_FILE_NAME, out[1]);
+            assertEquals(SqliteDatabaseProfileWizard.stripDbSuffix(ProfileCreateDefaults.DEFAULT_SQLITE_FILE_NAME),
+                    out[1], "the database-file field shows the name without its .db suffix");
             assertEquals("", out[2]);
             assertNull(out[3], "no profile is created until Create is pressed");
         } finally {
@@ -194,54 +269,32 @@ class SqliteDatabaseProfileWizardTest {
     }
 
     @Test
-    @DisplayName("the dialog's selects are editable dropdowns listing profiles / db files (on the EDT)")
-    void dialogSelectsListProfilesAndDbFiles() throws Exception {
-        String name = "wiz_listing_" + System.nanoTime();
-        Path dir = sqliteProfileDir(name);
-        final Object[] out = new Object[4]; // profile listed, file has second.db, file has default
-        try {
-            SqliteDatabaseProfileWizard.createProfile(name, "signum.sqlite.db");
-            Files.createFile(dir.resolve("second.db")); // a second *.db file of the profile
-
-            SwingUtilities.invokeAndWait(() -> {
-                SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
-                try {
-                    javax.swing.JComboBox<String> nameCombo = wizard.getNameField();
-                    javax.swing.JComboBox<String> fileCombo = wizard.getDbFileField();
-                    assertTrue(nameCombo.isEditable(), "the profile select must be editable");
-                    assertTrue(fileCombo.isEditable(), "the file select must be editable");
-                    boolean listed = false;
-                    for (int i = 0; i < nameCombo.getItemCount(); i++) {
-                        if (name.equals(nameCombo.getItemAt(i))) {
-                            listed = true;
-                        }
+    @DisplayName("the inputs are editable dropdowns and the database-file row shows a .db suffix label (on the EDT)")
+    void dialogShowsEditableCombosAndDbSuffix() throws Exception {
+        final boolean[] nameIsEditableCombo = new boolean[1];
+        final boolean[] fileIsEditableCombo = new boolean[1];
+        final String[] suffixText = new String[1];
+        SwingUtilities.invokeAndWait(() -> {
+            SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
+            try {
+                nameIsEditableCombo[0] = wizard.getNameCombo() instanceof javax.swing.JComboBox<?> combo
+                        && combo.isEditable();
+                fileIsEditableCombo[0] = wizard.getDbFileCombo() instanceof javax.swing.JComboBox<?> combo
+                        && combo.isEditable();
+                // The database-file field sits in a form row that carries a ".db" suffix label:
+                java.awt.Container form = (java.awt.Container) wizard.getDbFileCombo().getParent();
+                for (java.awt.Component child : form.getComponents()) {
+                    if (child instanceof javax.swing.JLabel label && ".db".equals(label.getText())) {
+                        suffixText[0] = label.getText();
                     }
-                    out[0] = listed;
-                    // Select the existing profile: the file list must refresh to its *.db files.
-                    ((javax.swing.JTextField) nameCombo.getEditor().getEditorComponent()).setText(name);
-                    boolean hasSecond = false;
-                    boolean hasDefault = false;
-                    for (int i = 0; i < fileCombo.getItemCount(); i++) {
-                        String item = fileCombo.getItemAt(i);
-                        if ("second.db".equals(item)) {
-                            hasSecond = true;
-                        }
-                        if (ProfileCreateDefaults.DEFAULT_SQLITE_FILE_NAME.equals(item)) {
-                            hasDefault = true;
-                        }
-                    }
-                    out[1] = hasSecond;
-                    out[2] = hasDefault;
-                } finally {
-                    wizard.dispose();
                 }
-            });
-            assertTrue((Boolean) out[0], "the created profile must be in the profile dropdown");
-            assertTrue((Boolean) out[1], "the profile's second.db must be in the file dropdown");
-            assertTrue((Boolean) out[2], "the default file name must stay offered");
-        } finally {
-            deleteRecursively(dir);
-        }
+            } finally {
+                wizard.dispose();
+            }
+        });
+        assertTrue(nameIsEditableCombo[0], "the profile-name input must be an editable dropdown");
+        assertTrue(fileIsEditableCombo[0], "the database-file input must be an editable dropdown");
+        assertEquals(".db", suffixText[0], "the database-file row must show the .db suffix label");
     }
 
     @Test
@@ -251,7 +304,7 @@ class SqliteDatabaseProfileWizardTest {
         final java.awt.Component[] content = new java.awt.Component[1];
         SwingUtilities.invokeAndWait(() -> {
             SqliteDatabaseProfileWizard w = new SqliteDatabaseProfileWizard(null);
-            ((javax.swing.JTextField) w.getNameField().getEditor().getEditorComponent()).setText("valami");
+            w.getNameCombo().getEditor().setItem("valami");
             w.pack();
             w.validate();
             content[0] = w.getContentPane();
@@ -271,8 +324,7 @@ class SqliteDatabaseProfileWizardTest {
         SwingUtilities.invokeAndWait(() -> {
             SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
             try {
-                ((javax.swing.JTextField) wizard.getNameField().getEditor().getEditorComponent())
-                        .setText("valami");
+                wizard.getNameCombo().getEditor().setItem("valami");
                 wizard.pack();
                 wizard.validate();
 
@@ -310,40 +362,35 @@ class SqliteDatabaseProfileWizardTest {
     }
 
     @Test
-    @DisplayName("new-profile-only mode rejects an existing profile name")
-    void newProfileOnlyModeRejectsExistingProfile() throws Exception {
-        String name = "wiz_new_only_" + System.nanoTime();
+    @DisplayName("an existing database file of the chosen profile blocks the create (the only rejection)")
+    void existingDatabaseFileBlocksCreate() throws Exception {
+        String name = "wiz_file_exists_" + System.nanoTime();
         Path dir = sqliteProfileDir(name);
         try {
             SqliteDatabaseProfileWizard.createProfile(name, "existing.db");
             SwingUtilities.invokeAndWait(() -> {
-                SqliteDatabaseProfileWizard wizard = null;
+                SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
                 try {
-                    Constructor<SqliteDatabaseProfileWizard> constructor =
-                            SqliteDatabaseProfileWizard.class.getDeclaredConstructor(Window.class, boolean.class);
-                    constructor.setAccessible(true);
-                    wizard = constructor.newInstance(null, false);
-                    assertEquals(0, wizard.getNameField().getItemCount(),
-                            "existing profiles should not be offered as targets");
-                    ((javax.swing.JTextField) wizard.getNameField().getEditor().getEditorComponent()).setText(name);
+                    wizard.prefillName(name);
+                    // "existing.db" is already in the profile -> the single red warning blocks the create
+                    wizard.getDbFileCombo().getEditor().setItem(
+                            SqliteDatabaseProfileWizard.stripDbSuffix("existing.db"));
 
                     Method create = SqliteDatabaseProfileWizard.class.getDeclaredMethod("onCreate");
                     create.setAccessible(true);
                     create.invoke(wizard);
 
                     assertNull(wizard.getCreatedProfileName(),
-                            "typing an existing profile name must not add a database to it");
+                            "an existing database file must not be created twice");
                     java.lang.reflect.Field statusField =
                             SqliteDatabaseProfileWizard.class.getDeclaredField("status");
                     statusField.setAccessible(true);
                     javax.swing.JEditorPane status = (javax.swing.JEditorPane) statusField.get(wizard);
-                    assertTrue(status.getText().contains("choose a new"), status.getText());
+                    assertTrue(status.getText().contains("already exists"), status.getText());
                 } catch (ReflectiveOperationException e) {
                     throw new AssertionError(e);
                 } finally {
-                    if (wizard != null) {
-                        wizard.dispose();
-                    }
+                    wizard.dispose();
                 }
             });
         } finally {
@@ -375,15 +422,6 @@ class SqliteDatabaseProfileWizardTest {
     private static Path sqliteProfileDir(String name) {
         return PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
                 .resolve("SQLite").resolve(name);
-    }
-
-    /** The visible (typed or selected) text of the wizard's editable combo fields. */
-    private static String comboText(javax.swing.JComboBox<?> combo) {
-        Object editorComponent = combo.getEditor() == null ? null : combo.getEditor().getEditorComponent();
-        if (editorComponent instanceof javax.swing.JTextField field) {
-            return field.getText();
-        }
-        return combo.getSelectedItem() == null ? "" : String.valueOf(combo.getSelectedItem());
     }
 
     private static void deleteRecursively(Path dir) throws IOException {
