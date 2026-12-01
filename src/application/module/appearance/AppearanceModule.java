@@ -47,7 +47,6 @@ public class AppearanceModule implements Module {
     private static final Logger logger = LoggerFactory.getLogger(AppearanceModule.class);
     private AppearancePanel settingsPanel;
     private static final List<Runnable> appearanceListeners = new ArrayList<>();
-    private static final String LEGACY_DEFAULT_PROFILE_NAME = "gui";
 
     @Override
     public String getId() {
@@ -175,12 +174,7 @@ public class AppearanceModule implements Module {
                             System.setProperty("sun.java2d.opengl", "true");
                         }
 
-                        String profileName = settings.has("lastSelectedLafProfile")
-                                ? settings.get("lastSelectedLafProfile").getAsString()
-                                : AppearancePanel.DEFAULT_PROFILE_NAME;
-                        if (LEGACY_DEFAULT_PROFILE_NAME.equals(profileName)) {
-                            profileName = AppearancePanel.DEFAULT_PROFILE_NAME;
-                        }
+                        String profileName = resolveStartupProfileName(settings);
 
                         AppearanceProfile profile = AppearancePanel.DEFAULT_PROFILE_NAME.equals(profileName)
                                 ? AppearanceDefaults.createDefaultProfile()
@@ -232,6 +226,42 @@ public class AppearanceModule implements Module {
             application.utils.gui.GuiManager.getInstance().applyDefaultsAfterLaf();
             ColorPaletteManager.updatePalette(null);
         }
+    }
+
+    /**
+     * Resolves the appearance profile to load at startup from the app-level
+     * settings: the {@code appearance.startupProfile} assignment (the single
+     * new pointer) first, falling back to the legacy root-level
+     * {@code lastSelectedLafProfile}, then the built-in {@code (default)}. Legacy
+     * sentinel values are normalized to {@code (default)} via
+     * {@link AppearancePanel#normalizeProfileName(String)}.
+     *
+     * @param settings the parsed gui-settings.json object
+     * @return the effective startup profile name (never null)
+     */
+    public static String resolveStartupProfileName(JsonObject settings) {
+        String raw = null;
+        if (settings.has("appearance") && settings.get("appearance").isJsonObject()) {
+            JsonObject appearanceObj = settings.getAsJsonObject("appearance");
+            if (appearanceObj.has("startupProfile")
+                    && appearanceObj.get("startupProfile").isJsonPrimitive()) {
+                String v = appearanceObj.get("startupProfile").getAsString();
+                if (!v.isBlank()) {
+                    raw = v;
+                }
+            }
+        }
+        if (raw == null && settings.has("lastSelectedLafProfile")
+                && settings.get("lastSelectedLafProfile").isJsonPrimitive()) {
+            String v = settings.get("lastSelectedLafProfile").getAsString();
+            if (!v.isBlank()) {
+                raw = v;
+            }
+        }
+        if (raw == null) {
+            return AppearancePanel.DEFAULT_PROFILE_NAME;
+        }
+        return AppearancePanel.normalizeProfileName(raw);
     }
 
     /**

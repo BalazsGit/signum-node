@@ -109,12 +109,12 @@ public class AppearanceProfile {
     }
 
     public AppearanceProfile copy(String newName) {
-        AppearanceProfile clone = new AppearanceProfile(newName);
-        clone.setThemeClassName(this.themeClassName);
-        clone.setGlobalFont(this.globalFont);
-        clone.setConsoleFont(this.consoleFont);
-        clone.setColorOverrides(this.colorOverrides);
-        return clone;
+        AppearanceProfile copy = new AppearanceProfile(newName);
+        copy.setThemeClassName(this.themeClassName);
+        copy.setGlobalFont(this.globalFont);
+        copy.setConsoleFont(this.consoleFont);
+        copy.setColorOverrides(this.colorOverrides);
+        return copy;
     }
 
     // ── Properties serialization (two-layer L2 storage) ────────────────

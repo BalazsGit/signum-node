@@ -6,7 +6,7 @@ import com.formdev.flatlaf.FlatDarkLaf;
  * Hardcoded L0 (baseline) default appearance values for the Signum Node GUI.
  *
  * <p>In the two-layer profile architecture, this class is the single source of
- * truth for the "Default" appearance. The virtual "Default" profile entry in the
+ * truth for the (default) appearance. The virtual (default) profile entry in the
  * GUI is backed by these values — it is NOT a file on disk.</p>
  *
  * <p>The effective appearance for any profile is resolved as:
@@ -17,6 +17,16 @@ import com.formdev.flatlaf.FlatDarkLaf;
  * Keys not present in the L2 file fall through to the L0 values.</p>
  */
 public final class AppearanceDefaults {
+
+    /**
+     * The name of the built-in, virtual <b>(default)</b> appearance profile — the
+     * L0 hardcoded baseline. It is a code-only sentinel, <b>NOT</b> a file on disk,
+     * and the single source of truth for that name: the GUI's
+     * {@code AppearancePanel.DEFAULT_PROFILE_NAME} equals this, and the startup
+     * assignment ({@code gui-settings.json} {@code appearance.startupProfile})
+     * stores this value when the app is configured to start with the baseline.
+     */
+    public static final String DEFAULT_PROFILE_NAME = "(default)";
 
     /** Default Look &amp; Feel class. */
     public static final String DEFAULT_THEME_CLASS = FlatDarkLaf.class.getName();
@@ -46,10 +56,10 @@ public final class AppearanceDefaults {
     /**
      * Creates a new {@link AppearanceProfile} seeded with the L0 default values.
      *
-     * @return a profile named "Default" with the hardcoded baseline appearance
+     * @return a profile named (default) with the hardcoded baseline appearance
      */
     public static AppearanceProfile createDefaultProfile() {
-        AppearanceProfile profile = new AppearanceProfile("Default");
+        AppearanceProfile profile = new AppearanceProfile(DEFAULT_PROFILE_NAME);
         profile.setThemeClassName(DEFAULT_THEME_CLASS);
         // Fonts and colors are null/empty = "system default" (no override).
         return profile;

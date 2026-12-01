@@ -19,7 +19,7 @@ import java.util.Set;
  *
  * <p>Uses the same {@link PropertiesProfileLoader} infrastructure for discovery
  * and loading. Saving uses direct file I/O (same pattern as
- * {@code LoggingProfileRepository.saveProps}). The "Default" profile is a
+ * {@code LoggingProfileRepository.saveProps}). The (default) profile is a
  * virtual entry backed by {@link AppearanceDefaults} (L0) — it is NOT a file
  * on disk.</p>
  *
@@ -29,7 +29,8 @@ public class AppearanceProfileRepository {
 
     private static final String MODULE = "appearance";
     private static final String CATEGORY = "profiles";
-    private static final Set<String> RESERVED_NAMES = Set.of(); // empty: template/ subdir is invisible
+    private static final Set<String> RESERVED_NAMES =
+            Set.of(AppearanceDefaults.DEFAULT_PROFILE_NAME); // the virtual (default) is never a file
 
     private final String confRoot;
 
@@ -46,7 +47,7 @@ public class AppearanceProfileRepository {
 
     /**
      * Discovers all on-disk appearance profile names (without the {@code .properties}
-     * extension). The virtual "Default" entry is NOT included.
+     * extension). The virtual (default) entry is NOT included.
      */
     public List<String> discoverProfiles() {
         return PropertiesProfileLoader.discoverProfiles(confRoot, MODULE, CATEGORY, RESERVED_NAMES);
@@ -75,6 +76,7 @@ public class AppearanceProfileRepository {
      * @param profile the profile to save
      */
     public void saveProfile(String name, AppearanceProfile profile) {
+        requireNotReserved(name);
         Properties props = profile.toProperties();
         Path file = getProfileDir().resolve(name + ".properties");
         try {
@@ -94,6 +96,8 @@ public class AppearanceProfileRepository {
      * @param newName new name
      */
     public void renameProfile(String oldName, String newName) {
+        requireNotReserved(oldName);
+        requireNotReserved(newName);
         Path dir = getProfileDir();
         Path oldFile = dir.resolve(oldName + ".properties");
         Path newFile = dir.resolve(newName + ".properties");
@@ -111,6 +115,7 @@ public class AppearanceProfileRepository {
      * @param name the profile name to delete
      */
     public void deleteProfile(String name) {
+        requireNotReserved(name);
         Path file = getProfileDir().resolve(name + ".properties");
         try {
             Files.deleteIfExists(file);
@@ -124,5 +129,20 @@ public class AppearanceProfileRepository {
      */
     public void ensureDirExists() {
         PropertiesProfileLoader.ensureProfileDirExists(confRoot, MODULE, CATEGORY);
+    }
+
+    /**
+     * Rejects a reserved profile name (the virtual {@code (default)} sentinel),
+     * which is code-only and can never be a file. Defense in depth alongside the
+     * GUI guards (the toolbar buttons are disabled on {@code (default)}).
+     *
+     * @param name the candidate profile name
+     * @throws IllegalArgumentException when the name is reserved
+     */
+    private static void requireNotReserved(String name) {
+        if (name != null && RESERVED_NAMES.contains(name.trim())) {
+            throw new IllegalArgumentException(
+                    "The reserved appearance profile name '" + name + "' cannot be modified.");
+        }
     }
 }

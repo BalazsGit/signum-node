@@ -38,14 +38,20 @@ import javax.swing.*;
 import javax.swing.UIManager.LookAndFeelInfo;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseListener;
+import java.awt.event.MouseMotionAdapter;
+import java.awt.event.MouseMotionListener;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,7 +62,7 @@ public class AppearancePanel extends JPanel {
     private final Runnable backAction;
     private JComboBox<String> profileComboBox;
     private JButton newProfileBtn;
-    private JButton cloneProfileBtn;
+    private JButton saveAsBtn;
     private JButton copyProfileBtn;
     private JButton resetToDefaultBtn;
     private JButton renameProfileBtn;
@@ -64,13 +70,56 @@ public class AppearancePanel extends JPanel {
     private ColorSettingsPanel colorSettingsPanel;
     private JButton saveProfileBtn;
     private JButton reloadProfileBtn;
-    private JButton helpBtn;
+    private HelpButton helpBtn;
     private JTabbedPane tabbedPane;
 
-    public static final String DEFAULT_PROFILE_NAME = "Default";
+    /** The assignment check-icon press hook bound to the popup list (rebound on L&F changes). */
+    private MouseListener boundAssignmentIconClickAdapter;
+    /** The popup list {@link #boundAssignmentIconClickAdapter} is bound to (null while unbound). */
+    private JList<?> boundAssignmentIconClickList;
+    /** The assignment check-icon press hook bound to the COLLAPSED profile combo. */
+    private MouseListener boundCollapsedComboToggleHook;
+    /** The hand-cursor motion listener {@link #boundCollapsedComboToggleHook} pairs with. */
+    private MouseMotionListener boundCollapsedComboToggleMotion;
+
+    public static final String DEFAULT_PROFILE_NAME = AppearanceDefaults.DEFAULT_PROFILE_NAME;
     private static final String LEGACY_DEFAULT_PROFILE_NAME = "gui";
+    private static final String LEGACY_DEFAULT_PROFILE_NAME_OLD = "Default";
+
+    /**
+     * Normalizes a stored profile name to the current {@code (default)} sentinel:
+     * the legacy {@code gui} and the pre-rename {@code Default} values both mean
+     * the built-in {@code (default)} profile. Any other name is returned as-is.
+     *
+     * @param raw the raw stored name (may be null)
+     * @return the normalized profile name (never null)
+     */
+    public static String normalizeProfileName(String raw) {
+        if (raw == null) {
+            return DEFAULT_PROFILE_NAME;
+        }
+        if (LEGACY_DEFAULT_PROFILE_NAME.equals(raw) || LEGACY_DEFAULT_PROFILE_NAME_OLD.equals(raw)) {
+            return DEFAULT_PROFILE_NAME;
+        }
+        return raw;
+    }
 
     private AppearanceProfile savedProfile;
+    /**
+     * The profile the app starts with ({@code appearance.startupProfile}) — the
+     * source of the combo's assignment marker. In-memory so the cell renderer
+     * never reads disk per cell; refreshed on construction and on every
+     * assignment change (toggle / delete / rename).
+     */
+    private String assignedProfileName = DEFAULT_PROFILE_NAME;
+    /**
+     * The profile the appearance editor was initialized with — the launch profile
+     * resolved at construction (the same value as {@code assignedProfileName} at
+     * that moment). Captured ONCE and never reassigned: it marks the profile the
+     * app STARTED with, which the cell renderer paints BOLD so the user can
+     * distinguish the launch profile from the one currently applied.
+     */
+    private final String initialProfileName;
     private boolean isProgrammaticChange = false;
     private boolean lastUnsavedStatus = false;
     private final AppearanceProfileRepository profileRepository;
@@ -95,26 +144,17 @@ public class AppearancePanel extends JPanel {
         this.profileRepository = new AppearanceProfileRepository("conf");
         profileRepository.ensureDirExists();
 
-        // Determine initial state from file BEFORE the UI is created
-        String lastProfile = DEFAULT_PROFILE_NAME;
-        try {
-            Path settingsPath = getGuiSettingsPath();
-            if (Files.exists(settingsPath)) {
-                try (BufferedReader reader = Files.newBufferedReader(settingsPath, StandardCharsets.UTF_8)) {
-                    JsonObject settings = JsonParser.parseReader(reader).getAsJsonObject();
-                    if (settings.has("lastSelectedLafProfile")) {
-                        String candidate = settings.get("lastSelectedLafProfile").getAsString();
-                        if (!LEGACY_DEFAULT_PROFILE_NAME.equals(candidate)
-                                && profileRepository.getProfileDir().resolve(candidate + ".properties").toFile().exists()) {
-                            lastProfile = candidate;
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            LOGGER.warn("Failed to read the last selected appearance profile; using '{}'",
-                    DEFAULT_PROFILE_NAME, e);
-        }
+        // Determine the startup (assigned) profile BEFORE the UI is created: the
+        // single appearance.startupProfile pointer (the legacy lastSelectedLafProfile
+        // is migrated once), falling back to the built-in (default).
+        String lastProfile = readStartupProfile();
+        assignedProfileName = lastProfile;
+        // The launch profile (the one the app STARTED with) is captured once here,
+        // before any assignment toggle, and kept immutable: the renderer paints it
+        // bold. At construction it equals the assigned profile; they diverge only
+        // if the assignment is later toggled.
+        this.initialProfileName = lastProfile;
+        migrateStartupProfileSetting(lastProfile);
         updateLoadedStateFromProfile(lastProfile);
 
         isProgrammaticChange = true;
@@ -151,16 +191,9 @@ public class AppearancePanel extends JPanel {
         newProfileBtn.addActionListener(e -> createNewProfile());
         profilePanel.add(newProfileBtn);
 
-        cloneProfileBtn = new JButton();
-        cloneProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Clone Configuration to New Profile<br><br>Creates a new profile from the current appearance, "
-                + "including unsaved changes, and selects the new profile."));
-        cloneProfileBtn.addActionListener(e -> cloneProfile());
-        profilePanel.add(cloneProfileBtn);
-
         copyProfileBtn = new JButton();
         copyProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Copy Existing Configuration to This Profile<br><br>Loads another profile's appearance into "
+                "Copy Configuration<br><br>Loads another profile's appearance into "
                 + "the current editor as unsaved changes."));
         copyProfileBtn.addActionListener(e -> copyProfile());
         profilePanel.add(copyProfileBtn);
@@ -184,6 +217,17 @@ public class AppearancePanel extends JPanel {
         saveProfileBtn.addActionListener(e -> saveCurrentProfile());
         profilePanel.add(saveProfileBtn);
 
+        // Save As (the former "Clone Configuration"): saves the current appearance
+        // to a NEW profile. Grouped immediately after Save (both are save-family
+        // actions; Save is the primary). The FILE_O (new document) glyph (vs
+        // Save's floppy) + saved color signal "save to a new destination".
+        saveAsBtn = new JButton();
+        saveAsBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Save As<br><br>Saves the current appearance, including unsaved changes, to a NEW "
+                        + "profile, and selects the new profile."));
+        saveAsBtn.addActionListener(e -> saveAsProfile());
+        profilePanel.add(saveAsBtn);
+
         reloadProfileBtn = new JButton();
         reloadProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip("Refresh<br><br>"
                 + "Refreshes the available profile list and reloads the selected profile from disk. "
@@ -198,6 +242,12 @@ public class AppearancePanel extends JPanel {
         profilePanel.add(deleteProfileBtn);
 
         helpBtn = new HelpButton();
+        // The help button is restyled on every L&F change by
+        // updateProfileButtonsUI() (ConfigurationUtils.styleProfileIconButton —
+        // standard button margin + a symmetric HoverScaleIcon grow pair), so mark
+        // it externally styled: otherwise HelpButton.updateUI() reverts it to its
+        // flat zero-margin look and the ? glyph slides under the profile selector.
+        helpBtn.setExternallyStyled(true);
         helpBtn.setToolTipText(ConfigurationUtils.profileTooltip("Help<br><br>"
                 + "Explains appearance profiles and their actions."));
         helpBtn.addActionListener(e -> showProfileHelp());
@@ -219,7 +269,31 @@ public class AppearancePanel extends JPanel {
                 loadProfile(selected);
             }
             updateProfileButtonStates();
+            updateProfileComboCollapsedStyle();
         });
+
+        // The startup-assignment check icon (the leading icon of every row, the
+        // module logging profile combo's scheme): clicking the icon zone assigns /
+        // unassigns that profile as the startup profile WITHOUT changing the
+        // selection (switching is a separate, immediate action, R5). Re-bound on
+        // every popup show to survive an L&F recreation of the combo's UI.
+        profileComboBox.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+            @Override
+            public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                bindAssignmentIconClickHandler(profileComboBox);
+                bindCollapsedComboIconToggle(profileComboBox);
+            }
+
+            @Override
+            public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) {
+            }
+
+            @Override
+            public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) {
+            }
+        });
+        bindAssignmentIconClickHandler(profileComboBox);
+        bindCollapsedComboIconToggle(profileComboBox);
 
         JScrollPane profileScrollPane = ConfigurationUtils.wrapProfileToolbarRow(profilePanel);
 
@@ -274,16 +348,81 @@ public class AppearancePanel extends JPanel {
         add(southWrapper, BorderLayout.SOUTH);
 
         loadProfiles(profileComboBox);
+        updateProfileComboCollapsedStyle();
     }
 
     private void updateProfileButtonStates() {
         if (profileComboBox == null || renameProfileBtn == null || deleteProfileBtn == null || saveProfileBtn == null) {
             return;
         }
-        boolean hasSelection = profileComboBox.getSelectedItem() != null;
-        renameProfileBtn.setEnabled(hasSelection);
-        deleteProfileBtn.setEnabled(hasSelection);
-        saveProfileBtn.setEnabled(hasSelection && hasUnsavedChanges());
+        Object selected = profileComboBox.getSelectedItem();
+        boolean hasSelection = selected != null;
+        // The (default) entry is non-mutable (R1): Rename / Delete / Save are
+        // disabled on it (Save As is always the way to persist it to a new profile).
+        boolean onDefault = hasSelection && DEFAULT_PROFILE_NAME.equals(selected);
+        renameProfileBtn.setEnabled(hasSelection && !onDefault);
+        deleteProfileBtn.setEnabled(hasSelection && !onDefault);
+        saveProfileBtn.setEnabled(hasSelection && !onDefault && hasUnsavedChanges());
+        // Copy Configuration is only available when there is at least one
+        // non-default profile to copy from.
+        if (copyProfileBtn != null) {
+            int count = 0;
+            for (int i = 0; i < profileComboBox.getItemCount(); i++) {
+                if (!DEFAULT_PROFILE_NAME.equals(profileComboBox.getItemAt(i))) {
+                    count++;
+                }
+            }
+            copyProfileBtn.setEnabled(count > 0);
+        }
+    }
+
+    /**
+     * Styles the profile combo's COLLAPSED (closed) display. FlatLaf paints the closed
+     * combo's value with the combo's own font and foreground (see
+     * {@code FlatComboBoxUI.paintCurrentValue}: it calls {@code setFont(comboBox.getFont())}
+     * and {@code setForeground(comboBox.getForeground())} on the renderer's component), so
+     * the {@link ProfileCellRenderer} font/foreground are IGNORED for the closed combo —
+     * they only drive the icon and the open dropdown. The closed combo always shows the
+     * applied (selected) profile (switching a profile applies it live), so its text is the
+     * applied (green) color; it is <b>bold</b> when that profile is the launch (init)
+     * profile and <i>italic</i> when it is the (default) baseline.
+     *
+     * <p>NOTE: setting the combo's font changes its intrinsic (preferred) width, because
+     * the 18-char prototype display value is measured with the combo's font; the geometry
+     * test therefore compares the two selectors with a shared base font.
+     */
+    private void updateProfileComboCollapsedStyle() {
+        if (profileComboBox == null) {
+            return;
+        }
+        String selected = (String) profileComboBox.getSelectedItem();
+        if (selected == null) {
+            return;
+        }
+        boolean applied = savedProfile != null && selected.equals(savedProfile.getName());
+        profileComboBox.setForeground(applied
+                ? GuiColors.getApplied()
+                : UIManager.getColor("ComboBox.foreground"));
+        // FlatLaf syncs the popup list's foreground with the combo's own foreground (the
+        // closed combo's applied color). Without this reset, EVERY non-applied dropdown row
+        // would paint green (the renderer falls back to the list's foreground for them).
+        if (boundAssignmentIconClickList != null) {
+            boundAssignmentIconClickList.setForeground(UIManager.getColor("List.foreground"));
+        }
+        boolean init = selected.equals(initialProfileName);
+        boolean isDefault = DEFAULT_PROFILE_NAME.equals(selected);
+        Font baseFont = UIManager.getFont("ComboBox.font");
+        if (baseFont == null) {
+            baseFont = profileComboBox.getFont();
+        }
+        int style = Font.PLAIN;
+        if (init) {
+            style |= Font.BOLD;
+        }
+        if (isDefault) {
+            style |= Font.ITALIC;
+        }
+        profileComboBox.setFont(style == Font.PLAIN ? baseFont : baseFont.deriveFont(style));
     }
 
     private boolean hasUnsavedChanges() {
@@ -306,9 +445,12 @@ public class AppearancePanel extends JPanel {
         if (isProgrammaticChange || savedProfile == null)
             return;
         boolean dirty = hasUnsavedChanges();
+        // The (default) profile is non-mutable (R1): Save stays disabled on it even
+        // while dirty — Save As is the way to persist its edits to a new profile.
+        boolean onDefault = DEFAULT_PROFILE_NAME.equals(savedProfile.getName());
         saveProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip("Save Profile" + (dirty ? " *" : "")
                 + "<br><br>Saves the current appearance to the selected profile."));
-        saveProfileBtn.setEnabled(dirty);
+        saveProfileBtn.setEnabled(!onDefault && dirty);
 
         // Mark tabs with an asterisk if there are unsaved changes
         boolean colorsDirty = colorSettingsPanel != null
@@ -353,28 +495,55 @@ public class AppearancePanel extends JPanel {
         }, null);
     }
 
-    private void cloneProfile() {
+    /**
+     * The name to pre-fill the "Save As" input dialog with: the currently loaded
+     * profile's name (so the user can create a variant of it, or overwrite it), or
+     * the empty string when the loaded profile is the virtual {@code (default)}
+     * baseline (reserved, cannot be saved) or there is no selection.
+     *
+     * @param selected the currently selected (loaded) profile name, or null
+     * @return the initial value for the Save As name field
+     */
+    public static String saveAsInitialName(String selected) {
+        return (selected != null && !selected.isBlank() && !DEFAULT_PROFILE_NAME.equals(selected))
+                ? selected
+                : "";
+    }
+
+    private void saveAsProfile() {
+        // Pre-fill with the currently loaded profile's name (create a variant, or
+        // overwrite it), or empty on the reserved (default) baseline.
         String name = (String) JOptionPane.showInputDialog(this, "Name for the new profile:",
-                "Clone Configuration to New Profile", JOptionPane.PLAIN_MESSAGE, null, null, "");
+                "Save As", JOptionPane.PLAIN_MESSAGE, null, null,
+                saveAsInitialName((String) profileComboBox.getSelectedItem()));
         if (name == null || name.trim().isEmpty()) {
             return;
         }
         name = name.trim();
-        if (containsProfile(name) || profileExistsInSettings(name)) {
-            JOptionPane.showMessageDialog(this, "Profile '" + name + "' already exists.",
-                    "Profile Already Exists", JOptionPane.WARNING_MESSAGE);
+        if (DEFAULT_PROFILE_NAME.equals(name)) {
+            JOptionPane.showMessageDialog(this,
+                    "The built-in (default) profile name is reserved and cannot be used.",
+                    "Action Not Allowed", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        // The name already exists: confirm overwriting it (the save-as icon,
+        // Overwrite/Cancel) before persisting the current appearance on top of it.
+        if (profileExistsInSettings(name) && !DialogUtils.confirmTwoButtons(this,
+                DialogUtils.actionIcon(FontAwesome.FILE_O, GuiColors.getSaved()),
+                "Save As",
+                "Profile '" + name + "' already exists. Do you want to overwrite it?",
+                "Overwrite", "Cancel")) {
             return;
         }
         saveProfileInternal(name, false);
     }
 
     private void copyProfile() {
-        java.util.List<String> profiles = new java.util.ArrayList<>();
-        for (int i = 0; i < profileComboBox.getItemCount(); i++) {
-            String profile = profileComboBox.getItemAt(i);
-            if (!DEFAULT_PROFILE_NAME.equals(profile)) {
-                profiles.add(profile);
-            }
+        List<String> profiles = copySourceProfiles();
+        // No profiles to copy from: the button should have been disabled,
+        // but guard defensively.
+        if (profiles.isEmpty()) {
+            return;
         }
         String current = (String) profileComboBox.getSelectedItem();
         String source = ProfileCopyDialog.show(this, profiles, current);
@@ -391,8 +560,8 @@ public class AppearancePanel extends JPanel {
                 return;
             }
         }
-        AppearanceProfile sourceProfile = profileRepository.loadProfile(source);
-        if (sourceProfile == null || !profileExistsInSettings(source)) {
+        AppearanceProfile sourceProfile = resolveCopySource(source);
+        if (sourceProfile == null) {
             JOptionPane.showMessageDialog(this, "Failed to load profile '" + source + "'.",
                     "Copy Configuration", JOptionPane.ERROR_MESSAGE);
             return;
@@ -401,6 +570,40 @@ public class AppearancePanel extends JPanel {
             applyAppearanceProfile(sourceProfile);
             updateDirtyStatus();
         });
+    }
+
+    /**
+     * The profiles the "Copy Configuration" dialog offers as a source: every
+     * entry in the main profile combo, INCLUDING the virtual (default) entry.
+     * Copying from (default) is a valid action — it resets the editor to the
+     * built-in L0 appearance — so it is not filtered out the way a plain
+     * on-disk profile list would be.
+     */
+    List<String> copySourceProfiles() {
+        List<String> profiles = new ArrayList<>();
+        for (int i = 0; i < profileComboBox.getItemCount(); i++) {
+            profiles.add(profileComboBox.getItemAt(i));
+        }
+        return profiles;
+    }
+
+    /**
+     * Resolves the profile to copy into the editor for the given source name.
+     * The virtual (default) entry has no on-disk file — it is the built-in L0
+     * baseline; every other name is a real profile loaded from disk.
+     *
+     * @param source the selected source profile name
+     * @return the profile to copy, or {@code null} when a real profile cannot be loaded
+     */
+    private AppearanceProfile resolveCopySource(String source) {
+        if (DEFAULT_PROFILE_NAME.equals(source)) {
+            return AppearanceDefaults.createDefaultProfile();
+        }
+        AppearanceProfile loaded = profileRepository.loadProfile(source);
+        if (loaded == null || !profileExistsInSettings(source)) {
+            return null;
+        }
+        return loaded;
     }
 
     private void applyAppearanceProfile(AppearanceProfile profile) {
@@ -433,8 +636,8 @@ public class AppearancePanel extends JPanel {
     private void saveCurrentProfile() {
         String selected = (String) profileComboBox.getSelectedItem();
         if (selected == null || DEFAULT_PROFILE_NAME.equals(selected)) {
-            JOptionPane.showMessageDialog(this, "The built-in Default profile cannot be overwritten. "
-                    + "Use Clone Configuration to New Profile to save a copy.",
+            JOptionPane.showMessageDialog(this, "The built-in (default) profile cannot be overwritten. "
+                    + "Use Save As to save a copy.",
                     "Action Not Allowed", JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -460,6 +663,7 @@ public class AppearancePanel extends JPanel {
             isProgrammaticChange = wasProgrammatic;
         }
         updateProfileButtonStates();
+        updateProfileComboCollapsedStyle();
     }
 
     private void refreshAndReloadProfile() {
@@ -530,9 +734,12 @@ public class AppearancePanel extends JPanel {
             // on every L&F change — repaint the CLOSED combo so its selected
             // cell reflects them.
             profileComboBox.repaint();
+            // Re-apply the collapsed text style (green + launch/default bold/italic)
+            // after the L&F change (the base font and the applied color may have changed).
+            updateProfileComboCollapsedStyle();
         }
         ConfigurationUtils.configureProfileToolbar(newProfileBtn, saveProfileBtn, null, renameProfileBtn,
-                deleteProfileBtn, null, reloadProfileBtn, resetToDefaultBtn, copyProfileBtn, cloneProfileBtn);
+                deleteProfileBtn, null, reloadProfileBtn, resetToDefaultBtn, copyProfileBtn, saveAsBtn);
         // The toolbar's help icon follows the SAME flat icon-button look as
         // every other toolbar button (the module logging profile toolbar's
         // pattern): the button-icon color, the toolbar icon size, the uniform
@@ -547,50 +754,90 @@ public class AppearancePanel extends JPanel {
     }
 
     /**
-     * Profile combo renderer: the profile currently LOADED (applied) for this
-     * appearance is painted in the applied (green) color with a leading check
-     * icon — the SAME color scheme the module logging profile combo uses —
-     * so the active profile is recognizable at a glance. The green status
-     * color stays visible even while the item is highlighted by the mouse in
-     * the open dropdown (the database/Sqlite profile combo convention): only
-     * the background follows the selection state.
+     * Profile combo renderer — every row carries a leading marker (green
+     * check-circle = the assigned startup profile, gray circle = not) followed by
+     * the profile name (with the dirty star). Four orthogonal cues let the user
+     * tell the profiles apart at a glance:
+     * <ul>
+     *   <li><b>applied</b> — the profile the running app currently shows (the
+     *       combo's selection; switching applies it live) is painted in the applied
+     *       (green) color and carries the dirty star while it has unsaved edits;</li>
+     *   <li><b>init</b> — the profile the app STARTED with (the launch profile,
+     *       {@link #initialProfileName}) is painted <b>bold</b>;</li>
+     *   <li><b>default</b> — the hardcoded {@code (default)} baseline (the code-only
+     *       virtual profile, R1) is painted <i>italic</i>;</li>
+     *   <li><b>assignment</b> — the startup pointer ({@code assignedProfileName})
+     *       is marked by the check icon only (no status color).</li>
+     * </ul>
+     * A profile that is both init and default is bold-italic. The applied (green)
+     * color stays visible even while the item is highlighted by the mouse in the
+     * open dropdown (the database/Sqlite profile combo convention): only the
+     * background follows the selection state.
      * <p>
-     * Extends {@link DefaultListCellRenderer} (the L&F-standard cell renderer)
-     * rather than a plain {@link JLabel}: the combo measures its size through
-     * this renderer, and only the standard renderer measures the L&F-standard
-     * cell size — the same reason the module logging profile combo's renderer
-     * does, so the two profile selectors keep identical sizing.
+     * Extends {@link DefaultListCellRenderer} (the L&F-standard cell renderer) so
+     * the combo measures the L&F-standard cell size — the same reason the logging
+     * profile combo's renderer does, so the two profile selectors keep identical
+     * sizing.
      */
     private final class ProfileCellRenderer extends DefaultListCellRenderer {
-        private final Icon appliedIcon = IconFontSwing.buildIcon(FontAwesome.CHECK,
+        /** The width of the clickable assignment icon zone (icon plus padding). */
+        static final int ASSIGNMENT_ICON_ZONE_WIDTH = 20;
+
+        private final Icon assignedIcon = IconFontSwing.buildIcon(FontAwesome.CHECK_CIRCLE,
                 GuiConstants.getHelpIconSize(), GuiColors.getApplied());
+        private final Icon unassignedIcon = IconFontSwing.buildIcon(FontAwesome.CIRCLE_O,
+                GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied());
 
         @Override
         public Component getListCellRendererComponent(JList<?> list, Object value,
                 int index, boolean isSelected, boolean cellHasFocus) {
+            JLabel cell = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
             String name = (String) value;
-            setIcon(null);
-            setText(name);
+            // The profile the running app currently shows (the combo's selection;
+            // switching applies it live) — the applied (green) color.
             boolean applied = name != null && savedProfile != null && name.equals(savedProfile.getName());
-            // The currently loaded profile with unsaved (editor) edits carries
-            // the trailing star — the node configuration panel's convention
-            // (the same the module logging profile combo uses).
-            if (applied && hasUnsavedChanges()) {
-                setText(name + " *");
+            // The profile the app STARTED with (the immutable launch profile) — bold.
+            boolean init = name != null && name.equals(initialProfileName);
+            boolean isDefault = DEFAULT_PROFILE_NAME.equals(name);
+            // The startup assignment (R2): a green check-circle on the assigned
+            // profile, a gray circle otherwise, shown on EVERY row (exactly like the
+            // system/node logging selector). It is the assignment marker only — the
+            // applied/init/default cues below carry the status.
+            boolean assigned = isAssignedProfile(name);
+            cell.setIcon(assigned ? assignedIcon : unassignedIcon);
+            cell.setIconTextGap(6);
+            cell.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
+            cell.setText(name + (applied && hasUnsavedChanges() ? " *" : ""));
+            // Font style: the init (launch) profile is BOLD, the (default) baseline
+            // is ITALIC, and a profile that is both is bold-italic. The list's font is
+            // used only as the family/size base; the style is always re-derived per row.
+            Font baseFont = list.getFont();
+            if (baseFont == null) {
+                baseFont = UIManager.getFont("List.font");
             }
-            if (applied) {
-                setIcon(appliedIcon);
-                setIconTextGap(4);
-                // The applied (green) status color is applied in BOTH the
-                // selected and the unselected state — it stays visible even
-                // while the item is highlighted in the open dropdown (only the
-                // background follows the selection state).
-                setForeground(GuiColors.getApplied());
-            } else {
-                setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
+            int style = Font.PLAIN;
+            if (init) {
+                style |= Font.BOLD;
             }
-            setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
-            return this;
+            if (isDefault) {
+                style |= Font.ITALIC;
+            }
+            // Derive EVERY row with deriveFont(style): it REPLACES the style, so a popup
+            // list whose font FlatLaf synced to the combo's bold (launch) font cannot leak
+            // bold onto the non-launch rows. Exactly the launch profile is bold, the
+            // (default) baseline italic, and every other row plain.
+            cell.setFont(baseFont.deriveFont(style));
+            // The applied (green) color is shown in BOTH the selected and the
+            // unselected state (it stays visible while the item is highlighted);
+            // only the background follows the selection. Non-applied rows use the L&F's
+            // default list text color — NOT list.getForeground(), which FlatLaf syncs with
+            // the combo's own (applied green) foreground and would tint EVERY row green.
+            cell.setForeground(applied
+                    ? GuiColors.getApplied()
+                    : (isSelected ? list.getSelectionForeground() : UIManager.getColor("List.foreground")));
+            cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
+            cell.setToolTipText(assignmentTooltip(name));
+            return cell;
         }
     }
 
@@ -727,9 +974,6 @@ public class AppearancePanel extends JPanel {
 
             profileRepository.saveProfile(name, profileToSave);
 
-            // Persist lastSelectedLafProfile in gui-settings.json (app-level state)
-            saveLastSelectedProfile(name);
-
             isProgrammaticChange = true;
             try {
                 updateLoadedStateFromProfile(name);
@@ -762,7 +1006,14 @@ public class AppearancePanel extends JPanel {
         }
     }
 
-    private void saveLastSelectedProfile(String name) {
+    /**
+     * Persists the startup profile assignment ({@code appearance.startupProfile})
+     * and drops the legacy root-level {@code lastSelectedLafProfile} key (there is
+     * no "last selected" concept — the assignment is the single pointer, R3).
+     *
+     * @param name the profile name to start the app with (never null)
+     */
+    private void saveStartupProfile(String name) {
         try {
             Path settingsPath = getGuiSettingsPath();
             JsonObject settings;
@@ -773,7 +1024,11 @@ public class AppearancePanel extends JPanel {
             } else {
                 settings = new JsonObject();
             }
-            settings.addProperty("lastSelectedLafProfile", name);
+            if (!settings.has("appearance") || !settings.get("appearance").isJsonObject()) {
+                settings.add("appearance", new JsonObject());
+            }
+            settings.getAsJsonObject("appearance").addProperty("startupProfile", name);
+            settings.remove("lastSelectedLafProfile");
             if (Files.notExists(settingsPath.getParent())) {
                 Files.createDirectories(settingsPath.getParent());
             }
@@ -782,31 +1037,470 @@ public class AppearancePanel extends JPanel {
                 writer.write(gson.toJson(settings));
             }
         } catch (Exception e) {
-            LOGGER.warn("Failed to persist lastSelectedLafProfile", e);
+            LOGGER.warn("Failed to persist the appearance startup profile", e);
+        }
+    }
+
+    /**
+     * Reads the effective startup profile from the app-level settings: the
+     * {@code appearance.startupProfile} assignment first, falling back to the
+     * legacy {@code lastSelectedLafProfile}, then the built-in {@code (default)}.
+     * Legacy sentinels normalize to {@code (default)}; a stale (deleted)
+     * assignment also falls back to {@code (default)}.
+     *
+     * @return the effective startup profile name (never null)
+     */
+    private String readStartupProfile() {
+        try {
+            Path settingsPath = getGuiSettingsPath();
+            if (Files.exists(settingsPath)) {
+                try (BufferedReader reader = Files.newBufferedReader(settingsPath, StandardCharsets.UTF_8)) {
+                    JsonObject settings = JsonParser.parseReader(reader).getAsJsonObject();
+                    String name = AppearanceModule.resolveStartupProfileName(settings);
+                    if (!DEFAULT_PROFILE_NAME.equals(name)
+                            && !profileRepository.getProfileDir().resolve(name + ".properties").toFile().exists()) {
+                        return DEFAULT_PROFILE_NAME; // stale assignment (profile deleted)
+                    }
+                    return name;
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Failed to read the startup appearance profile; using '{}'", DEFAULT_PROFILE_NAME, e);
+        }
+        return DEFAULT_PROFILE_NAME;
+    }
+
+    /**
+     * One-time migration of the legacy {@code lastSelectedLafProfile} key to the
+     * new {@code appearance.startupProfile} pointer (best-effort; never fatal).
+     * Writes only when the new key is absent/different or the legacy key is
+     * present, so it is effectively a single write per settings file.
+     *
+     * @param effectiveName the effective startup profile to persist
+     */
+    private void migrateStartupProfileSetting(String effectiveName) {
+        try {
+            Path settingsPath = getGuiSettingsPath();
+            if (!Files.exists(settingsPath)) {
+                return; // no settings file yet — nothing to migrate
+            }
+            JsonObject settings;
+            try (BufferedReader reader = Files.newBufferedReader(settingsPath, StandardCharsets.UTF_8)) {
+                settings = JsonParser.parseReader(reader).getAsJsonObject();
+            }
+            boolean needsWrite = false;
+            JsonObject appearanceObj = settings.has("appearance") && settings.get("appearance").isJsonObject()
+                    ? settings.getAsJsonObject("appearance") : null;
+            boolean hasCurrentKey = appearanceObj != null && appearanceObj.has("startupProfile")
+                    && appearanceObj.get("startupProfile").isJsonPrimitive()
+                    && effectiveName.equals(appearanceObj.get("startupProfile").getAsString());
+            if (!hasCurrentKey) {
+                if (appearanceObj == null) {
+                    appearanceObj = new JsonObject();
+                    settings.add("appearance", appearanceObj);
+                }
+                appearanceObj.addProperty("startupProfile", effectiveName);
+                needsWrite = true;
+            }
+            if (settings.has("lastSelectedLafProfile")) {
+                settings.remove("lastSelectedLafProfile");
+                needsWrite = true;
+            }
+            if (needsWrite) {
+                try (BufferedWriter writer = Files.newBufferedWriter(settingsPath, StandardCharsets.UTF_8)) {
+                    Gson gson = new GsonBuilder().setPrettyPrinting().create();
+                    writer.write(gson.toJson(settings));
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Failed to migrate the appearance startup profile setting", e);
+        }
+    }
+
+    /**
+     * Whether the given profile is the current startup assignment. The built-in
+     * {@code (default)} is "assigned" when no other profile is (the fallback).
+     *
+     * @param name the profile name
+     * @return true when the profile is the startup assignment
+     */
+    private boolean isAssignedProfile(String name) {
+        if (name == null) {
+            return false;
+        }
+        if (DEFAULT_PROFILE_NAME.equals(name)) {
+            return DEFAULT_PROFILE_NAME.equals(assignedProfileName);
+        }
+        return name.equals(assignedProfileName);
+    }
+
+    /**
+     * Toggles the startup assignment on the profile menu's check icon (WITHOUT
+     * changing the selection, R5): clicking a not-assigned profile assigns it;
+     * clicking the assigned profile unassigns it (back to {@code (default)}).
+     * The built-in {@code (default)} is the fallback: clicking its icon while
+     * another profile is assigned DELETES that assignment (the app then starts
+     * with {@code (default)}); clicking it while it is already the assignment is
+     * a no-op (there is nothing else to fall back to).
+     *
+     * @param profileName the profile the icon was clicked on
+     */
+    private void toggleAssignment(String profileName) {
+        if (profileName == null || profileName.isBlank()) {
+            return;
+        }
+        boolean wasAssigned = isAssignedProfile(profileName);
+        // A non-default profile: assign it, or unassign it (back to (default)).
+        // The (default) fallback: assigning it deletes the current assignment;
+        // when it is already the assignment the toggle is a no-op.
+        String newValue = wasAssigned ? DEFAULT_PROFILE_NAME : profileName;
+        if (newValue.equals(assignedProfileName)) {
+            return; // no change (e.g. clicking the already-assigned (default) fallback)
+        }
+        saveStartupProfile(newValue);
+        assignedProfileName = newValue;
+        LOGGER.info("Appearance startup profile set to '{}'", newValue);
+        if (profileComboBox != null) {
+            profileComboBox.revalidate();
+            profileComboBox.repaint();
+        }
+    }
+
+    /**
+     * The profile row tooltip: notes which status cues apply to this profile
+     * (applied = what the app shows now, init = what it started with, default =
+     * the built-in baseline) and then the assignment (check icon) hint — the icon
+     * zone toggles the startup assignment without changing the selection.
+     */
+    private String assignmentTooltip(String name) {
+        boolean applied = name != null && savedProfile != null && name.equals(savedProfile.getName());
+        boolean init = name != null && name.equals(initialProfileName);
+        boolean isDefault = DEFAULT_PROFILE_NAME.equals(name);
+        StringBuilder sb = new StringBuilder();
+        if (applied) {
+            sb.append("Applied now. ");
+        }
+        if (init) {
+            sb.append("Start profile. ");
+        }
+        if (isDefault) {
+            sb.append("Built-in (default). ");
+        }
+        sb.append(isDefault
+                ? (isAssignedProfile(name)
+                        ? "The current startup profile (no other profile is assigned)."
+                        : "Click the icon to delete the current assignment - the app then starts with the built-in (default).")
+                : (isAssignedProfile(name)
+                        ? "Starts the app. Click the icon to unassign it - the app then starts with the built-in (default)."
+                        : "Click the icon to assign this profile as the one the app starts with."));
+        return sb.toString();
+    }
+
+    /**
+     * Wires the profile menu's check-icon click handling onto the popup's list: a
+     * click inside the left icon zone toggles the startup assignment of the
+     * clicked row WITHOUT changing the profile selection (the press over the icon
+     * is CONSUMED, so the popup stays open); a click on the row's name keeps the
+     * normal selection behavior (which loads the profile, R5). The L&amp;F's UI
+     * delegate recreates the popup on a runtime Look-and-Feel change, so this is
+     * invoked on every popup show (and once from the constructor) and is a no-op
+     * while the bound list is unchanged. Package-private so tests can bind it
+     * without showing the popup (headless).
+     *
+     * @param combo the profile combo whose popup list carries the check icons
+     */
+    void bindAssignmentIconClickHandler(JComboBox<String> combo) {
+        JList<?> list = popupList(combo);
+        if (list == null) {
+            return; // the L&F does not expose a ComboPopup — the check icon is display-only
+        }
+        if (list == boundAssignmentIconClickList) {
+            return; // the popup survived (no L&F change) — already bound
+        }
+        MouseListener[] originals = list.getMouseListeners();
+        for (MouseListener original : originals) {
+            list.removeMouseListener(original);
+        }
+        MouseListener hook = new MouseListener() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                int index = assignmentIconRowIndex(list, e);
+                if (index < 0) {
+                    for (MouseListener original : originals) {
+                        original.mousePressed(e);
+                    }
+                    return; // the row's name — the normal selection behavior
+                }
+                Object element = list.getModel().getElementAt(index);
+                if (!(element instanceof String name) || name.isBlank()) {
+                    for (MouseListener original : originals) {
+                        original.mousePressed(e);
+                    }
+                    return;
+                }
+                // Toggle the assignment of THIS row only and consume the press:
+                // no selection, no popup close.
+                toggleAssignment(name);
+                list.repaint();
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (assignmentIconRowIndex(list, e) < 0) {
+                    for (MouseListener original : originals) {
+                        original.mouseReleased(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                if (assignmentIconRowIndex(list, e) < 0) {
+                    for (MouseListener original : originals) {
+                        original.mouseClicked(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                for (MouseListener original : originals) {
+                    original.mouseEntered(e);
+                }
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                for (MouseListener original : originals) {
+                    original.mouseExited(e);
+                }
+            }
+        };
+        list.addMouseListener(hook);
+        list.addMouseMotionListener(new MouseMotionAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                int index = assignmentIconRowIndex(list, e);
+                boolean overIcon = index >= 0;
+                list.setCursor(overIcon
+                        ? java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+                        : java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.DEFAULT_CURSOR));
+                if (overIcon) {
+                    Object element = list.getModel().getElementAt(index);
+                    if (element instanceof String name) {
+                        list.setToolTipText(assignmentTooltip(name));
+                        return;
+                    }
+                }
+                list.setToolTipText(null);
+            }
+        });
+        boundAssignmentIconClickAdapter = hook;
+        boundAssignmentIconClickList = list;
+    }
+
+    /**
+     * The index of the profile menu row under the point of the given event, when
+     * that point is over the row's left icon zone (the assignment check icon),
+     * else -1. A point past the icon zone keeps the normal selection behavior.
+     *
+     * @param list the profile menu's popup list
+     * @param e    the mouse event
+     * @return the row index over that row's icon, else -1
+     */
+    private static int assignmentIconRowIndex(JList<?> list, MouseEvent e) {
+        int index = list.locationToIndex(e.getPoint());
+        if (index < 0) {
+            return -1;
+        }
+        return e.getX() - list.getInsets().left > ProfileCellRenderer.ASSIGNMENT_ICON_ZONE_WIDTH
+                ? -1 : index;
+    }
+
+    /**
+     * Whether the point of the given event is over the left icon zone of the
+     * COLLAPSED profile combo (the assignment check icon on the selected row) —
+     * the same zone the popup rows use.
+     *
+     * @param combo the collapsed profile combo
+     * @param e     the mouse event
+     * @return true when the point is over the combo's left icon zone
+     */
+    private static boolean isOverCollapsedIconZone(JComboBox<?> combo, MouseEvent e) {
+        int x = e.getX() - combo.getInsets().left;
+        return x >= 0 && x <= ProfileCellRenderer.ASSIGNMENT_ICON_ZONE_WIDTH;
+    }
+
+    /**
+     * Makes the assignment check icon on the COLLAPSED profile combo clickable: a
+     * press over the left icon zone toggles the selected profile's assignment
+     * (check on / off) WITHOUT opening the dropdown, while any other press keeps
+     * the combo's normal open-dropdown behavior. Mirrors the popup's
+     * {@link #bindAssignmentIconClickHandler} but targets the combo itself. The
+     * combo's UI mouse listener is wrapped (removed and re-invoked by the hook);
+     * the previously bound hook and motion listener are removed first, and this is
+     * re-invoked on every popup show to survive an L&amp;F recreation of the combo's
+     * UI (which re-installs its own mouse listener). The hook also captures the
+     * combo's UI instance at bind time and, once a Look-and-Feel change re-installs
+     * it, stops re-invoking the captured listeners: the old UI's popup is disposed
+     * (its {@code comboBox} is null) so re-invoking them would throw, while the
+     * combo's new UI mouse listener — left in the event multicaster — opens the
+     * dropdown on its own. Package-private so tests can bind it without showing
+     * the popup (headless).
+     *
+     * @param combo the profile combo whose collapsed icon zone toggles the assignment
+     */
+    void bindCollapsedComboIconToggle(JComboBox<String> combo) {
+        if (boundCollapsedComboToggleHook != null) {
+            combo.removeMouseListener(boundCollapsedComboToggleHook);
+        }
+        if (boundCollapsedComboToggleMotion != null) {
+            combo.removeMouseMotionListener(boundCollapsedComboToggleMotion);
+        }
+        MouseListener[] originals = combo.getMouseListeners();
+        for (MouseListener original : originals) {
+            combo.removeMouseListener(original);
+        }
+        // Capture the combo's current UI so the hook can detect a later Look-and-Feel
+        // change: re-installing the combo's UI (AppearanceModule.updateAllUIs on a
+        // theme change) disposes the old combo popup, so the captured `originals`
+        // (the old UI's mouse listener) become stale — re-invoking one of them
+        // reaches the disposed popup's getDisplaySize, whose comboBox is null.
+        final javax.swing.plaf.ComponentUI uiAtBind = combo.getUI();
+        MouseListener hook = new MouseListener() {
+            /** Whether the combo still carries the UI captured at bind time (no L&F change). */
+            private boolean uiUnchanged() {
+                return combo.getUI() == uiAtBind;
+            }
+
+            @Override
+            public void mousePressed(MouseEvent e) {
+                if (isOverCollapsedIconZone(combo, e)) {
+                    String selected = (String) combo.getSelectedItem();
+                    if (selected != null && !selected.isBlank()) {
+                        toggleAssignment(selected);
+                        combo.repaint();
+                    }
+                    return; // consume the press: the dropdown stays closed
+                }
+                // After an L&F change the captured `originals` are the disposed old UI's
+                // mouse listener — re-invoking them NPEs. Do nothing instead: the
+                // combo's current UI mouse listener (in the event multicaster) opens the
+                // dropdown on its own.
+                if (!uiUnchanged()) {
+                    return;
+                }
+                for (MouseListener original : originals) {
+                    original.mousePressed(e);
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (!isOverCollapsedIconZone(combo, e) && uiUnchanged()) {
+                    for (MouseListener original : originals) {
+                        original.mouseReleased(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                if (!isOverCollapsedIconZone(combo, e) && uiUnchanged()) {
+                    for (MouseListener original : originals) {
+                        original.mouseClicked(e);
+                    }
+                }
+            }
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                if (!uiUnchanged()) {
+                    return;
+                }
+                for (MouseListener original : originals) {
+                    original.mouseEntered(e);
+                }
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                if (!uiUnchanged()) {
+                    return;
+                }
+                for (MouseListener original : originals) {
+                    original.mouseExited(e);
+                }
+            }
+        };
+        combo.addMouseListener(hook);
+        MouseMotionListener motion = new MouseMotionAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                boolean overIcon = isOverCollapsedIconZone(combo, e);
+                combo.setCursor(overIcon
+                        ? java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+                        : java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.DEFAULT_CURSOR));
+                if (overIcon) {
+                    String selected = (String) combo.getSelectedItem();
+                    combo.setToolTipText(selected != null ? assignmentTooltip(selected) : null);
+                    return;
+                }
+                combo.setToolTipText(null);
+            }
+        };
+        combo.addMouseMotionListener(motion);
+        boundCollapsedComboToggleHook = hook;
+        boundCollapsedComboToggleMotion = motion;
+    }
+
+    /**
+     * The popup list the check-icon click handler is currently bound to
+     * (package-private for tests; null while unbound).
+     *
+     * @return the bound popup list, or null
+     */
+    JList<?> getBoundAssignmentIconClickList() {
+        return boundAssignmentIconClickList;
+    }
+
+    /**
+     * The profile menu's popup list — the component the check icons are painted
+     * on. The list is owned by the L&amp;F's UI delegate (the {@code ComboPopup} the
+     * {@code BasicComboBoxUI} creates) and has no direct public access, so this
+     * reaches it through the UI delegate's accessible children (child 0 is the
+     * popup) — the same route the JDK's own {@code JComboBox} accessible context
+     * uses.
+     *
+     * @param combo the profile combo
+     * @return the popup's list, or null when the L&F does not expose a
+     *         {@code ComboPopup} as its accessible popup child
+     */
+    private static JList<?> popupList(JComboBox<?> combo) {
+        try {
+            javax.accessibility.Accessible child = combo.getUI().getAccessibleChild(combo, 0);
+            return (child instanceof javax.swing.plaf.basic.ComboPopup popup)
+                    ? popup.getList() : null;
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 
     private void loadProfiles(JComboBox<String> comboBox) {
         try {
-            for (String profileName : profileRepository.discoverProfiles()) {
-                comboBox.addItem(profileName);
+            // The virtual (default) entry is ALWAYS present (first, italic, non-mutable).
+            if (!comboHasItem(comboBox, DEFAULT_PROFILE_NAME)) {
+                comboBox.addItem(DEFAULT_PROFILE_NAME);
             }
-            // Select the last profile from gui-settings.json (app-level state)
-            Path settingsPath = getGuiSettingsPath();
-            if (Files.exists(settingsPath)) {
-                try (BufferedReader reader = Files.newBufferedReader(settingsPath, StandardCharsets.UTF_8)) {
-                    JsonObject settings = JsonParser.parseReader(reader).getAsJsonObject();
-                    if (settings.has("lastSelectedLafProfile")) {
-                        String lastSelected = settings.get("lastSelectedLafProfile").getAsString();
-                        if (LEGACY_DEFAULT_PROFILE_NAME.equals(lastSelected)
-                                && !comboHasItem(comboBox, LEGACY_DEFAULT_PROFILE_NAME)) {
-                            lastSelected = DEFAULT_PROFILE_NAME;
-                        }
-                        if (comboHasItem(comboBox, lastSelected)) {
-                            comboBox.setSelectedItem(lastSelected);
-                        }
-                    }
+            for (String profileName : profileRepository.discoverProfiles()) {
+                if (!comboHasItem(comboBox, profileName)) {
+                    comboBox.addItem(profileName);
                 }
+            }
+            // Select the startup (assigned) profile.
+            String startup = readStartupProfile();
+            if (comboHasItem(comboBox, startup)) {
+                comboBox.setSelectedItem(startup);
             }
         } catch (Exception e) {
             LOGGER.warn("Failed to load appearance profiles from disk", e);
@@ -858,20 +1552,10 @@ public class AppearancePanel extends JPanel {
 
             profileRepository.renameProfile(oldProfileName, newProfileName);
 
-            // Update lastSelectedLafProfile if it was pointing to the old name
-            Path settingsPath = getGuiSettingsPath();
-            if (Files.exists(settingsPath)) {
-                try (BufferedReader reader = Files.newBufferedReader(settingsPath, StandardCharsets.UTF_8)) {
-                    JsonObject settings = JsonParser.parseReader(reader).getAsJsonObject();
-                    if (settings.has("lastSelectedLafProfile")
-                            && settings.get("lastSelectedLafProfile").getAsString().equals(oldProfileName)) {
-                        settings.addProperty("lastSelectedLafProfile", newProfileName);
-                        try (BufferedWriter writer = Files.newBufferedWriter(settingsPath, StandardCharsets.UTF_8)) {
-                            Gson gson = new GsonBuilder().setPrettyPrinting().create();
-                            writer.write(gson.toJson(settings));
-                        }
-                    }
-                }
+            // Maintain the startup assignment pointer if it pointed to the old name.
+            if (oldProfileName.equals(assignedProfileName)) {
+                saveStartupProfile(newProfileName);
+                assignedProfileName = newProfileName;
             }
 
             updateLoadedStateFromProfile(newProfileName);
@@ -1086,7 +1770,6 @@ public class AppearancePanel extends JPanel {
         try {
             if (DEFAULT_PROFILE_NAME.equals(profileName)) {
                 resetToDefaultInternal();
-                saveLastSelectedProfile(DEFAULT_PROFILE_NAME);
                 profileComboBox.setSelectedItem(DEFAULT_PROFILE_NAME);
                 updateLoadedStateFromProfile(DEFAULT_PROFILE_NAME);
                 return;
@@ -1113,11 +1796,9 @@ public class AppearancePanel extends JPanel {
             updateLoadedStateFromProfile(profileName);
             profileComboBox.setSelectedItem(profileName);
 
-            // Persist lastSelectedLafProfile before hiding the snapshot so
-            // the selector and all other visible state belong to the same
-            // frame as the newly applied theme.
-            saveLastSelectedProfile(profileName);
-
+            // Switching does NOT change the startup assignment — only the profile
+            // menu's check icon does (D1: "switch = immediate" and "assign =
+            // startup" are orthogonal; there is no "last selected" to persist).
             FlatAnimatedLafChange.hideSnapshotWithAnimation();
             snapshotShown = false;
         } catch (IllegalArgumentException e) {
@@ -1192,8 +1873,8 @@ public class AppearancePanel extends JPanel {
 
         addProfileHelpRow(help, newProfileBtn, "New Profile",
                 "Creates a new profile initialized with the application default appearance.");
-        addProfileHelpRow(help, cloneProfileBtn, "Clone to New Profile",
-                "Creates a new profile from the current appearance, including unsaved changes.");
+        addProfileHelpRow(help, saveAsBtn, "Save As",
+                "Saves the current appearance, including unsaved changes, to a NEW profile.");
         addProfileHelpRow(help, copyProfileBtn, "Copy Configuration",
                 "Loads another profile into the current editor as unsaved changes.");
         addProfileHelpRow(help, resetToDefaultBtn, "Reset to Defaults",
@@ -1245,20 +1926,11 @@ public class AppearancePanel extends JPanel {
         try {
             profileRepository.deleteProfile(profileName);
 
-            // Update lastSelectedLafProfile if it was pointing to the deleted profile
-            Path settingsPath = getGuiSettingsPath();
-            if (Files.exists(settingsPath)) {
-                try (BufferedReader reader = Files.newBufferedReader(settingsPath, StandardCharsets.UTF_8)) {
-                    JsonObject settings = JsonParser.parseReader(reader).getAsJsonObject();
-                    if (settings.has("lastSelectedLafProfile")
-                            && settings.get("lastSelectedLafProfile").getAsString().equals(profileName)) {
-                        settings.addProperty("lastSelectedLafProfile", DEFAULT_PROFILE_NAME);
-                        try (BufferedWriter writer = Files.newBufferedWriter(settingsPath, StandardCharsets.UTF_8)) {
-                            Gson gson = new GsonBuilder().setPrettyPrinting().create();
-                            writer.write(gson.toJson(settings));
-                        }
-                    }
-                }
+            // Maintain the startup assignment pointer: deleting the assigned
+            // profile re-assigns the built-in (default) (the fallback).
+            if (profileName.equals(assignedProfileName)) {
+                saveStartupProfile(DEFAULT_PROFILE_NAME);
+                assignedProfileName = DEFAULT_PROFILE_NAME;
             }
 
             String selectedBeforeDelete = (String) profileComboBox.getSelectedItem();

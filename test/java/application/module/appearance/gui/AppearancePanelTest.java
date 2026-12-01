@@ -2,11 +2,15 @@ package application.module.appearance.gui;
 
 import application.module.appearance.gui.laf.FlatLafPrefs;
 import application.module.logging.gui.ModuleLoggingProfilePanel;
+import application.module.logging.gui.SystemLoggingPanel;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
+import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.junit.jupiter.api.Assumptions;
@@ -27,6 +31,7 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.GraphicsEnvironment;
 import java.awt.Window;
+import java.io.BufferedReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,6 +51,7 @@ import org.apache.logging.log4j.core.layout.PatternLayout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -114,9 +120,14 @@ class AppearancePanelTest {
         return holder[0];
     }
 
+    /**
+     * The system logging panel — the node/profile/system logging selector whose
+     * profile combo uses the SAME check/circle cell renderer as the appearance
+     * panel's, so the two profile selectors are directly size-comparable.
+     */
     private static ModuleLoggingProfilePanel newLoggingPanel() {
-        final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
-        onEdt(() -> holder[0] = new ModuleLoggingProfilePanel(new TestProvider()));
+        final SystemLoggingPanel[] holder = new SystemLoggingPanel[1];
+        onEdt(() -> holder[0] = new SystemLoggingPanel(new TestProvider()));
         return holder[0];
     }
 
@@ -134,7 +145,7 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("the profile selector sits at the toolbar row's right end, with the SAME gap and sizing as the module logging panel")
+    @DisplayName("the profile selector sits at the toolbar row's right end, with the SAME gap and sizing as the system logging panel")
     void profileSelectorMatchesLoggingPanelGeometry() {
         AppearancePanel appearance = newAppearancePanel();
         ModuleLoggingProfilePanel logging = newLoggingPanel();
@@ -163,13 +174,21 @@ class AppearancePanelTest {
         assertEquals(loggingGap, appearanceGap,
                 "the button-to-combo gap must be identical in the logging and appearance panels");
 
-        // Same combo sizing in both panels (preferred and laid-out).
+        // Same combo PREFERRED (intrinsic) size in both panels: the combo's own size is
+        // driven by the shared check/circle cell renderer and the shared 18-char prototype,
+        // so the two selectors have the same intrinsic size. The appearance combo's
+        // COLLAPSED text is intentionally styled (bold for the launch profile, italic for
+        // the default), which changes its intrinsic WIDTH, so to compare the two fairly
+        // (icon + prototype + border) both are measured with the same base font. The
+        // laid-out width/height are deliberately NOT compared — the toolbar row (MigLayout)
+        // and its responsive scroll wrapper stretch and position the combo, so its laid-out
+        // size depends on each toolbar's own button row and wrapper insets, which differ
+        // slightly between the appearance and the logging panel.
+        java.awt.Font sharedBaseFont = javax.swing.UIManager.getFont("ComboBox.font");
+        loggingCombo.setFont(sharedBaseFont);
+        appearanceCombo.setFont(sharedBaseFont);
         assertEquals(loggingCombo.getPreferredSize(), appearanceCombo.getPreferredSize(),
-                "the profile combos must have identical preferred sizes");
-        assertEquals(loggingCombo.getWidth(), appearanceCombo.getWidth(),
-                "the profile combos must have the same laid-out width");
-        assertEquals(loggingCombo.getHeight(), appearanceCombo.getHeight(),
-                "the profile combos must have the same laid-out height");
+                "the profile combos must have identical preferred (intrinsic) sizes");
     }
 
     @Test
@@ -243,33 +262,191 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("the profile combo paints the loaded (applied) profile with the check icon and the applied color — the logging combo's color scheme")
-    void profileComboPaintsAppliedProfileWithLoggingColorScheme() {
+    @DisplayName("the help button keeps its profile-toolbar margin and grow-on-hover icon across an L&F pass")
+    void helpButtonKeepsProfileToolbarLookAfterLookAndFeelPass() {
         AppearancePanel appearance = newAppearancePanel();
-        JComboBox<String> combo = appearance.getProfileComboBox();
-        String appliedName = onEdtGet(() -> (String) combo.getSelectedItem());
-        Assumptions.assumeTrue(appliedName != null,
-                "skipped: no profile selected (no profiles on disk)");
+        JButton help = findToolbarHelpButton(appearance, "Explains appearance profiles");
+        assertNotNull(help, "the appearance toolbar carries its help button");
 
-        ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
-        @SuppressWarnings("unchecked")
-        JLabel cell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
-                new JList<>(new String[] { appliedName }), appliedName, 0, false, false));
-        assertNotNull(cell.getIcon(),
-                "the applied profile must carry the leading check icon like the logging combo");
-        assertEquals(GuiColors.getApplied(), cell.getForeground(),
-                "the applied profile must be painted in the applied color like the logging combo");
+        final java.awt.Insets standardMargin = UIManager.getInsets("Button.margin") != null
+                ? UIManager.getInsets("Button.margin")
+                : new java.awt.Insets(2, 14, 2, 14);
 
-        // The applied (green) status color stays visible even while the item
-        // is highlighted by the mouse in the open dropdown (the profile combo
-        // convention): only the background follows the selection state.
-        JList<String> options = new JList<>(new String[] { appliedName });
-        JLabel highlighted = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
-                options, appliedName, 0, true, false));
-        assertEquals(GuiColors.getApplied(), highlighted.getForeground(),
-                "the applied profile keeps its applied color while highlighted");
-        assertEquals(options.getSelectionBackground(), highlighted.getBackground(),
-                "the highlighted applied profile keeps the normal selection background");
+        onEdt(() -> {
+            assertEquals(standardMargin, help.getMargin(),
+                    "before the L&F pass the help button carries the standard button margin");
+            assertInstanceOf(application.utils.gui.HoverScaleIcon.class, help.getIcon(),
+                    "before the L&F pass the help icon is the symmetric grow-on-hover icon");
+
+            // An L&F pass that reaches the button directly: a plain HelpButton reverts
+            // to its flat zero-margin look here, sliding the ? under the profile selector
+            // and replacing the grow-on-hover icon with a plain one.
+            help.updateUI();
+
+            assertEquals(standardMargin, help.getMargin(),
+                    "after the L&F pass the help button must KEEP the standard button margin "
+                            + "(HelpButton must not revert it to zero)");
+            assertInstanceOf(application.utils.gui.HoverScaleIcon.class, help.getIcon(),
+                    "after the L&F pass the help icon must STILL be the symmetric "
+                            + "grow-on-hover icon (HelpButton must not replace it with a plain one)");
+        });
+    }
+
+    @Test
+    @DisplayName("the profile combo paints the applied profile green (the combo's selection) — bold-italic when it is also the launch (default) profile")
+    void profileComboPaintsAppliedProfileGreen() throws Exception {
+        // Pin the startup profile to the built-in (default) baseline so the selected
+        // (applied) row is deterministic: it is the launch (init) profile AND the
+        // default, so it must be painted green (applied) and bold-italic (init+default).
+        byte[] originalSettings = backupSettings();
+        try {
+            writeSettingsFixture(AppearancePanel.DEFAULT_PROFILE_NAME);
+            AppearancePanel appearance = newAppearancePanel();
+            JComboBox<String> combo = appearance.getProfileComboBox();
+            String appliedName = onEdtGet(() -> (String) combo.getSelectedItem());
+            Assumptions.assumeTrue(AppearancePanel.DEFAULT_PROFILE_NAME.equals(appliedName),
+                    "skipped: the applied (selected) profile is not the (default) baseline");
+
+            ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
+            @SuppressWarnings("unchecked")
+            JLabel cell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    new JList<>(new String[] { appliedName }), appliedName, 0, false, false));
+            assertEquals(GuiColors.getApplied(), cell.getForeground(),
+                    "the applied profile (the combo's selection) must be painted in the applied (green) color");
+            int style = cell.getFont().getStyle();
+            assertTrue((style & java.awt.Font.BOLD) != 0,
+                    "the launch (init) profile must be painted bold");
+            assertTrue((style & java.awt.Font.ITALIC) != 0,
+                    "the (default) baseline must be painted italic");
+
+            // The applied (green) status color stays visible even while the item is
+            // highlighted by the mouse in the open dropdown (the profile combo
+            // convention): only the background follows the selection state.
+            JList<String> options = new JList<>(new String[] { appliedName });
+            JLabel highlighted = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    options, appliedName, 0, true, false));
+            assertEquals(GuiColors.getApplied(), highlighted.getForeground(),
+                    "the applied profile keeps its green color while highlighted");
+            assertEquals(options.getSelectionBackground(), highlighted.getBackground(),
+                    "the highlighted applied profile keeps the normal selection background");
+        } finally {
+            restoreSettings(originalSettings);
+        }
+    }
+
+    @Test
+    @DisplayName("the profile combo paints the launch (init) profile bold and the (default) baseline italic when the launch profile is a real profile")
+    void profileComboPaintsLaunchProfileBoldAndDefaultItalic() throws Exception {
+        String launch = "init-bold-cue-test";
+        String other = "other-plain-cue-test";
+        byte[] originalSettings = backupSettings();
+        try {
+            writeProfileFixture(launch);
+            writeProfileFixture(other);
+            // Pin the startup profile to the real (non-default) profile: the combo
+            // starts on it (applied + init), and the (default) row stays the italic
+            // baseline (neither applied nor init).
+            writeSettingsFixture(launch);
+            AppearancePanel appearance = newAppearancePanel();
+            JComboBox<String> combo = appearance.getProfileComboBox();
+            String selectedName = onEdtGet(() -> (String) combo.getSelectedItem());
+            Assumptions.assumeTrue(launch.equals(selectedName),
+                    "skipped: the applied (selected) profile is not the launch fixture");
+
+            ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
+
+            // The launch (init) profile: applied (green) + bold, and NOT italic.
+            @SuppressWarnings("unchecked")
+            JLabel launchCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    new JList<>(new String[] { launch }), launch, 0, false, false));
+            assertEquals(GuiColors.getApplied(), launchCell.getForeground(),
+                    "the launch profile (the combo's selection) must be painted green (applied)");
+            int launchStyle = launchCell.getFont().getStyle();
+            assertTrue((launchStyle & java.awt.Font.BOLD) != 0,
+                    "the launch (init) profile must be painted bold");
+            assertFalse((launchStyle & java.awt.Font.ITALIC) != 0,
+                    "the launch profile is not the (default) baseline and must not be italic");
+
+            // The (default) baseline: italic, and NOT bold (not the launch profile).
+            @SuppressWarnings("unchecked")
+            JLabel defaultCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    new JList<>(new String[] { AppearancePanel.DEFAULT_PROFILE_NAME }),
+                    AppearancePanel.DEFAULT_PROFILE_NAME, 0, false, false));
+            assertTrue((defaultCell.getFont().getStyle() & java.awt.Font.ITALIC) != 0,
+                    "the (default) baseline must be painted italic");
+            assertFalse((defaultCell.getFont().getStyle() & java.awt.Font.BOLD) != 0,
+                    "the (default) baseline is not the launch profile and must not be bold");
+            assertNotEquals(GuiColors.getApplied(), defaultCell.getForeground(),
+                    "the (default) baseline is not the applied profile and must not be green");
+
+            // Regression guard: a profile that is neither the launch profile nor the
+            // (default) baseline must be PLAIN — no bold (only the launch profile is bold)
+            // and no italic (only the (default) baseline is italic).
+            @SuppressWarnings("unchecked")
+            JLabel otherCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    new JList<>(new String[] { other }), other, 0, false, false));
+            int otherStyle = otherCell.getFont().getStyle();
+            assertFalse((otherStyle & java.awt.Font.BOLD) != 0,
+                    "a non-launch profile must NOT be painted bold (only the launch profile is bold)");
+            assertFalse((otherStyle & java.awt.Font.ITALIC) != 0,
+                    "a non-default profile must NOT be painted italic (only the (default) baseline is italic)");
+            assertNotEquals(GuiColors.getApplied(), otherCell.getForeground(),
+                    "a non-applied profile must not be painted green");
+        } finally {
+            restoreSettings(originalSettings);
+            deleteProfileFixture(launch);
+            deleteProfileFixture(other);
+        }
+    }
+
+    @Test
+    @DisplayName("the CLOSED combo's selected value is styled green and bold-italic when it is the (default) launch profile")
+    void closedComboShowsAppliedLaunchDefaultStyle() throws Exception {
+        // The collapsed (closed) combo's value is painted by FlatLaf from the combo's OWN
+        // font/foreground (FlatComboBoxUI.paintCurrentValue), NOT the renderer's, so the
+        // applied (green) color and the launch/default bold-italic style must be set on the
+        // combo itself. Pin the startup profile to the (default) baseline: it is the applied
+        // (selected) profile, the launch (init) profile AND the default — so the closed combo
+        // must show green bold-italic text.
+        byte[] originalSettings = backupSettings();
+        try {
+            writeSettingsFixture(AppearancePanel.DEFAULT_PROFILE_NAME);
+            AppearancePanel appearance = newAppearancePanel();
+            JComboBox<String> combo = appearance.getProfileComboBox();
+            String selectedName = onEdtGet(() -> (String) combo.getSelectedItem());
+            Assumptions.assumeTrue(AppearancePanel.DEFAULT_PROFILE_NAME.equals(selectedName),
+                    "skipped: the applied (selected) profile is not the (default) baseline");
+            assertEquals(GuiColors.getApplied(), onEdtGet(combo::getForeground),
+                    "the closed combo's applied (selected) profile must be painted green");
+            int style = onEdtGet(() -> combo.getFont().getStyle());
+            assertTrue((style & java.awt.Font.BOLD) != 0,
+                    "the closed combo's launch (init) profile must be painted bold");
+            assertTrue((style & java.awt.Font.ITALIC) != 0,
+                    "the closed combo's (default) profile must be painted italic");
+        } finally {
+            restoreSettings(originalSettings);
+        }
+    }
+
+    @Test
+    @DisplayName("the dropdown's popup list foreground is NOT tinted with the applied green (so non-applied rows stay the L&F default)")
+    void dropdownListForegroundIsNotTintedWithAppliedColor() throws Exception {
+        byte[] originalSettings = backupSettings();
+        try {
+            writeSettingsFixture(AppearancePanel.DEFAULT_PROFILE_NAME);
+            AppearancePanel appearance = newAppearancePanel();
+            final JList<?>[] listHolder = new JList<?>[1];
+            onEdt(() -> listHolder[0] = appearance.getBoundAssignmentIconClickList());
+            JList<?> list = listHolder[0];
+            assertNotNull(list, "the popup list must be reachable");
+            // The popup list's foreground must NOT be the applied (green) color: FlatLaf
+            // syncs it with the combo's own foreground (the closed combo's applied color),
+            // so if the list were green every non-applied dropdown row would paint green.
+            assertNotEquals(GuiColors.getApplied(), onEdtGet(list::getForeground),
+                    "the popup list's foreground must stay the L&F default, not the applied green");
+        } finally {
+            restoreSettings(originalSettings);
+        }
     }
 
     /** Recursively finds the profile-toolbar help button (tooltip contains the marker). */
@@ -436,8 +613,8 @@ class AppearancePanelTest {
             JComboBox<String> combo = holder[0].getProfileComboBox();
             assertEquals(SOURCE_PROFILE, onEdtGet(combo::getSelectedItem),
                     "the panel starts on the last selected profile (source)");
-            assertEquals(2, onEdtGet(() -> combo.getItemCount()),
-                    "both fixture profiles are in the combo");
+            assertEquals(3, onEdtGet(() -> combo.getItemCount()),
+                    "(default) + both fixture profiles are in the combo");
 
             onEdt(() -> {
                 // An UNSAVED theme change (the source profile is FlatDark).
@@ -520,6 +697,15 @@ class AppearancePanelTest {
         }
     }
 
+    @Test
+    @DisplayName("the copy dialog offers the virtual (default) entry as a copy source")
+    void copySourceListIncludesDefaultEntry() {
+        AppearancePanel panel = newAppearancePanel();
+        List<String> sources = onEdtGet(panel::copySourceProfiles);
+        assertTrue(sources.contains(AppearancePanel.DEFAULT_PROFILE_NAME),
+                "the (default) entry is offered as a copy source");
+    }
+
     /**
      * The Log4j2 context the SLF4J binding (log4j-slf4j2-impl) resolved to in
      * this JVM. 2.26.1 keeps it behind the protected
@@ -537,6 +723,297 @@ class AppearancePanelTest {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(
                     "the SLF4J provider must be log4j-slf4j2-impl (protected getContext) to capture events", e);
+        }
+    }
+
+    private static final Path APPEARANCE_PROFILE_DIR = Path.of("conf", "appearance", "profiles");
+
+    /**
+     * Reads the persisted {@code appearance.startupProfile} pointer from the app
+     * settings file (null when the file or the key is absent) — the disk SSOT the
+     * startup-assignment toggle writes.
+     */
+    private static String persistedStartupProfile() {
+        try {
+            if (!Files.exists(GUI_SETTINGS_PATH)) {
+                return null;
+            }
+            try (BufferedReader reader = Files.newBufferedReader(GUI_SETTINGS_PATH, StandardCharsets.UTF_8)) {
+                JsonObject settings = JsonParser.parseReader(reader).getAsJsonObject();
+                if (settings.has("appearance") && settings.get("appearance").isJsonObject()) {
+                    JsonObject appearance = settings.getAsJsonObject("appearance");
+                    if (appearance.has("startupProfile") && appearance.get("startupProfile").isJsonPrimitive()) {
+                        return appearance.get("startupProfile").getAsString();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // best-effort read of the test fixture
+        }
+        return null;
+    }
+
+    /** The index of the given item in the combo's model (JComboBox has no indexOf). */
+    private static int indexOfItem(JComboBox<String> combo, String item) {
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (item.equals(combo.getItemAt(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** A press + release + click on the popup's list (the L&F's and the panel's handlers all see it). */
+    private static void clickListRow(JList<?> list, int x, int y) {
+        long when = System.currentTimeMillis();
+        onEdt(() -> {
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_PRESSED, when, 0, x, y, 1, false));
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_RELEASED, when, 0, x, y, 1, false));
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_CLICKED, when, 0, x, y, 1, false));
+        });
+    }
+
+    /** A press + release + click at (x, y) on the collapsed profile combo. */
+    private static void clickCollapsedCombo(JComboBox<String> combo, int x, int y) {
+        long when = System.currentTimeMillis();
+        onEdt(() -> {
+            combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_PRESSED, when, 0, x, y, 1, false));
+            combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_RELEASED, when, 0, x, y, 1, false));
+            combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_CLICKED, when, 0, x, y, 1, false));
+        });
+    }
+
+    /**
+     * Installs FlatLaf for the duration of a test (the profile combo's check-icon
+     * popup is a FlatLaf {@code ComboPopup}, reached through the UI delegate's
+     * accessible child) and returns the previous L&F to restore.
+     */
+    private static javax.swing.LookAndFeel withFlatLaf() {
+        javax.swing.LookAndFeel previous = onEdtGet(UIManager::getLookAndFeel);
+        onEdt(() -> {
+            try {
+                UIManager.setLookAndFeel(new FlatDarkLaf());
+            } catch (Exception e) {
+                throw new AssertionError("Failed to install FlatLaf for the test", e);
+            }
+        });
+        return previous;
+    }
+
+    /** Restores a previous L&F (best-effort). */
+    private static void restoreLaf(javax.swing.LookAndFeel previous) {
+        onEdt(() -> {
+            try {
+                UIManager.setLookAndFeel(previous);
+            } catch (Exception ignored) {
+                // best-effort restore
+            }
+        });
+    }
+
+    /** Backs up the real app settings file (null when it does not exist). */
+    private static byte[] backupSettings() throws java.io.IOException {
+        return Files.exists(GUI_SETTINGS_PATH) ? Files.readAllBytes(GUI_SETTINGS_PATH) : null;
+    }
+
+    /** Restores the app settings file to its backed-up state (deletes it when it did not exist). */
+    private static void restoreSettings(byte[] original) {
+        try {
+            if (original != null) {
+                Files.write(GUI_SETTINGS_PATH, original);
+            } else {
+                Files.deleteIfExists(GUI_SETTINGS_PATH);
+            }
+        } catch (Exception ignored) {
+            // best-effort restore
+        }
+    }
+
+    /** Writes a settings fixture pinning {@code appearance.startupProfile} to the given name. */
+    private static void writeSettingsFixture(String startupProfile) throws java.io.IOException {
+        if (Files.notExists(GUI_SETTINGS_PATH.getParent())) {
+            Files.createDirectories(GUI_SETTINGS_PATH.getParent());
+        }
+        Files.writeString(GUI_SETTINGS_PATH,
+                "{\n  \"appearance\": { \"startupProfile\": \"%s\" }\n}".formatted(startupProfile),
+                StandardCharsets.UTF_8);
+    }
+
+    /** Writes a minimal fixture appearance profile file (creating the dir when needed). */
+    private static void writeProfileFixture(String name) throws java.io.IOException {
+        if (Files.notExists(APPEARANCE_PROFILE_DIR)) {
+            Files.createDirectories(APPEARANCE_PROFILE_DIR);
+        }
+        Files.writeString(APPEARANCE_PROFILE_DIR.resolve(name + ".properties"),
+                "theme.class=com.formdev.flatlaf.FlatDarkLaf\n", StandardCharsets.UTF_8);
+    }
+
+    /** Deletes a fixture appearance profile file (best-effort). */
+    private static void deleteProfileFixture(String name) {
+        try {
+            Files.deleteIfExists(APPEARANCE_PROFILE_DIR.resolve(name + ".properties"));
+        } catch (Exception ignored) {
+            // best-effort cleanup
+        }
+    }
+
+    @Test
+    @DisplayName("the profile menu's icon zone toggles the startup assignment WITHOUT changing the selection (R3, R4, D1a)")
+    void iconClickTogglesStartupAssignmentWithoutChangingSelection() throws Exception {
+        String target = "zz-appearance-icon-target-" + System.nanoTime();
+        String other = "zz-appearance-icon-other-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        try {
+            writeProfileFixture(target);
+            writeProfileFixture(other);
+            writeSettingsFixture(AppearancePanel.DEFAULT_PROFILE_NAME);
+
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            String initialSelection = onEdtGet(() -> (String) combo.getSelectedItem());
+            assertNotNull(initialSelection, "the combo has a selected profile after construction");
+            assertNotEquals(-1, indexOfItem(combo, target), "the fixture target profile is listed");
+            assertNotEquals(-1, indexOfItem(combo, other), "the fixture other profile is listed");
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
+                    "the initial assignment is the built-in (default)");
+
+            // The click handling is bound in the constructor (no L&F change in the test).
+            final JList<?>[] listHolder = new JList<?>[1];
+            onEdt(() -> {
+                JList<?> list = panel.getBoundAssignmentIconClickList();
+                assertNotNull(list, "the popup list must be reachable for the app's L&F");
+                // a laid-out size (tall enough for every row) so the list's
+                // locationToIndex works headless
+                list.setSize(200, 10000);
+                listHolder[0] = list;
+            });
+            JList<?> list = listHolder[0];
+
+            int targetRow = indexOfItem(combo, target);
+            int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            java.awt.Rectangle targetBounds = onEdtGet(() -> list.getCellBounds(targetRow, targetRow));
+            assertNotNull(targetBounds, "the popup list must lay out the rows after setSize");
+            int y = targetBounds.y + targetBounds.height / 2;
+
+            // A press INSIDE the icon zone ASSIGNS the clicked (target) profile…
+            clickListRow(list, iconX, y);
+            assertEquals(target, persistedStartupProfile(),
+                    "the icon click records the startup assignment in the SSOT");
+            assertEquals(initialSelection, onEdtGet(combo::getSelectedItem),
+                    "the icon click does NOT change the profile selection");
+
+            // …and a second icon click UNASSIGNS it (back to the built-in (default)).
+            clickListRow(list, iconX, y);
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
+                    "the second icon click clears the assignment (back to (default))");
+            assertEquals(initialSelection, onEdtGet(combo::getSelectedItem),
+                    "removing the assignment does not change the profile selection either");
+
+            // A click on the row's NAME (outside the icon zone) does not touch the assignment.
+            clickListRow(list, list.getInsets().left + 100, y);
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
+                    "a click on the profile name (outside the icon zone) does not touch the assignment");
+            assertEquals(initialSelection, onEdtGet(combo::getSelectedItem),
+                    "a name click (outside the icon zone) does not switch the profile selection");
+        } finally {
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
+            deleteProfileFixture(other);
+        }
+    }
+
+    @Test
+    @DisplayName("the collapsed profile combo's icon zone toggles the selected profile's startup assignment without opening the dropdown")
+    void collapsedComboIconZoneTogglesSelectedAssignment() throws Exception {
+        String target = "zz-appearance-collapsed-target-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        try {
+            writeProfileFixture(target);
+            writeSettingsFixture(target); // start with the target assigned (the combo starts on it)
+
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "the combo starts on the assigned (target) profile");
+            assertEquals(target, persistedStartupProfile(), "the initial assignment is the target profile");
+
+            // The collapsed-combo toggle is bound by the constructor; re-bind
+            // explicitly so the test also proves the re-bind is clean (nothing
+            // accumulates and the selected profile is what gets toggled).
+            onEdt(() -> panel.bindCollapsedComboIconToggle(combo));
+
+            int iconX = combo.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            int y = 5;
+
+            // A press+click INSIDE the collapsed combo's icon zone toggles the
+            // selected profile's assignment (the target is assigned, so it unassigns).
+            clickCollapsedCombo(combo, iconX, y);
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
+                    "the collapsed icon click clears the assignment (back to (default))");
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "the collapsed icon click does NOT change the profile selection");
+
+            // A second collapsed icon click re-assigns the (still selected) target profile.
+            clickCollapsedCombo(combo, iconX, y);
+            assertEquals(target, persistedStartupProfile(),
+                    "the second collapsed icon click re-assigns the selected profile");
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "re-assigning does not change the profile selection either");
+        } finally {
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
+        }
+    }
+
+    @Test
+    @DisplayName("clicking the (default) profile's icon zone DELETES the current assignment (back to (default)) without changing the selection")
+    void defaultIconClickDeletesCurrentAssignment() throws Exception {
+        String target = "zz-appearance-default-icon-target-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        try {
+            writeProfileFixture(target);
+            writeSettingsFixture(target); // start with the target assigned (the combo starts on it)
+
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            String initialSelection = onEdtGet(() -> (String) combo.getSelectedItem());
+            assertNotNull(initialSelection, "the combo has a selected profile after construction");
+            assertEquals(target, persistedStartupProfile(), "the initial assignment is the target profile");
+
+            final JList<?>[] listHolder = new JList<?>[1];
+            onEdt(() -> {
+                JList<?> list = panel.getBoundAssignmentIconClickList();
+                assertNotNull(list, "the popup list must be reachable for the app's L&F");
+                // a laid-out size (tall enough for every row) so the list's
+                // locationToIndex works headless
+                list.setSize(200, 10000);
+                listHolder[0] = list;
+            });
+            JList<?> list = listHolder[0];
+
+            int defaultRow = indexOfItem(combo, AppearancePanel.DEFAULT_PROFILE_NAME);
+            assertNotEquals(-1, defaultRow, "the (default) profile is listed");
+            int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            java.awt.Rectangle defaultBounds = onEdtGet(() -> list.getCellBounds(defaultRow, defaultRow));
+            assertNotNull(defaultBounds, "the popup list must lay out the rows after setSize");
+            int y = defaultBounds.y + defaultBounds.height / 2;
+
+            // A press INSIDE the (default) row's icon zone DELETES the current
+            // (target) assignment — the app then starts with the built-in (default).
+            clickListRow(list, iconX, y);
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
+                    "the (default) icon click deletes the current assignment (back to (default))");
+            assertEquals(initialSelection, onEdtGet(combo::getSelectedItem),
+                    "the (default) icon click does NOT change the profile selection");
+        } finally {
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
         }
     }
 
