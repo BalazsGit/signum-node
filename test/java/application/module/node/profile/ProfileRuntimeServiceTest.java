@@ -27,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Unit tests for {@link ProfileRuntimeService}: {@code cloneProfile} (profile file
- * creation from a minimal-override payload + logging-association clone) and
+ * Unit tests for {@link ProfileRuntimeService}: {@code saveAsProfile} (profile file
+ * creation from a minimal-override payload + logging-association copy) and
  * {@code renameProfile} (state-preserving rename chain — file + metadata moves,
  * {@code DB.Url} rewrite / SQLite data-dir move, {@code profile.json} re-pointing,
  * callback ordering, name validation).
@@ -56,56 +56,56 @@ class ProfileRuntimeServiceTest {
     }
 
     @Test
-    @DisplayName("creates the clone file with the minimal-override payload")
-    void clone_CreatesProfileFileWithOverrides() throws IOException {
+    @DisplayName("creates the profile file with the minimal-override payload")
+    void saveAs_CreatesProfileFileWithOverrides() throws IOException {
         // Arrange
         createSourceProfile();
         Properties overrides = new Properties();
         overrides.setProperty("API.Port", "9999");
 
         // Act
-        String created = ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "mainnet_clone", overrides);
+        String created = ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "mainnet_01", overrides);
 
         // Assert
-        assertEquals("mainnet_clone", created);
-        assertTrue(Files.exists(profileFile("mainnet_clone")));
-        NodeProfile clone = NodeProfileRepository.loadProfile(confRoot(), "mainnet_clone");
-        assertEquals("9999", clone.getProperties().getProperty("API.Port"));
+        assertEquals("mainnet_01", created);
+        assertTrue(Files.exists(profileFile("mainnet_01")));
+        NodeProfile result = NodeProfileRepository.loadProfile(confRoot(), "mainnet_01");
+        assertEquals("9999", result.getProperties().getProperty("API.Port"));
     }
 
     @Test
-    @DisplayName("clones the source logging association for the node module")
-    void clone_CopiesLoggingAssignment() throws IOException {
+    @DisplayName("copies the source logging association for the node module")
+    void saveAs_CopiesLoggingAssignment() throws IOException {
         // Arrange
         createSourceProfile();
         new LoggingAssignmentStore(confRoot())
                 .setAssignmentForModule("mainnet", ModuleIds.NODE, "verbose");
 
         // Act
-        ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "mainnet_clone", new Properties());
+        ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "mainnet_01", new Properties());
 
         // Assert
-        Map<String, String> assignment = new LoggingAssignmentStore(confRoot()).getAssignment("mainnet_clone");
+        Map<String, String> assignment = new LoggingAssignmentStore(confRoot()).getAssignment("mainnet_01");
         assertEquals("verbose", assignment.get(ModuleIds.NODE));
     }
 
     @Test
-    @DisplayName("leaves the clone without a logging assignment when the source has none")
-    void clone_NoSourceAssignment_NoCloneAssignment() throws IOException {
+    @DisplayName("leaves the new profile without a logging assignment when the source has none")
+    void saveAs_NoSourceAssignment_NoAssignment() throws IOException {
         // Arrange
         createSourceProfile();
 
         // Act
-        ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "mainnet_clone", new Properties());
+        ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "mainnet_01", new Properties());
 
         // Assert
-        Map<String, String> assignment = new LoggingAssignmentStore(confRoot()).getAssignment("mainnet_clone");
+        Map<String, String> assignment = new LoggingAssignmentStore(confRoot()).getAssignment("mainnet_01");
         assertFalse(assignment.containsKey(ModuleIds.NODE));
     }
 
     @Test
     @DisplayName("leaves the source profile untouched (file + logging)")
-    void clone_SourceUntouched() throws IOException {
+    void saveAs_SourceUntouched() throws IOException {
         // Arrange
         Properties sourceProps = new Properties();
         sourceProps.setProperty("P2P.Port", "8123");
@@ -114,7 +114,7 @@ class ProfileRuntimeServiceTest {
                 .setAssignmentForModule("mainnet", ModuleIds.NODE, "standard");
 
         // Act
-        ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "mainnet_clone", new Properties());
+        ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "mainnet_01", new Properties());
 
         // Assert
         NodeProfile source = NodeProfileRepository.loadProfile(confRoot(), "mainnet");
@@ -124,13 +124,13 @@ class ProfileRuntimeServiceTest {
 
     @Test
     @DisplayName("creates an empty profile when the payload is null or empty")
-    void clone_NullOrEmptyPayload_CreatesEmptyProfile() throws IOException {
+    void saveAs_NullOrEmptyPayload_CreatesEmptyProfile() throws IOException {
         // Arrange
         createSourceProfile();
 
         // Act
-        ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "empty1", null);
-        ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "empty2", new Properties());
+        ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "empty1", null);
+        ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "empty2", new Properties());
 
         // Assert
         assertTrue(NodeProfileRepository.loadProfile(confRoot(), "empty1").getProperties().isEmpty());
@@ -139,23 +139,23 @@ class ProfileRuntimeServiceTest {
 
     @Test
     @DisplayName("rejects a duplicate name")
-    void clone_DuplicateName_Throws() throws IOException {
+    void saveAs_DuplicateName_Throws() throws IOException {
         // Arrange
         createSourceProfile();
 
         // Act / Assert
         assertThrows(IllegalArgumentException.class,
-                () -> ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "mainnet", new Properties()));
+                () -> ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "mainnet", new Properties()));
     }
 
     @Test
-    @DisplayName("accepts formerly reserved names as clone targets (2-layer)")
-    void clone_FormerlyReservedName_Allowed() throws IOException {
+    @DisplayName("accepts formerly reserved names as saveAs targets (2-layer)")
+    void saveAs_FormerlyReservedName_Allowed() throws IOException {
         // Arrange
         createSourceProfile();
 
         // Act
-        ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "node-default", new Properties());
+        ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "node-default", new Properties());
 
         // Assert
         assertTrue(Files.exists(PathUtils.resolvePath(confRoot())
@@ -166,36 +166,36 @@ class ProfileRuntimeServiceTest {
 
     @Test
     @DisplayName("rejects an invalid or blank name")
-    void clone_InvalidName_Throws() throws IOException {
+    void saveAs_InvalidName_Throws() throws IOException {
         // Arrange
         createSourceProfile();
 
         // Act / Assert
         assertThrows(IllegalArgumentException.class,
-                () -> ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "bad name!", new Properties()));
+                () -> ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "bad name!", new Properties()));
         assertThrows(IllegalArgumentException.class,
-                () -> ProfileRuntimeService.cloneProfile(confRoot(), "mainnet", "   ", new Properties()));
+                () -> ProfileRuntimeService.saveAsProfile(confRoot(), "mainnet", "   ", new Properties()));
     }
 
     @Test
     @DisplayName("rejects a blank source name")
-    void clone_BlankSource_Throws() {
+    void saveAs_BlankSource_Throws() {
         // Act / Assert
         assertThrows(IllegalArgumentException.class,
-                () -> ProfileRuntimeService.cloneProfile(confRoot(), " ", "clone1", new Properties()));
+                () -> ProfileRuntimeService.saveAsProfile(confRoot(), " ", "new1", new Properties()));
     }
 
     @Test
-    @DisplayName("the name suggester continues the _cloneNN sequence for a clone-scheme source")
-    void suggester_AvoidsTakenCloneName() {
+    @DisplayName("the name suggester appends a serial number for a taken source name")
+    void suggester_AvoidsTakenSaveAsName() {
         // Arrange
-        Set<String> taken = Set.of("mainnet", "mainnet_clone");
+        Set<String> taken = Set.of("mainnet", "mainnet_01");
 
         // Act
-        String suggested = ProfileNameSuggester.nextCloneName("mainnet_clone", taken);
+        String suggested = ProfileNameSuggester.nextSaveAsName("mainnet", taken);
 
-        // Assert — bare "_clone" counts as #1, so the next free one is #2
-        assertEquals("mainnet_clone2", suggested);
+        // Assert — the next free serial number is _02
+        assertEquals("mainnet_02", suggested);
     }
 
     // ── renameProfile ───────────────────────────────────────────────────

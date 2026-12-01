@@ -101,12 +101,12 @@ class NodeConfigurationPanelWizardModeTest {
         // The wizard mode's top toolbar row carries ONLY the Copy
         // Configuration icon button (the node console tab's toolbar icon) —
         // the other profile actions do not apply while the node is created.
-        assertNotNull(findButtonByTooltip(panel, "Copy Existing Configuration to This Profile"),
+        assertNotNull(findButtonByTooltip(panel, "Copy Configuration"),
                 "wizard mode keeps the Copy Configuration icon on the top toolbar row");
         assertNull(findButtonByTooltip(panel, "New Profile"),
                 "wizard mode removes the New Profile toolbar button");
-        assertNull(findButtonByTooltip(panel, "Clone Configuration to New Profile"),
-                "wizard mode removes the Clone toolbar button");
+        assertNull(findButtonByTooltip(panel, "Save As"),
+                "wizard mode removes the Save As toolbar button");
         assertNull(findButtonByTooltip(panel, "Rename Profile"),
                 "wizard mode removes the Rename toolbar button");
         assertNull(findButtonByTooltip(panel, "Saves all unsaved changes"),

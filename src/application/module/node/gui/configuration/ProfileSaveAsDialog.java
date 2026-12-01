@@ -16,30 +16,31 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Modal "Clone Configuration" dialog of the profile-actions toolbar.
+ * Modal "Save As" dialog of the profile-actions toolbar (the former "Clone
+ * Configuration" dialog).
  * <p>
- * Shown by the Clone toolbar action. Displays the properties whose value
+ * Shown by the Save As toolbar action. Displays the properties whose value
  * differs from the application default in the <b>current (unsaved, editor)
- * effective state</b> (the minimal-override payload of the clone, computed
- * with {@link ProfileDiffCalculator}) together with a live-validated
- * new-profile name field. Create-only: the cloned profile is not started and
- * the source profile's editor state is left untouched.
+ * effective state</b> (the minimal-override payload of the new profile,
+ * computed with {@link ProfileDiffCalculator}) together with a live-validated
+ * new-profile name field. Create-only: the new profile is not started and the
+ * source profile's editor state is left untouched.
  * </p>
  */
-public final class ProfileCloneDialog {
+public final class ProfileSaveAsDialog {
 
-    private ProfileCloneDialog() {
+    private ProfileSaveAsDialog() {
         throw new UnsupportedOperationException("Utility class");
     }
 
     /**
-     * Shows the modal clone dialog.
+     * Shows the modal Save As dialog.
      *
      * @param parent            the parent component (dialogs are owned by its window)
-     * @param sourceProfileName the name of the profile being cloned (read-only)
+     * @param sourceProfileName the name of the source profile (read-only)
      * @param diffEntries       the properties that differ from the default in the
-     *                          current editor state (may be empty — the clone is
-     *                          then an empty profile)
+     *                          current editor state (may be empty — the new profile is
+     *                          then empty)
      * @param suggestedName     the pre-filled name for the new profile
      * @param takenProfileNames names already used (live validation, SSOT:
      *                          {@link NodeProfileRepository#checkProfileName})
@@ -63,7 +64,7 @@ public final class ProfileCloneDialog {
         diffArea.setWrapStyleWord(true);
         if (entries.isEmpty()) {
             diffArea.setFont(new JLabel().getFont());
-            diffArea.setText("The configuration matches the default — the clone will be an empty profile.");
+            diffArea.setText("The configuration matches the default — the new profile will be empty.");
         } else {
             // App font (family + size) — no hardcoded 12pt monospace, which
             // rendered smaller than the rest of the UI.
@@ -94,17 +95,17 @@ public final class ProfileCloneDialog {
         JLabel errorLabel = new JLabel(" ");
         errorLabel.setForeground(new Color(0xC0, 0x39, 0x2B));
 
-        JButton cloneBtn = new JButton("Clone",
-                IconFontSwing.buildIcon(FontAwesome.FILES_O, GuiConstants.getHelpIconSize(),
-                        GuiColors.getButtonIcon()));
-        cloneBtn.setEnabled(false);
+        JButton saveAsBtn = new JButton("Save As",
+                IconFontSwing.buildIcon(FontAwesome.FILE_O, GuiConstants.getHelpIconSize(),
+                        GuiColors.getSaved()));
+        saveAsBtn.setEnabled(false);
         JButton cancelBtn = new JButton("Cancel");
 
         Runnable validation = () -> {
             String error = NodeProfileRepository.checkProfileName(
                     nameField.getText().trim(), takenProfileNames);
             errorLabel.setText(error != null ? error : " ");
-            cloneBtn.setEnabled(error == null);
+            saveAsBtn.setEnabled(error == null);
         };
         nameField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             @Override
@@ -124,9 +125,9 @@ public final class ProfileCloneDialog {
         });
 
         JPanel content = new JPanel(new MigLayout("insets 15, wrap 1, fillx", "[grow]", "[]"));
-        content.add(new JLabel(IconFontSwing.buildIcon(FontAwesome.FILES_O, 32, GuiColors.getButtonIcon())));
+        content.add(new JLabel(IconFontSwing.buildIcon(FontAwesome.FILE_O, 32, GuiColors.getSaved())));
         // Plain bold title (app font + bold) instead of an <h2> HTML heading.
-        JLabel titleLabel = new JLabel("Clone Configuration");
+        JLabel titleLabel = new JLabel("Save As");
         titleLabel.setFont(GuiFontManager.getBoldDefaultFont());
         content.add(titleLabel);
         content.add(new JLabel("Source profile:"));
@@ -138,23 +139,23 @@ public final class ProfileCloneDialog {
         // Plain info text at the app font size (no <small> tag, which rendered
         // at 0.83x the base size).
         content.add(new JLabel(
-                "The cloned profile keeps the source's ports and database settings as-is. "
+                "The new profile keeps the source's ports and database settings as-is. "
                         + "Starting both profiles at the same time may be rejected by the "
                         + "resource-conflict protection."),
                 "gaptop 10");
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        buttons.add(cloneBtn);
+        buttons.add(saveAsBtn);
         buttons.add(cancelBtn);
         content.add(buttons, "gaptop 15");
 
-        JDialog dialog = new JDialog(owner, "Clone Configuration",
+        JDialog dialog = new JDialog(owner, "Save As",
                 Dialog.ModalityType.APPLICATION_MODAL);
         // Every dialog text uses the application's current font (family + size).
         GuiFontManager.applyFontToTree(dialog, UIManager.getFont("Label.font"));
         dialog.getContentPane().add(content);
         dialog.pack();
         dialog.setLocationRelativeTo(owner);
-        dialog.getRootPane().setDefaultButton(cloneBtn);
+        dialog.getRootPane().setDefaultButton(saveAsBtn);
         // Enter confirms (default button, only when the name is valid);
         // Escape cancels (codebase pattern).
         ((JComponent) dialog.getContentPane()).registerKeyboardAction(
@@ -162,7 +163,7 @@ public final class ProfileCloneDialog {
                 KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0, false),
                 JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
 
-        cloneBtn.addActionListener(e -> {
+        saveAsBtn.addActionListener(e -> {
             String name = nameField.getText().trim();
             if (NodeProfileRepository.checkProfileName(name, takenProfileNames) == null) {
                 confirmedName[0] = name;

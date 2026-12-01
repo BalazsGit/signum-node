@@ -26,7 +26,13 @@ public enum ProfileActionIcon {
     REFRESH_PROFILES(fontAwesome(FontAwesome.REFRESH), GuiColors::getButtonIcon),
     RESET_PROFILE_TO_DEFAULTS(fontAwesome(FontAwesome.UNDO), GuiColors::getButtonIcon),
     COPY_PROFILE(fontAwesome(FontAwesome.CLIPBOARD), GuiColors::getButtonIcon),
-    CLONE_PROFILE(fontAwesome(FontAwesome.FILES_O), GuiColors::getButtonIcon);
+    /**
+     * "Save As" (the former "Clone Configuration"): saves the editor's current
+     * values to a NEW profile. The {@code FILE_O} (new document) glyph —
+     * distinct from Save's floppy ({@code FLOPPY_O}) — plus the shared saved
+     * color signal "save to a new destination" (a save-family action).
+     */
+    SAVE_AS_PROFILE(fontAwesome(FontAwesome.FILE_O), GuiColors::getSaved);
 
     private final IconFactory iconFactory;
     private final Supplier<Color> colorSupplier;

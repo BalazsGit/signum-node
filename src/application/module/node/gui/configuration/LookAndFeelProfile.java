@@ -90,11 +90,11 @@ public class LookAndFeelProfile {
     }
 
     public LookAndFeelProfile copy(String newName) {
-        LookAndFeelProfile clone = new LookAndFeelProfile(newName);
-        clone.setThemeClassName(this.themeClassName);
-        clone.setGlobalFont(this.globalFont);
-        clone.setConsoleFont(this.consoleFont);
-        clone.setColorOverrides(this.colorOverrides);
-        return clone;
+        LookAndFeelProfile copy = new LookAndFeelProfile(newName);
+        copy.setThemeClassName(this.themeClassName);
+        copy.setGlobalFont(this.globalFont);
+        copy.setConsoleFont(this.consoleFont);
+        copy.setColorOverrides(this.colorOverrides);
+        return copy;
     }
 }

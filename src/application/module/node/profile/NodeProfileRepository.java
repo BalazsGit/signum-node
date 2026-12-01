@@ -107,7 +107,7 @@ public final class NodeProfileRepository {
      * {@link #createProfile} and {@link #renameProfile} enforce) plus its
      * availability in the given set of taken names.
      * <p>
-     * Single source of truth for GUI live validation (e.g. the clone dialog's
+     * Single source of truth for GUI live validation (e.g. the Save As dialog's
      * name field): returns a human-readable error message, or {@code null}
      * when the name is valid and not taken.
      * </p>

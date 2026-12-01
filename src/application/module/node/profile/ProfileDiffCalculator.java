@@ -12,7 +12,7 @@ import java.util.TreeMap;
  * Pure, GUI-free diff computation for node configuration profiles.
  * <p>
  * SSOT for "what differs from the application default" — the same question the
- * configuration panel asks for its unsaved-change report and the clone action
+ * configuration panel asks for its unsaved-change report and the Save As action
  * asks when building the minimal override file of a new profile.
  * </p>
  * <p>
@@ -128,7 +128,7 @@ public final class ProfileDiffCalculator {
 
     /**
      * Builds a minimal-override {@link Properties} from a diff list — the exact
-     * payload a cloned profile file is created with.
+     * payload a Save As profile file is created with.
      *
      * @param entries the diff entries (typically from {@link #diffAgainstDefault})
      * @return a new {@link Properties} containing exactly the entry key/values

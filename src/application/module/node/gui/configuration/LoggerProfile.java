@@ -67,8 +67,8 @@ public class LoggerProfile {
     }
 
     public LoggerProfile copy(String newName) {
-        LoggerProfile clone = new LoggerProfile(newName);
-        clone.setProperties(this.properties);
-        return clone;
+        LoggerProfile copy = new LoggerProfile(newName);
+        copy.setProperties(this.properties);
+        return copy;
     }
 }

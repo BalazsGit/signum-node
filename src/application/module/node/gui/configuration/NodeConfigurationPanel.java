@@ -286,8 +286,23 @@ public class NodeConfigurationPanel extends JPanel {
     private JButton renameProfileBtn;
     private JButton deleteProfileBtn;
     private JButton copyProfileDataBtn;
-    private JButton cloneProfileBtn;
+    private JButton saveAsBtn;
     private JButton resetToDefaultBtn;
+    /**
+     * The "Reset to Saved" toolbar button: restores every editor control to the
+     * loaded profile's SAVED (on-disk) baseline, discarding unsaved changes.
+     * Yellow (the Saved state color) with the {@code FontAwesome.HDD_O} disk
+     * glyph — the icon signals the baseline it loads (the module logging
+     * panels' baseline-reset pattern).
+     */
+    private JButton resetSavedBtn;
+    /**
+     * The "Reset to Applied" toolbar button: restores every editor control to
+     * the APPLIED (running) baseline — the configuration the node runs with.
+     * Green (the Applied state color) with the {@code FontAwesome.DOWNLOAD}
+     * glyph. Inactive while every value already matches the applied baseline.
+     */
+    private JButton resetAppliedBtn;
     private JButton reloadProfileBtn;
     private String runningProfileName;
     private String loadedProfileName;
@@ -534,19 +549,9 @@ public class NodeConfigurationPanel extends JPanel {
             profilePanel.add(newProfileBtn);
         }
 
-        cloneProfileBtn = new JButton();
-        cloneProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Clone Configuration to New Profile<br><br>Creates a new profile from this editor's "
-                        + "current configuration, including unsaved changes. The existing profile is not changed, "
-                        + "and the new profile is not started."));
-        cloneProfileBtn.addActionListener(e -> runProfileAction("Clone Configuration", this::cloneProfile));
-        if (!wizardMode) {
-            profilePanel.add(cloneProfileBtn);
-        }
-
         copyProfileDataBtn = new JButton();
         copyProfileDataBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Copy Existing Configuration to This Profile<br><br>Selects another node profile and "
+                "Copy Configuration<br><br>Selects another node profile and "
                         + "loads its configuration into this editor. This replaces the current editor values; "
                         + "unsaved changes are discarded after confirmation. Use Save to write the copied "
                         + "configuration to this profile."));
@@ -562,6 +567,35 @@ public class NodeConfigurationPanel extends JPanel {
                         + "into the current editor (unsaved). Press Save to persist."));
         resetToDefaultBtn.addActionListener(e -> resetToDefaults());
         profilePanel.add(resetToDefaultBtn);
+
+        // The two baseline reset buttons sit next to "Reset to Default": each
+        // restores the editor from one specific baseline — the saved on-disk
+        // content (the disk glyph) or the running applied configuration (the
+        // download glyph). The icon + color deliberately match that baseline's
+        // state color, so the glyph alone signals which baseline it loads (the
+        // module logging panels' baseline-reset pattern). Like the other profile
+        // actions, they are hidden in wizard mode (the profile file and the
+        // running baseline do not exist yet while the node is created).
+        resetSavedBtn = new JButton();
+        resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Discards unsaved changes, restoring every value to the "
+                        + "profile's saved (on-disk) configuration. Does not save or apply.<br>"
+                        + "Active only while there are unsaved changes."));
+        resetSavedBtn.setEnabled(false);
+        resetSavedBtn.addActionListener(e -> runProfileAction("Reset to Saved", this::resetFromSaved));
+
+        resetAppliedBtn = new JButton();
+        resetAppliedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Applied<br><br>Restores every value to the applied (running) "
+                        + "configuration — the one the node currently runs with. Does not save "
+                        + "or apply.<br>Active only while a value differs from the applied "
+                        + "baseline."));
+        resetAppliedBtn.setEnabled(false);
+        resetAppliedBtn.addActionListener(e -> runProfileAction("Reset to Applied", this::resetFromApplied));
+        if (!wizardMode) {
+            profilePanel.add(resetSavedBtn);
+            profilePanel.add(resetAppliedBtn);
+        }
 
         renameProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
                 "Rename Profile<br><br>Renames this node profile and its data paths. If the node is "
@@ -581,6 +615,20 @@ public class NodeConfigurationPanel extends JPanel {
         saveBtn.addActionListener(e -> runProfileAction("Save", this::saveProfile));
         if (!wizardMode) {
             profilePanel.add(saveBtn);
+        }
+
+        // Save As (the former "Clone Configuration"): saves the editor's current
+        // values to a NEW profile. Grouped immediately after Save (both are
+        // save-family actions; Save is the primary). The FILE_O (new document)
+        // glyph (vs Save's floppy) + saved color signal "save to a new destination".
+        saveAsBtn = new JButton();
+        saveAsBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Save As<br><br>Saves this editor's current configuration, including unsaved "
+                        + "changes, to a NEW profile. The existing profile is not changed, and the new "
+                        + "profile is not started."));
+        saveAsBtn.addActionListener(e -> runProfileAction("Save As", this::saveAsProfile));
+        if (!wizardMode) {
+            profilePanel.add(saveAsBtn);
         }
 
         applyBtn.setToolTipText(ConfigurationUtils.profileTooltip(
@@ -1139,7 +1187,7 @@ public class NodeConfigurationPanel extends JPanel {
     private void updateProfileButtonsUI() {
         ConfigurationUtils.configureProfileToolbar(newProfileBtn, saveBtn, applyBtn, renameProfileBtn,
                 deleteProfileBtn, reloadProfileBtn, null, resetToDefaultBtn,
-                copyProfileDataBtn, cloneProfileBtn);
+                copyProfileDataBtn, saveAsBtn);
         float iconSize = GuiConstants.getToolBarIconSize();
         // Reload is node-config's "refresh" action (re-read from disk), so it
         // carries the REFRESH glyph — the same icon the other panels' refresh
@@ -1151,6 +1199,10 @@ public class NodeConfigurationPanel extends JPanel {
         // save-then-apply flow instead of two identical floppy icons.
         ConfigurationUtils.styleProfileIconButton(saveBtn, FontAwesome.FLOPPY_O, GuiColors.getSaved(), iconSize);
         ConfigurationUtils.styleProfileIconButton(applyBtn, FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), iconSize);
+        // The two baseline reset buttons carry the state color of the baseline
+        // they load (the disk glyph for saved, the download glyph for applied).
+        ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(), iconSize);
+        ConfigurationUtils.styleProfileIconButton(resetAppliedBtn, FontAwesome.DOWNLOAD, GuiColors.getApplied(), iconSize);
         // The help button keeps the same flat toolbar style (size, border) as
         // the other profile-action buttons.
         ConfigurationUtils.styleProfileIconButton(helpBtn, FontAwesome.QUESTION_CIRCLE, GuiColors.getButtonIcon(),
@@ -2545,6 +2597,11 @@ public class NodeConfigurationPanel extends JPanel {
         List<String> profiles = ConfigurationUtils.fetchProfileNames(
                 ConfigurationUtils.getNodeProfilesDir(), null).stream()
                         .collect(Collectors.toList());
+        // No profiles to copy from: the button should have been disabled,
+        // but guard defensively.
+        if (profiles.isEmpty()) {
+            return;
+        }
         String source = ProfileCopyDialog.show(this, profiles, selected);
         if (source == null || source.trim().isEmpty()) {
             return;
@@ -2587,16 +2644,17 @@ public class NodeConfigurationPanel extends JPanel {
     }
 
     /**
-     * Clone toolbar action: opens the "Clone Configuration" dialog and creates a
-     * <b>new</b> profile from the current (unsaved, editor) effective state.
+     * Save As toolbar action (the former "Clone Configuration"): opens the
+     * "Save As" dialog and creates a <b>new</b> profile from the current
+     * (unsaved, editor) effective state.
      * <p>
      * Only the values that differ from the application default are copied
      * (minimal-override file, consistent with the profile design). Create-only
-     * semantics: the clone is not started, the source profile's editor state is
-     * left untouched (unsaved changes are preserved), and the clone keeps the
-     * source's ports and database settings as-is.
+     * semantics: the new profile is not started, the source profile's editor
+     * state is left untouched (unsaved changes are preserved), and the new
+     * profile keeps the source's ports and database settings as-is.
      */
-    private void cloneProfile() {
+    private void saveAsProfile() {
         String source = loadedProfileName;
         if (source == null || source.trim().isEmpty()) {
             return;
@@ -2626,14 +2684,14 @@ public class NodeConfigurationPanel extends JPanel {
             }
 
             Set<String> taken = new HashSet<>(NodeProfileRepository.listProfiles());
-            String suggested = ProfileNameSuggester.nextCloneName(source, taken);
-            newName = ProfileCloneDialog.show(this, source, labeled, suggested, taken);
+            String suggested = ProfileNameSuggester.nextSaveAsName(source, taken);
+            newName = ProfileSaveAsDialog.show(this, source, labeled, suggested, taken);
         } catch (Exception e) {
             // Never leave the user with a silent no-op: any failure while
             // preparing the dialog (or the dialog itself) is surfaced and
             // logged explicitly instead of dying inside the button listener.
-            nodeContextLogger().error("Failed to open the clone dialog for profile '{}'", source, e);
-            JOptionPane.showMessageDialog(this, "Error opening the clone dialog: " + e.getMessage(),
+            nodeContextLogger().error("Failed to open the Save As dialog for profile '{}'", source, e);
+            JOptionPane.showMessageDialog(this, "Error opening the Save As dialog: " + e.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
             return;
         }
@@ -2643,18 +2701,18 @@ public class NodeConfigurationPanel extends JPanel {
 
         try {
             // Creation chain (SSOT: ProfileRuntimeService): profile file from the
-            // minimal-override payload + logging-association clone.
-            String created = ProfileRuntimeService.cloneProfile(source, newName,
+            // minimal-override payload + logging-association copy.
+            String created = ProfileRuntimeService.saveAsProfile(source, newName,
                     ProfileDiffCalculator.toProperties(labeled));
             // Tab registration: adds the new profile tab and selects it
             // (idempotent; safe no-op when the Node GUI has not been created).
             NodeModule.getInstance().openProfileConfiguration(created);
             JOptionPane.showMessageDialog(this,
-                    "Profile '" + created + "' was created as a clone of '" + source + "'.",
-                    "Clone Configuration", JOptionPane.INFORMATION_MESSAGE);
+                    "Profile '" + created + "' was created from '" + source + "'.",
+                    "Save As", JOptionPane.INFORMATION_MESSAGE);
         } catch (IllegalArgumentException | IOException e) {
-            nodeContextLogger().error("Failed to clone profile '{}' -> '{}'", source, newName, e);
-            JOptionPane.showMessageDialog(this, "Error cloning profile: " + e.getMessage(), "Error",
+            nodeContextLogger().error("Save As failed: profile '{}' -> '{}'", source, newName, e);
+            JOptionPane.showMessageDialog(this, "Error in Save As: " + e.getMessage(), "Error",
                     JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -2819,15 +2877,64 @@ public class NodeConfigurationPanel extends JPanel {
                 "Reset to Defaults", JOptionPane.INFORMATION_MESSAGE);
     }
 
+    /**
+     * The "Reset to Saved" toolbar action: restores every editor control to the
+     * loaded profile's SAVED (on-disk) baseline — discarding any unsaved
+     * changes. It only touches the editor: it does NOT save, apply, or change
+     * the applied baseline. After it runs the editor is clean (no unsaved
+     * changes) and every row reads against the saved baseline.
+     */
+    private void resetFromSaved() {
+        if (savedProfile == null) {
+            return;
+        }
+        isProgrammaticChange = true;
+        try {
+            updateUIFromProperties(copyProperties(savedProfile.getProperties()));
+            loadProfileLinks(loadedProfileName);
+            updateDirtyStatus();
+            refreshUIColors();
+        } finally {
+            isProgrammaticChange = false;
+        }
+    }
+
+    /**
+     * The "Reset to Applied" toolbar action: restores every editor control to
+     * the APPLIED (running) baseline — the configuration the node currently
+     * runs with. It only touches the editor: it does NOT save, apply, or change
+     * the applied baseline. Values that differ from the saved configuration show
+     * up as unsaved changes (press Save to persist them).
+     */
+    private void resetFromApplied() {
+        if (appliedProfile == null) {
+            return;
+        }
+        isProgrammaticChange = true;
+        try {
+            updateUIFromProperties(copyProperties(appliedProfile.getProperties()));
+            loadProfileLinks(loadedProfileName);
+            updateDirtyStatus();
+            refreshUIColors();
+        } finally {
+            isProgrammaticChange = false;
+        }
+    }
+
     private void updateProfileButtonStates() {
-        String selected = loadedProfileName;
-        boolean isReadOnly = Signum.NODE_SUBFOLDER.equals(selected)
-                || (Signum.NODE_SUBFOLDER + "-default").equals(selected);
+        boolean isReadOnly = isReadOnlyProfile();
         saveBtn.setEnabled(overallDirty && !isReadOnly);
         applyBtn.setEnabled(!isReadOnly && hasSavedNotAppliedChanges());
         renameProfileBtn.setEnabled(!isReadOnly);
         deleteProfileBtn.setEnabled(!isReadOnly);
-        cloneProfileBtn.setEnabled(!isReadOnly);
+        saveAsBtn.setEnabled(!isReadOnly);
+        // Copy Configuration is only available when there is at least one profile
+        // to copy from (an empty profiles directory means no source).
+        if (copyProfileDataBtn != null) {
+            List<String> profiles = ConfigurationUtils.fetchProfileNames(
+                    ConfigurationUtils.getNodeProfilesDir(), null);
+            copyProfileDataBtn.setEnabled(!isReadOnly && !profiles.isEmpty());
+        }
     }
 
     /**
@@ -2928,8 +3035,8 @@ public class NodeConfigurationPanel extends JPanel {
      */
     private void setProfileActionButtonsEnabled(boolean enabled) {
         for (JButton button : new JButton[] { newProfileBtn, saveBtn, applyBtn, renameProfileBtn,
-                deleteProfileBtn, copyProfileDataBtn, cloneProfileBtn, resetToDefaultBtn,
-                reloadProfileBtn, helpBtn }) {
+                deleteProfileBtn, copyProfileDataBtn, saveAsBtn, resetToDefaultBtn, resetSavedBtn,
+                resetAppliedBtn, reloadProfileBtn, helpBtn }) {
             if (button != null) {
                 button.setEnabled(enabled);
             }
@@ -3067,13 +3174,20 @@ public class NodeConfigurationPanel extends JPanel {
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Defaults",
                 "Copies the application's hardcoded default values into the current editor "
                         + "(unsaved). Press Save to persist the reset values to this profile."));
+        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
+                "Discards unsaved changes, restoring every value to the profile's saved (on-disk) "
+                        + "configuration. Does not save or apply. Active only while there are "
+                        + "unsaved changes."));
+        content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
+                "Restores every value to the applied (running) configuration — the one the node "
+                        + "currently runs with. Does not save or apply. Active only while a value "
+                        + "differs from the applied baseline."));
         content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
                 "Opens a dialog to copy another profile's configuration into the editor of the "
                         + "current profile. The copied values become unsaved changes you can "
                         + "adjust before saving."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILES_O, iconColor, "Clone Configuration",
-                "Creates a new profile from the current (unsaved, editor) effective state; the "
-                        + "source profile is left untouched."));
+        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
+                "Saves the editor's current values to a NEW profile; the source profile is left untouched."));
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Reload Configuration",
                 "Reloads the current profile file from disk (e.g. after external edits), discarding "
                         + "any unsaved changes in the UI."));
@@ -3228,6 +3342,17 @@ public class NodeConfigurationPanel extends JPanel {
                         + "and restarts the node so they take effect.<br>"
                         + "Active only while there are saved, not yet applied changes."));
         applyBtn.setEnabled(savedNotApplied);
+        // The two baseline reset buttons follow their usefulness: "Reset to
+        // Saved" discards unsaved changes (meaningful only while there is
+        // something to discard); "Reset to Applied" restores the running
+        // baseline (meaningful only while some value diverges from it). Both
+        // stay disabled for the read-only system template.
+        if (resetSavedBtn != null) {
+            resetSavedBtn.setEnabled(!isReadOnlyProfile() && hasUnsavedChanges());
+        }
+        if (resetAppliedBtn != null) {
+            resetAppliedBtn.setEnabled(!isReadOnlyProfile() && hasNonAppliedChanges());
+        }
         this.overallDirty = overallDirty;
 
         // The Save button is an icon-only toolbar button: its size is uniform
@@ -3266,6 +3391,38 @@ public class NodeConfigurationPanel extends JPanel {
             String saved = savedProfile.getProperty(key, "");
             String applied = appliedProfile.getProperty(key, "");
             if (!saved.trim().equals(applied.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the loaded profile is a read-only system template (the {@code node}
+     * or {@code node-default} profile) — the one that cannot be saved, renamed,
+     * deleted or reset.
+     */
+    private boolean isReadOnlyProfile() {
+        String selected = loadedProfileName;
+        return Signum.NODE_SUBFOLDER.equals(selected)
+                || (Signum.NODE_SUBFOLDER + "-default").equals(selected);
+    }
+
+    /**
+     * Whether any editor value diverges from the APPLIED (running) baseline —
+     * i.e. some row is not applied on the applied axis (its state is
+     * {@link ValueStatus#SAVED} or {@link ValueStatus#UNSAVED}), so there is a
+     * value to restore from the running baseline. Reuses the same per-row state
+     * resolution ({@link #rowStatus}) the color coding uses, so the button's
+     * enablement can never disagree with the row colors.
+     */
+    private boolean hasNonAppliedChanges() {
+        if (appliedProfile == null) {
+            return false;
+        }
+        for (PropertyRow row : allPropertyRows) {
+            ValueStatus status = rowStatus(row);
+            if (status == ValueStatus.SAVED || status == ValueStatus.UNSAVED) {
                 return true;
             }
         }
@@ -4730,7 +4887,7 @@ public class NodeConfigurationPanel extends JPanel {
     /**
      * The effective "Default" baseline of a property: the hardcoded L0 default —
      * the SSOT is {@link EffectiveNodeProps#baselineValue}. Every row state, the
-     * reset-to-defaults action and the clone diff run against this baseline,
+     * reset-to-defaults action and the Save As diff run against this baseline,
      * so a profile file only ever needs to store the overrides.
      */
     private String getSafeDefault(Prop<?> prop) {

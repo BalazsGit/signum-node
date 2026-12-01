@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for {@link ProfileDiffCalculator} — the pure "what differs from the
- * default" SSOT used by the clone action and the unsaved-change reports.
+ * default" SSOT used by the Save As action and the unsaved-change reports.
  */
 @DisplayName("ProfileDiffCalculator Tests")
 class ProfileDiffCalculatorTest {

@@ -19,7 +19,7 @@ import java.awt.Dimension;
 
 /**
  * The single renderer for the profile-action confirmation popups (New / Save / Apply /
- * Rename / Delete / Reload / Copy / Clone) across the node configuration, logging, module
+ * Rename / Delete / Reload / Copy / Save As) across the node configuration, logging, module
  * logging and appearance panels.
  *
  * <p>Two rules keep every one of these popups identical:
@@ -203,5 +203,35 @@ public final class DialogUtils {
                                        Component extra) {
         return confirm(owner, icon, title, message, JOptionPane.YES_NO_OPTION, null, extra)
                 == JOptionPane.YES_OPTION;
+    }
+
+    /**
+     * Shows a modal confirmation popup with two explicit button labels (e.g.
+     * "Overwrite" / "Cancel") in the same profile-action pattern as {@link #confirm}:
+     * the message wraps within {@link #CONTENT_WIDTH} and the message icon is the
+     * triggering button's glyph (build it with {@link #actionIcon}).
+     *
+     * @param owner       the owner component (any component; its enclosing window is used)
+     * @param icon        the message icon — build it with {@link #actionIcon}; may be null
+     * @param title       the window title
+     * @param message     the plain-text message
+     * @param affirmative the affirmative button label (e.g. "Overwrite")
+     * @param negative    the negative button label (e.g. "Cancel")
+     * @return true when the user clicked the affirmative button, false otherwise
+     */
+    public static boolean confirmTwoButtons(Component owner, Icon icon, String title, String message,
+                                            String affirmative, String negative) {
+        Component messageComponent = composeMessageArea(message, null);
+        if (icon != null) {
+            messageComponent = withLeadingIcon(icon, messageComponent);
+        }
+        JOptionPane pane = new JOptionPane(messageComponent, JOptionPane.PLAIN_MESSAGE, JOptionPane.DEFAULT_OPTION);
+        pane.setOptions(new Object[] { affirmative, negative });
+        JDialog dialog = pane.createDialog(owner, title);
+        dialog.setResizable(false);
+        dialog.setVisible(true);
+        Object value = pane.getValue();
+        dialog.dispose();
+        return affirmative.equals(value);
     }
 }

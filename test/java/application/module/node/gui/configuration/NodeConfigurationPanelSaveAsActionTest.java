@@ -34,26 +34,26 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression test for the Clone Configuration toolbar action of
- * {@link NodeConfigurationPanel}: clicking the clone button must open the
- * modal "Clone Configuration" dialog (a reported bug was that no dialog
- * appeared at all).
+ * Regression test for the Save As toolbar action of
+ * {@link NodeConfigurationPanel} (the former "Clone Configuration"): clicking
+ * the Save As button must open the modal "Save As" dialog (a reported bug was
+ * that no dialog appeared at all).
  * <p>
  * The panel builds its UI asynchronously after the constructor returns, so
- * the test polls for the (private) clone button on the EDT. A repeating
+ * the test polls for the (private) Save As button on the EDT. A repeating
  * Swing timer auto-cancels the modal dialog as soon as it is showing — the
  * modal event pump keeps firing Swing timers, so {@code show()} returns
  * without any user input.
  * </p>
  */
-@DisplayName("NodeConfigurationPanel clone action tests")
-class NodeConfigurationPanelCloneActionTest {
+@DisplayName("NodeConfigurationPanel Save As action tests")
+class NodeConfigurationPanelSaveAsActionTest {
 
     private static final long INIT_TIMEOUT_MS = 60_000;
 
     @Test
-    @DisplayName("clicking the clone button opens the 'Clone Configuration' dialog")
-    void cloneButton_opensCloneDialog() throws Exception {
+    @DisplayName("clicking the Save As button opens the 'Save As' dialog")
+    void saveAsButton_opensSaveAsDialog() throws Exception {
         final AtomicReference<Throwable> error = new AtomicReference<>();
         final AtomicReference<String> dialogTitle = new AtomicReference<>();
         final CountDownLatch dialogAppeared = new CountDownLatch(1);
@@ -67,7 +67,7 @@ class NodeConfigurationPanelCloneActionTest {
         // a failed initUI surfaces as a diagnostic, not a timeout.
         final LoggerContext ctx = slf4jBindingContext();
         final LoggerConfig rootConfig = ctx.getConfiguration().getRootLogger();
-        final AbstractAppender captureHandler = new AbstractAppender("clone-action-capture", null,
+        final AbstractAppender captureHandler = new AbstractAppender("saveAs-action-capture", null,
                 PatternLayout.createDefaultLayout(), false) {
             @Override
             public void append(LogEvent event) {
@@ -81,14 +81,14 @@ class NodeConfigurationPanelCloneActionTest {
         rootConfig.addAppender(captureHandler, Level.ERROR, null);
         ctx.updateLoggers();
         try {
-            clickAndExpectCloneDialog(error, dialogTitle, dialogAppeared, panelRef, loggedErrors);
+            clickAndExpectSaveAsDialog(error, dialogTitle, dialogAppeared, panelRef, loggedErrors);
         } finally {
-            rootConfig.removeAppender("clone-action-capture");
+            rootConfig.removeAppender("saveAs-action-capture");
             captureHandler.stop();
         }
     }
 
-    private void clickAndExpectCloneDialog(AtomicReference<Throwable> error,
+    private void clickAndExpectSaveAsDialog(AtomicReference<Throwable> error,
             AtomicReference<String> dialogTitle, CountDownLatch dialogAppeared, Object[] panelRef,
             List<Throwable> loggedErrors) throws Exception {
         // The application registers the icon font at startup (AppearanceModule#init)
@@ -98,7 +98,7 @@ class NodeConfigurationPanelCloneActionTest {
 
         SwingUtilities.invokeAndWait(() -> {
             try {
-                JFrame owner = new JFrame("clone-test-owner");
+                JFrame owner = new JFrame("saveAs-test-owner");
                 NodeConfigurationPanel panel = new NodeConfigurationPanel(null, "./conf", null,
                         null, "adoption-test-0");
                 owner.add(panel);
@@ -138,28 +138,28 @@ class NodeConfigurationPanelCloneActionTest {
 
         // Wait for the async UI construction (initUI on the EDT) to finish.
         long deadline = System.currentTimeMillis() + INIT_TIMEOUT_MS;
-        final Object[] cloneBtnRef = new Object[1];
-        while (System.currentTimeMillis() < deadline && cloneBtnRef[0] == null) {
+        final Object[] saveAsBtnRef = new Object[1];
+        while (System.currentTimeMillis() < deadline && saveAsBtnRef[0] == null) {
             SwingUtilities.invokeAndWait(() -> {
                 try {
-                    Object btn = readDeclaredField(panelRef[0], "cloneProfileBtn");
+                    Object btn = readDeclaredField(panelRef[0], "saveAsBtn");
                     Object rows = readDeclaredField(panelRef[0], "allPropertyRows");
                     if (btn instanceof JButton button
                             && rows instanceof List<?> list && !list.isEmpty()) {
-                        cloneBtnRef[0] = button;
+                        saveAsBtnRef[0] = button;
                     }
                 } catch (Exception ignore) {
                     // fields not ready yet — keep polling
                 }
             });
-            if (cloneBtnRef[0] == null) {
+            if (saveAsBtnRef[0] == null) {
                 Thread.sleep(100);
             }
         }
-        JButton cloneBtn = (JButton) cloneBtnRef[0];
-        if (cloneBtn == null) {
+        JButton saveAsBtn = (JButton) saveAsBtnRef[0];
+        if (saveAsBtn == null) {
             AssertionError failure = new AssertionError(
-                    "the clone toolbar button must exist after the async UI init (initUI must not have failed)");
+                    "the Save As toolbar button must exist after the async UI init (initUI must not have failed)");
             for (Throwable t : loggedErrors) {
                 failure.initCause(t);
                 t.printStackTrace(System.err);
@@ -169,25 +169,29 @@ class NodeConfigurationPanelCloneActionTest {
 
         JButton newProfileBtn = (JButton) readDeclaredField(panelRef[0], "newProfileBtn");
         JButton copyBtn = (JButton) readDeclaredField(panelRef[0], "copyProfileDataBtn");
+        JButton saveBtn = (JButton) readDeclaredField(panelRef[0], "saveBtn");
         JButton renameBtn = (JButton) readDeclaredField(panelRef[0], "renameProfileBtn");
-        assertTrue(newProfileBtn.getParent() == cloneBtn.getParent()
-                        && cloneBtn.getParent() == copyBtn.getParent()
+        assertTrue(newProfileBtn.getParent() == saveAsBtn.getParent()
+                        && saveAsBtn.getParent() == copyBtn.getParent()
                         && copyBtn.getParent() == renameBtn.getParent(),
-                "the first four profile actions must share the toolbar row");
-        assertTrue(componentIndex(newProfileBtn) < componentIndex(cloneBtn)
-                        && componentIndex(cloneBtn) < componentIndex(copyBtn)
-                        && componentIndex(copyBtn) < componentIndex(renameBtn),
-                "the profile toolbar order must be New, Clone, Copy, Rename");
+                "the profile actions must share the toolbar row");
+        // New order: New, Copy, ..., Rename, Save, Save As — Save As sits
+        // immediately after Save (both are save-family actions).
+        assertTrue(componentIndex(newProfileBtn) < componentIndex(copyBtn)
+                        && componentIndex(copyBtn) < componentIndex(renameBtn)
+                        && componentIndex(renameBtn) < componentIndex(saveBtn)
+                        && componentIndex(saveBtn) < componentIndex(saveAsBtn),
+                "the profile toolbar order must be New, Copy, ..., Rename, Save, Save As");
         assertTrue(newProfileBtn.getToolTipText().contains("New Profile"));
-        assertTrue(cloneBtn.getToolTipText().contains("Clone Configuration to New Profile"));
-        assertTrue(copyBtn.getToolTipText().contains("Copy Existing Configuration to This Profile"));
+        assertTrue(saveAsBtn.getToolTipText().contains("Save As"));
+        assertTrue(copyBtn.getToolTipText().contains("Copy Configuration"));
         assertTrue(renameBtn.getToolTipText().contains("Rename Profile"));
 
         // Fire the button's action listener exactly like a user click.
         SwingUtilities.invokeAndWait(() -> {
             try {
-                for (java.awt.event.ActionListener l : cloneBtn.getActionListeners()) {
-                    l.actionPerformed(new ActionEvent(cloneBtn, ActionEvent.ACTION_PERFORMED, ""));
+                for (java.awt.event.ActionListener l : saveAsBtn.getActionListeners()) {
+                    l.actionPerformed(new ActionEvent(saveAsBtn, ActionEvent.ACTION_PERFORMED, ""));
                 }
             } catch (Throwable t) {
                 error.set(t);
@@ -195,7 +199,7 @@ class NodeConfigurationPanelCloneActionTest {
         });
         if (error.get() != null) {
             AssertionError failure = new AssertionError(
-                    "the clone action threw before opening the dialog", error.get());
+                    "the Save As action threw before opening the dialog", error.get());
             for (Throwable t : loggedErrors) {
                 failure.addSuppressed(t);
             }
@@ -203,8 +207,8 @@ class NodeConfigurationPanelCloneActionTest {
         }
 
         assertTrue(dialogAppeared.await(20, TimeUnit.SECONDS),
-                "the 'Clone Configuration' dialog must open after the button click");
-        assertEquals("Clone Configuration", dialogTitle.get());
+                "the 'Save As' dialog must open after the button click");
+        assertEquals("Save As", dialogTitle.get());
     }
 
     /**

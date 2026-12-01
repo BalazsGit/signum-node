@@ -50,44 +50,45 @@ public final class ProfileRuntimeService {
         // static utility
     }
 
-    // ── Clone ───────────────────────────────────────────────────────────
+    // ── Save As ───────────────────────────────────────────────────────────
 
     /**
-     * Clones a node profile (default conf root). See
-     * {@link #cloneProfile(String, String, String, Properties)}.
+     * Saves the current editor state as a new node profile (default conf root).
+     * See {@link #saveAsProfile(String, String, String, Properties)}.
      *
      * @throws IllegalArgumentException if the new name is blank, invalid, reserved, or already exists
      * @throws IOException              on persistence failure
      */
-    public static String cloneProfile(String sourceProfileName, String newProfileName, Properties overrideProps)
+    public static String saveAsProfile(String sourceProfileName, String newProfileName, Properties overrideProps)
             throws IOException {
-        return cloneProfile(NodeProfile.CONF_ROOT, sourceProfileName, newProfileName, overrideProps);
+        return saveAsProfile(NodeProfile.CONF_ROOT, sourceProfileName, newProfileName, overrideProps);
     }
 
     /**
-     * Clones a node profile: creates {@code newProfileName} from the given
-     * <b>minimal-override</b> properties (the keys whose value differs from
-     * the application default — the same payload the clone dialog computes
-     * with {@link ProfileDiffCalculator#toProperties}) and copies the source
+     * Saves the current editor state as a new node profile: creates
+     * {@code newProfileName} from the given <b>minimal-override</b> properties
+     * (the keys whose value differs from the application default — the same
+     * payload the Save As dialog computes with
+     * {@link ProfileDiffCalculator#toProperties}) and copies the source
      * profile's logging association.
      * <p>
-     * Create-only semantics (clone is a <i>create</i> action, not a lifecycle
-     * action): the new profile is <b>not</b> started, and the source profile
-     * (file, metadata, runtime state) is left completely untouched. The
-     * clone keeps the source's ports and database settings as-is; starting
-     * both at the same time is up to the runtime resource-conflict
+     * Create-only semantics (Save As is a <i>create</i> action, not a
+     * lifecycle action): the new profile is <b>not</b> started, and the source
+     * profile (file, metadata, runtime state) is left completely untouched.
+     * The new profile keeps the source's ports and database settings as-is;
+     * starting both at the same time is up to the runtime resource-conflict
      * protection to reject.
      * </p>
      *
      * @param confRoot          the runtime conf root (e.g. {@code conf} or a test sandbox dir)
      * @param sourceProfileName the source profile whose logging association is copied
-     * @param newProfileName    the clone's name (validated)
-     * @param overrideProps     the minimal-override payload for the clone (null → empty profile)
+     * @param newProfileName    the new profile's name (validated)
+     * @param overrideProps     the minimal-override payload (null → empty profile)
      * @return the created profile name
      * @throws IllegalArgumentException if the new name is blank, invalid, reserved, or already exists
      * @throws IOException              on persistence failure
      */
-    static String cloneProfile(String confRoot, String sourceProfileName, String newProfileName,
+    static String saveAsProfile(String confRoot, String sourceProfileName, String newProfileName,
             Properties overrideProps) throws IOException {
         Objects.requireNonNull(confRoot, "confRoot");
         Objects.requireNonNull(newProfileName, "newProfileName");
@@ -105,7 +106,7 @@ public final class ProfileRuntimeService {
             store.setAssignmentForModule(newProfileName, ModuleIds.NODE, loggingProfile);
         }
 
-        LOGGER.info("Cloned node profile '{}' -> '{}' (logging profile: {})",
+        LOGGER.info("Saved As node profile '{}' -> '{}' (logging profile: {})",
                 sourceProfileName, newProfileName, loggingProfile);
         return created.getName();
     }
