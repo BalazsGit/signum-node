@@ -177,7 +177,24 @@ public class AppearancePanel extends JPanel {
         JPanel profilePanel = ConfigurationUtils.createProfileToolbarRow();
         profilePanel.setBorder(BorderFactory.createEmptyBorder()); // ResponsiveToolbarScrollPane handles padding
 
-        profileComboBox = new JComboBox<>();
+        profileComboBox = new JComboBox<>() {
+            @Override
+            public void updateUI() {
+                super.updateUI();
+                // A runtime profile switch (performLoadProfileNow -> setLookAndFeel +
+                // AppearanceModule.updateAllUIs -> SwingUtilities.updateComponentTreeUI)
+                // re-installs this combo's UI, which adds a FRESH UI mouse listener
+                // directly on the combo. That listener opens the dropdown on ANY press -
+                // including the left check-icon zone - bypassing the wrapper the
+                // constructor bound (now stale: its captured `originals` are the old,
+                // disposed UI's listener). The popupMenuWillBecomeVisible re-bind is "one
+                // interaction late" (it only fires when the popup actually shows), which is
+                // why clicking out of the menu once first masked the bug. Re-wrap the fresh
+                // listener immediately so the collapsed check-icon zone stays inert right
+                // after a profile switch.
+                bindCollapsedComboIconToggle(this);
+            }
+        };
         profileComboBox.setEditable(false);
         profileComboBox.setRenderer(new ProfileCellRenderer());
         profileComboBox.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
@@ -1160,9 +1177,46 @@ public class AppearancePanel extends JPanel {
         saveStartupProfile(newValue);
         assignedProfileName = newValue;
         LOGGER.info("Appearance startup profile set to '{}'", newValue);
-        if (profileComboBox != null) {
-            profileComboBox.revalidate();
-            profileComboBox.repaint();
+        refreshAssignmentDisplay();
+    }
+
+    /**
+     * Forces every profile-selector surface to re-read the (single) startup
+     * assignment and repaint itself: the collapsed combo (its selected row) and,
+     * while the popup is open, the popup list. Each row re-renders its check from
+     * {@link #isAssignedProfile}, so after this call exactly the assigned profile
+     * keeps its green check and every previously-assigned row reverts to the gray
+     * circle — the single {@link #assignedProfileName} pointer is the only source
+     * of truth for the check.
+     * <p>
+     * Centralized here (called from {@link #toggleAssignment}) so the refresh is
+     * identical no matter which surface triggered the toggle: toggling from the
+     * collapsed combo's icon used to repaint only the combo, leaving the open
+     * popup list with a stale check on the previously-assigned row. The popup list
+     * is painted with an immediate full-bounds pass (not just the clicked row),
+     * because a plain async {@code repaint()} can be clipped to the dirty region
+     * and leave a stale check on a row that was not re-painted.
+     * </p>
+     */
+    private void refreshAssignmentDisplay() {
+        if (profileComboBox == null) {
+            return;
+        }
+        // The collapsed combo shows the selected row; repaint it so its check
+        // reflects the new single assignment.
+        profileComboBox.repaint();
+        // While the popup is open, force the popup list to fully re-render EVERY
+        // row so the stale check from a previous assignment is cleared.
+        JList<?> list = popupList(profileComboBox);
+        if (list == null) {
+            return;
+        }
+        int width = Math.max(1, list.getWidth());
+        int height = Math.max(1, list.getHeight());
+        if (list.isShowing()) {
+            list.paintImmediately(0, 0, width, height);
+        } else {
+            list.repaint(0, 0, width, height);
         }
     }
 
@@ -1239,9 +1293,9 @@ public class AppearancePanel extends JPanel {
                     return;
                 }
                 // Toggle the assignment of THIS row only and consume the press:
-                // no selection, no popup close.
+                // no selection, no popup close. toggleAssignment refreshes every
+                // selector surface (the popup list and the collapsed combo).
                 toggleAssignment(name);
-                list.repaint();
             }
 
             @Override
@@ -1378,8 +1432,9 @@ public class AppearancePanel extends JPanel {
                 if (isOverCollapsedIconZone(combo, e)) {
                     String selected = (String) combo.getSelectedItem();
                     if (selected != null && !selected.isBlank()) {
+                        // toggleAssignment refreshes both the combo and the open
+                        // popup list, so no separate repaint is needed here.
                         toggleAssignment(selected);
-                        combo.repaint();
                     }
                     return; // consume the press: the dropdown stays closed
                 }
@@ -1867,6 +1922,29 @@ public class AppearancePanel extends JPanel {
     }
 
     private void showProfileHelp() {
+        JPanel help = buildProfileHelpContent();
+        JScrollPane scroll = new JScrollPane(help,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        sizeHelpScrollToContent(scroll, help);
+        JOptionPane.showOptionDialog(this, scroll, "About Look and Feel Profiles",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null,
+                new String[] { "OK" }, "OK");
+        // The modal dialog owns the pointer while it is open, so the main window
+        // stops receiving mouse-exited and the help button's rollover (hover) state
+        // stays ON — the ? glyph would remain grown until the next hover. Reset it to
+        // the normal size once the dialog closes.
+        helpBtn.getModel().setRollover(false);
+    }
+
+    /**
+     * Builds the content of the "About Look and Feel Profiles" dialog: the
+     * per-action rows plus a "Reading the profile list" section that explains the
+     * four independent row cues (applied / launch / default / assignment) so the
+     * user knows what each colour and style means.
+     *
+     * @return the (detached) content panel
+     */
+    JPanel buildProfileHelpContent() {
         JPanel help = new JPanel(new MigLayout("wrap 2, insets 8, gapx 10, gapy 6", "[][grow]", ""));
         help.add(new JLabel("<html><h2>Look and Feel Profiles</h2>"
                 + "Appearance profiles save and load themes, fonts and color settings.</html>"), "span 2, growx, wrap");
@@ -1889,13 +1967,51 @@ public class AppearancePanel extends JPanel {
         addProfileHelpRow(help, deleteProfileBtn, "Delete Profile",
                 "Permanently deletes the selected profile.");
 
-        help.add(new JLabel("<html>Profiles are stored as <code>.properties</code> files in "
-                + "<code>conf/appearance/profiles/</code>.</html>"), "span 2, gaptop 4, wrap");
-        JScrollPane scroll = new JScrollPane(help);
-        scroll.setPreferredSize(new Dimension(480, 420));
-        JOptionPane.showOptionDialog(this, scroll, "About Look and Feel Profiles",
-                JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null,
-                new String[] { "OK" }, "OK");
+        addProfileHelpReadingCues(help);
+
+        // The .properties tokens and the path are bold (NOT <code>): the monospace
+        // code font renders smaller than the surrounding text, so bold keeps them
+        // visually distinct at the SAME size as the normal font.
+        help.add(new JLabel("<html>Profiles are stored as <b>.properties</b> files in "
+                + "<b>conf/appearance/profiles/</b>.</html>"), "span 2, gaptop 4, wrap");
+        return help;
+    }
+
+    /**
+     * Adds the "Reading the profile list" section: each of the four independent
+     * row cues is shown in its own actual style (green for applied, bold for
+     * launch, italic for the default, a green check for the startup assignment)
+     * so the legend is self-explanatory.
+     */
+    private void addProfileHelpReadingCues(JPanel help) {
+        String applied = toHexString(GuiColors.getApplied());
+        help.add(new JLabel("<html><h3>Reading the profile list</h3>"
+                + "A profile row can carry up to four independent cues at once:</html>"),
+                "span 2, gaptop 4, wrap");
+        help.add(new JLabel("<html><span style='color: " + applied + ";'>Applied</span> "
+                + "&mdash; the profile the app currently shows (the combo's selection); "
+                + "switching to it applies it live. A <b>*</b> after the name marks unsaved edits.</html>"),
+                "span 2, wrap");
+        help.add(new JLabel("<html><b>Launch</b> &mdash; the profile the app started with is "
+                + "painted <b>bold</b>.</html>"), "span 2, wrap");
+        help.add(new JLabel("<html><i>(default)</i> &mdash; the hardcoded baseline is painted "
+                + "<i>italic</i>.</html>"), "span 2, wrap");
+        help.add(new JLabel("<html><span style='color: " + applied + ";'>&#10003;</span> "
+                + "<b>Assignment</b> &mdash; a leading check marks the startup pointer: the "
+                + "profile the app will start with next time.</html>"), "span 2, wrap");
+    }
+
+    /**
+     * Sizes the help dialog's scroll pane to the content's wrapped height so no
+     * vertical scrollbar appears, capped at the screen height (a scrollbar becomes
+     * the fallback only on a screen too small to hold the whole dialog).
+     */
+    private static void sizeHelpScrollToContent(JScrollPane scroll, JComponent content) {
+        int width = 480;
+        content.setSize(width, Math.max(content.getPreferredSize().height, 1));
+        int contentHeight = content.getPreferredSize().height;
+        int maxH = Math.max(200, (int) Toolkit.getDefaultToolkit().getScreenSize().height - 130);
+        scroll.setPreferredSize(new Dimension(width, Math.min(contentHeight + 8, maxH)));
     }
 
     private void addProfileHelpRow(JPanel help, JButton actionButton, String title, String description) {

@@ -955,6 +955,8 @@ class AppearancePanelTest {
                     "the collapsed icon click clears the assignment (back to (default))");
             assertEquals(target, onEdtGet(combo::getSelectedItem),
                     "the collapsed icon click does NOT change the profile selection");
+            assertFalse(onEdtGet(combo::isPopupVisible),
+                    "a click on the collapsed combo's icon zone must NOT open the dropdown");
 
             // A second collapsed icon click re-assigns the (still selected) target profile.
             clickCollapsedCombo(combo, iconX, y);
@@ -962,6 +964,75 @@ class AppearancePanelTest {
                     "the second collapsed icon click re-assigns the selected profile");
             assertEquals(target, onEdtGet(combo::getSelectedItem),
                     "re-assigning does not change the profile selection either");
+            assertFalse(onEdtGet(combo::isPopupVisible),
+                    "a second click on the collapsed combo's icon zone must NOT open the dropdown");
+        } finally {
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
+        }
+    }
+
+    @Test
+    @DisplayName("the collapsed combo's icon zone stays inert after a profile switch re-installs the combo's UI")
+    void collapsedIconZoneStaysInertAfterProfileSwitchUiReinstall() throws Exception {
+        String target = "zz-appearance-uireinstall-target-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        try {
+            writeProfileFixture(target);
+            writeSettingsFixture(target); // the combo starts on the (assigned) target profile
+
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "the combo starts on the assigned (target) profile");
+            onEdt(() -> panel.bindCollapsedComboIconToggle(combo));
+
+            // Baseline: with the constructor's icon-zone wrapper in place, the combo's
+            // sole mouse listener is that wrapper (the combo's own UI mouse listener is
+            // wrapped, not registered directly on the combo).
+            int preRefreshListenerCount = onEdtGet(combo::getMouseListeners).length;
+
+            // Simulate a profile switch's UI refresh: a DIFFERENT theme gives the combo a
+            // fresh UI instance, and updateComponentTreeUI re-installs it - exactly what
+            // performLoadProfileNow -> AppearanceModule.updateAllUIs does. The fresh UI
+            // adds its OWN mouse listener(s) directly on the combo. Without the fix, that
+            // raw listener opens the dropdown on ANY press - including the left check-icon
+            // zone - bypassing the stale constructor wrapper (which cannot stop a listener
+            // it never wrapped). The combo's updateUI override re-wraps the fresh listener
+            // so the collapsed icon zone stays inert.
+            onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(new FlatLightLaf());
+                } catch (Exception e) {
+                    throw new AssertionError("Failed to switch to the FlatLight theme", e);
+                }
+                SwingUtilities.updateComponentTreeUI(panel);
+            });
+
+            // The refresh must not leak the fresh UI's raw mouse listener(s) onto the
+            // combo: they are re-wrapped by the icon-zone handler, so the combo's mouse
+            // listener set returns to the pre-refresh baseline (just the wrapper). A raw
+            // UI listener left behind is exactly what re-opens the dropdown over the icon
+            // zone. (The dropdown itself cannot be observed headlessly - a synthetic
+            // press does not make the popup "visible" - so this listener count is the
+            // regression guard.)
+            int afterRefreshListenerCount = onEdtGet(combo::getMouseListeners).length;
+            assertEquals(preRefreshListenerCount, afterRefreshListenerCount,
+                    "a profile switch's UI refresh must re-wrap the combo's fresh UI mouse "
+                            + "listener (no raw UI listener left to re-open the dropdown over the "
+                            + "check-icon zone); combo mouse listeners: "
+                            + afterRefreshListenerCount + " vs baseline " + preRefreshListenerCount);
+
+            // The icon zone is still live: a press over it toggles the assignment without
+            // changing the selection.
+            int iconX = combo.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            clickCollapsedCombo(combo, iconX, 5);
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
+                    "the icon click still toggles the startup assignment (target unassigns)");
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "the icon click does NOT change the profile selection");
         } finally {
             restoreLaf(previousLaf);
             restoreSettings(originalSettings);
@@ -1014,6 +1085,136 @@ class AppearancePanelTest {
             restoreLaf(previousLaf);
             restoreSettings(originalSettings);
             deleteProfileFixture(target);
+        }
+    }
+
+    @Test
+    @DisplayName("the help dialog explains the four profile-row cues (applied / launch / default / assignment) and the storage location")
+    void profileHelpExplainsTheRowCuesAndStorage() {
+        AppearancePanel panel = newAppearancePanel();
+        List<String> texts = onEdtGet(() -> labelTexts(panel.buildProfileHelpContent()));
+        String all = String.join("\n", texts).toLowerCase();
+        assertTrue(all.contains("applied"), "the applied cue is explained: " + all);
+        assertTrue(all.contains("bold"), "the launch (bold) cue is explained: " + all);
+        assertTrue(all.contains("italic"), "the (default) (italic) cue is explained: " + all);
+        assertTrue(all.contains("assignment"), "the assignment (check icon) cue is explained: " + all);
+        assertTrue(all.contains(".properties") && all.contains("conf/appearance/profiles"),
+                "the storage location is documented: " + all);
+    }
+
+    /** Recursively collects the text of every {@link JLabel} in the tree. */
+    private static List<String> labelTexts(Component c) {
+        List<String> out = new ArrayList<>();
+        if (c instanceof JLabel label) {
+            out.add(label.getText());
+        }
+        if (c instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                out.addAll(labelTexts(child));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Counts the opaque (alpha &gt; 128) pixels of an icon as rendered: the
+     * assignment CHECK_CIRCLE is a filled disc (many opaque pixels) while the
+     * unassigned CIRCLE_O is a hollow ring (few), so the count distinguishes the
+     * two without depending on the palette color or icon-instance identity.
+     */
+    private static int opaqueIconPixels(javax.swing.Icon icon, Component component) {
+        if (icon == null) {
+            return 0;
+        }
+        int w = icon.getIconWidth();
+        int h = icon.getIconHeight();
+        if (w <= 0 || h <= 0) {
+            return 0;
+        }
+        java.awt.image.BufferedImage image =
+                new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D g = image.createGraphics();
+        icon.paintIcon(component, g, 0, 0);
+        g.dispose();
+        int count = 0;
+        for (int x = 0; x < w; x++) {
+            for (int y = 0; y < h; y++) {
+                if ((image.getRGB(x, y) >>> 24) > 128) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    @Test
+    @DisplayName("toggling a profile's check refreshes every row: only the assigned profile keeps its check")
+    void togglingAProfileRefreshesEveryRowsCheck() throws Exception {
+        String first = "zz-appearance-refresh-a-" + System.nanoTime();
+        String second = "zz-appearance-refresh-b-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        try {
+            writeProfileFixture(first);
+            writeProfileFixture(second);
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            JList<?> list = panel.getBoundAssignmentIconClickList();
+            assertNotNull(list, "the popup list must be reachable for the app's L&F");
+            onEdt(() -> list.setSize(200, 10000));
+            onEdt(() -> panel.bindCollapsedComboIconToggle(combo));
+            // Make `first` the combo's selected item (the "top selected" row).
+            onEdt(() -> combo.setSelectedItem(first));
+
+            int listIconX = list.getInsets().left + 5; // inside the popup icon zone (<= 20 px)
+            int secondRow = indexOfItem(combo, second);
+            assertNotEquals(-1, secondRow, "the second profile is listed");
+            java.awt.Rectangle secondBounds = onEdtGet(() -> list.getCellBounds(secondRow, secondRow));
+            assertNotNull(secondBounds, "the popup list must lay out the rows after setSize");
+            int secondY = secondBounds.y + secondBounds.height / 2;
+
+            // 1) Assign the LAST item via the popup's check icon.
+            clickListRow(list, listIconX, secondY);
+            assertEquals(second, persistedStartupProfile(), "the popup icon click assigns the last item");
+
+            // 2) Toggle the SELECTED item (first) via the collapsed combo's icon — the
+            //    exact step that used to leave the open popup list with a stale check.
+            int comboIconX = combo.getInsets().left + 5;
+            clickCollapsedCombo(combo, comboIconX, 5);
+            assertEquals(first, persistedStartupProfile(),
+                    "the collapsed icon click re-assigns the selected profile");
+            assertEquals(first, onEdtGet(combo::getSelectedItem),
+                    "the collapsed icon click does not change the selection");
+
+            // Every row re-reads the single assignment: only `first` keeps the filled
+            // check; every other row (including the previously-assigned `second` and
+            // the (default) baseline) shows the hollow circle.
+            final Map<String, Integer> opaque = new java.util.LinkedHashMap<>();
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            ListCellRenderer renderer = combo.getRenderer();
+            onEdt(() -> {
+                int size = list.getModel().getSize();
+                for (int i = 0; i < size; i++) {
+                    String name = (String) list.getModel().getElementAt(i);
+                    JLabel cell = (JLabel) renderer.getListCellRendererComponent(list, name, i, false, false);
+                    opaque.put(name, opaqueIconPixels(cell.getIcon(), cell));
+                }
+            });
+            int firstCount = opaque.getOrDefault(first, -1);
+            Assumptions.assumeTrue(firstCount > 0,
+                    "the FontAwesome check icon does not render in this environment");
+            opaque.forEach((name, count) -> {
+                if (!name.equals(first)) {
+                    assertTrue(firstCount > count,
+                            "only the assigned profile (" + first + ") keeps its check; "
+                                    + name + " rendered " + count + " opaque px vs " + firstCount);
+                }
+            });
+        } finally {
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
+            deleteProfileFixture(first);
+            deleteProfileFixture(second);
         }
     }
 
