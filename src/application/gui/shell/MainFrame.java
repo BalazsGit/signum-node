@@ -283,8 +283,7 @@ public class MainFrame extends JFrame {
         }
         int result = JOptionPane.showConfirmDialog(
                 this,
-                "Are you sure you want to restart the entire application?\n" +
-                "All running nodes will be stopped and started again.",
+                "Are you sure you want to restart the entire application?",
                 "Confirm Application Restart",
                 JOptionPane.YES_NO_OPTION,
                 JOptionPane.PLAIN_MESSAGE,
