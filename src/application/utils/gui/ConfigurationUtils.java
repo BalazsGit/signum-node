@@ -449,6 +449,87 @@ public class ConfigurationUtils {
     }
 
     /**
+     * A one-line text input whose HEIGHT live-tracks {@link #standardControlHeight()}:
+     * the preferred and minimum height are re-derived from the CURRENT standard on
+     * every size query, while the width stays content-driven.
+     * <p>
+     * The border padding of {@link #styleInputComponent} is measured ONCE and goes
+     * stale on a runtime appearance / font change: the field then keeps the height
+     * it was padded to while its plain-combo siblings (whose natural height follows
+     * the live font) grow or shrink, and the inputs of one row no longer sit in the
+     * same line (a non-default appearance profile's font is exactly this scenario).
+     * Deriving the height from the live standard at layout time makes the field keep
+     * matching its combo siblings on the next layout pass — no re-styling required.
+     * (The static padding of {@code styleInputComponent} then computes a zero
+     * shortfall and becomes a no-op for the height; its font / border / left-margin
+     * work is unaffected.)
+     */
+    public static class StandardHeightTextField extends JTextField {
+
+        public StandardHeightTextField() {
+            super();
+        }
+
+        public StandardHeightTextField(String text) {
+            super(text);
+        }
+
+        public StandardHeightTextField(int columns) {
+            super(columns);
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension d = super.getPreferredSize();
+            d.height = standardControlHeight();
+            return d;
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            Dimension d = super.getMinimumSize();
+            d.height = standardControlHeight();
+            return d;
+        }
+    }
+
+    /**
+     * A one-line combo box whose HEIGHT live-tracks {@link #standardControlHeight()}
+     * (see {@link StandardHeightTextField} for the rationale): editable and
+     * non-editable combos, and rows with custom renderers, all report exactly the
+     * standard height at layout time, so every input of a panel — text fields and
+     * dropdowns alike — sits in the same line under any appearance profile's font.
+     */
+    public static class StandardHeightComboBox<E> extends JComboBox<E> {
+
+        public StandardHeightComboBox() {
+            super();
+        }
+
+        public StandardHeightComboBox(E[] items) {
+            super(items);
+        }
+
+        public StandardHeightComboBox(DefaultComboBoxModel<E> model) {
+            super(model);
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension d = super.getPreferredSize();
+            d.height = standardControlHeight();
+            return d;
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            Dimension d = super.getMinimumSize();
+            d.height = standardControlHeight();
+            return d;
+        }
+    }
+
+    /**
      * Unifies the preferred HEIGHT of a group of compact titled boxes
      * ({@link TitledBorder} panels — e.g. the "Show values" checkbox group
      * and the "Search" box of the configuration's search row) so the boxes of

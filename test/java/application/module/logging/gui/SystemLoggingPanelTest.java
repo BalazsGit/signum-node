@@ -11,17 +11,21 @@ import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Font;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -90,6 +94,16 @@ class SystemLoggingPanelTest {
         return -1;
     }
 
+    /** A press + release + click on the popup list (the L&F's and the panel's handlers all see it). */
+    private static void clickRow(JList<?> list, int x, int y) {
+        long when = System.currentTimeMillis();
+        onEdt(() -> {
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_PRESSED, when, 0, x, y, 1, false));
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_RELEASED, when, 0, x, y, 1, false));
+            list.dispatchEvent(new java.awt.event.MouseEvent(list, java.awt.event.MouseEvent.MOUSE_CLICKED, when, 0, x, y, 1, false));
+        });
+    }
+
     private static List<String> allLabels(Container root) {
         List<String> out = new ArrayList<>();
         collectLabels(root, out);
@@ -132,6 +146,29 @@ class SystemLoggingPanelTest {
             }
         }
         return null;
+    }
+
+    /** The (first) text field inside the given component tree (a combo's editor text, may be null). */
+    private static javax.swing.JTextField findTextField(JComponent component) {
+        if (component instanceof javax.swing.JTextField textField) {
+            return textField;
+        }
+        if (component instanceof Container) {
+            for (Component child : component.getComponents()) {
+                if (child instanceof JComponent) {
+                    javax.swing.JTextField found = findTextField((JComponent) child);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The editor text field of an editable value combo (may be null). */
+    private static javax.swing.JTextField textFieldOf(JComboBox<?> combo) {
+        return findTextField((JComponent) combo.getEditor().getEditorComponent());
     }
 
     private interface ComponentConsumer {
@@ -218,6 +255,130 @@ class SystemLoggingPanelTest {
     }
 
     @Test
+    @DisplayName("the virtual Default uses the applied axis: the two boxes read Not applied / Applied")
+    void defaultSelectionUsesAppliedAxis() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-default-2state-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        repo.create(ModuleIds.SYSTEM, profile, new Properties());
+        try {
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem("(default)"));
+            JCheckBox notApplied = findCheckBox(panel, "Not applied");
+            assertNotNull(notApplied, "the 'Not applied' box is present");
+            assertTrue(notApplied.isVisible(), "the 'Not applied' box is visible for the virtual Default");
+            JCheckBox applied = findCheckBox(panel, "Applied");
+            assertNotNull(applied, "the 'Applied' box is present");
+            assertTrue(applied.isVisible(), "the 'Applied' box is visible for the virtual Default");
+            JCheckBox unsavedApplied = findCheckBox(panel, "Unsaved Applied");
+            assertNotNull(unsavedApplied, "the 'Unsaved Applied' box still exists in the tree");
+            assertFalse(unsavedApplied.isVisible(), "the 'Unsaved Applied' box is hidden for the virtual Default");
+            JCheckBox saved = findCheckBox(panel, "Saved");
+            assertNotNull(saved, "the 'Saved' box still exists in the tree");
+            assertFalse(saved.isVisible(), "the 'Saved' box is hidden for the virtual Default");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
+    @DisplayName("a real (file-backed) profile keeps all four 'Show values' boxes")
+    void realProfileKeepsFourShowValuesBoxes() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-real-4state-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        repo.create(ModuleIds.SYSTEM, profile, new Properties());
+        try {
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(profile));
+            JCheckBox unsavedApplied = findCheckBox(panel, "Unsaved Applied");
+            assertNotNull(unsavedApplied, "the 'Unsaved Applied' box is present");
+            assertTrue(unsavedApplied.isVisible(), "the Unsaved Applied box is visible for a real profile");
+            JCheckBox saved = findCheckBox(panel, "Saved");
+            assertNotNull(saved, "the 'Saved' box is present");
+            assertTrue(saved.isVisible(), "the Saved box is visible for a real profile");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
+    @DisplayName("the value cue: italic = the L0 default, bold = the app-startup value")
+    void valueEntryStyleDefaultAndStartup() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-style-" + System.nanoTime();
+        Properties props = new Properties();
+        props.setProperty("level", "WARN"); // differs from the L0 default (INFO)
+        repo.create(ModuleIds.SYSTEM, profile, props);
+        String previous = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, profile); // the system starts with this profile
+        try {
+            SystemLoggingPanel panel = newPanel(); // the profile is the effective (startup) profile
+            assertEquals(Font.PLAIN, panel.valueEntryStyle("level", "ERROR"),
+                    "a value that is neither the default nor the startup value is plain");
+            assertEquals(Font.ITALIC, panel.valueEntryStyle("level", "INFO"),
+                    "the built-in (L0) default value is italic");
+            assertEquals(Font.BOLD, panel.valueEntryStyle("level", "WARN"),
+                    "the value the app loaded with at startup is bold");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
+    @DisplayName("the virtual Default rows derive the applied two-state (the state reads Applied / Not applied)")
+    void defaultSelectionRowsUseAppliedAxis() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-default-rowstate-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        repo.create(ModuleIds.SYSTEM, profile, new Properties());
+        try {
+            SystemLoggingPanel panel = newPanel();
+            onEdt(() -> panel.getProfileCombo().setSelectedItem("(default)"));
+            JComponent editor = editorForLabel(panel, "level");
+            String tooltip = editor.getToolTipText();
+            assertNotNull(tooltip, "the level editor exposes its state on hover");
+            assertTrue(tooltip.contains("Applied") || tooltip.contains("Not applied"),
+                    "the virtual Default row state reads on the applied axis; tooltip=" + tooltip);
+            assertFalse(tooltip.contains("Status: Saved") || tooltip.contains("Status: Unsaved"),
+                    "no saved-axis state name for the virtual Default; tooltip=" + tooltip);
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
+    @DisplayName("the value combo cell carries the value cue (italic for the L0 default value)")
+    void valueComboCellCarriesValueCue() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-valuecue-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        repo.create(ModuleIds.SYSTEM, profile, new Properties());
+        try {
+            SystemLoggingPanel panel = newPanel();
+            onEdt(() -> panel.getProfileCombo().setSelectedItem("(default)")); // level = the L0 default (INFO)
+            JComboBox<?> level = assertInstanceOf(JComboBox.class, editorForLabel(panel, "level"),
+                    "the level editor is a combo");
+            String value = (String) level.getSelectedItem();
+            @SuppressWarnings("unchecked")
+            javax.swing.ListCellRenderer<String> renderer = (javax.swing.ListCellRenderer<String>) level.getRenderer();
+            javax.swing.JList<String> list = new javax.swing.JList<>();
+            JLabel cell = (JLabel) renderer.getListCellRendererComponent(list, value, -1, false, false);
+            assertTrue(cell.getFont().isItalic(),
+                    "the L0 default value ('" + value + "') is rendered italic in the value combo; font=" + cell.getFont());
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
     @DisplayName("the system L0 rows are value-typed (level classic combo, console buffer editable)")
     void valueTypedEditor() {
         SystemLoggingPanel panel = newPanel();
@@ -229,6 +390,385 @@ class SystemLoggingPanelTest {
         JComboBox<?> max = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
                 "the console buffer editor must be an editable combo");
         assertTrue(max.isEditable(), "the console.buffer editor is an editable combo");
+    }
+
+    @Test
+    @DisplayName("typing a value away from the default re-derives the row: unsaved (white) + the star, the stale italic cue is cleared")
+    void typingAValueMakesTheRowUnsaved() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-typed-unsaved-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        // Empty profile: console.maxLines falls back to the L0 default (1500) on both
+        // the saved and the applied axis — the row loads clean (not unsaved).
+        repo.create(ModuleIds.SYSTEM, profile, new Properties());
+        try {
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
+                    "the console buffer editor must be an editable combo");
+            javax.swing.JTextField field = textFieldOf(combo);
+            assertNotNull(field, "the editable combo exposes its editor text field");
+            assertEquals("1500", field.getText(), "the row loads with the L0 default value");
+            assertTrue(field.getFont().isItalic(), "the default (1500) value reads italic; font=" + field.getFont());
+            JLabel label = findLabel(panel, "console.maxLines");
+            assertNotNull(label, "the row label exists");
+            assertFalse(label.getText().endsWith(" *"), "the unedited row is not unsaved; label=" + label.getText());
+            // The reported bug: editing 1500 -> 15002 left the row "saved" and non-white.
+            // The document event must re-derive the row to UNSAVED (the unsaved color
+            // + the star) and clear the stale italic cue (15002 is neither the default
+            // nor the startup value).
+            onEdt(() -> field.setText("15002"));
+            assertEquals("15002", field.getText());
+            assertTrue(label.getText().endsWith(" *"), "the edited row is unsaved (star); label=" + label.getText());
+            assertEquals(GuiColors.getUnsaved(), field.getForeground(),
+                    "the changed value reads unsaved (white); color=" + field.getForeground());
+            assertEquals(GuiColors.getUnsaved(), label.getForeground(),
+                    "the row label reads unsaved (white); color=" + label.getForeground());
+            assertFalse(field.getFont().isItalic(), "the stale italic cue is cleared; font=" + field.getFont());
+            assertFalse(field.getFont().isBold(), "15002 is not the app-startup value; font=" + field.getFont());
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
+    @DisplayName("live no-profile mode: typing in the editable combo re-derives the row to not-applied immediately")
+    void noProfileTypingInEditableComboUpdatesStateImmediately() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String previous = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, null); // the live environment: no assignment
+        try {
+            org.junit.jupiter.api.Assumptions.assumeTrue(repo.listProfiles(ModuleIds.SYSTEM).isEmpty(),
+                    "requires the live no-profile environment (no system logging profiles on disk)");
+            SystemLoggingPanel panel = newPanel();
+            assertEquals("(default)", panel.getProfileCombo().getSelectedItem(),
+                    "the virtual (default) entry is selected while no profile is assigned");
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
+                    "the console buffer editor is an editable combo");
+            assertTrue(combo.isEditable(), "the console buffer editor is editable");
+            javax.swing.JTextField field = textFieldOf(combo);
+            JLabel label = findLabel(panel, "console.maxLines");
+            assertNotNull(label, "the row label exists");
+            // The untouched row matches the running (L0) baseline -> Applied (green).
+            assertEquals(GuiColors.getApplied(), label.getForeground(),
+                    "the untouched row reads applied; color=" + label.getForeground());
+            // The reported bug: typing did not refresh the row's state immediately.
+            onEdt(() -> field.setText("15002"));
+            assertEquals("15002", field.getText());
+            assertEquals(GuiColors.getUnsaved(), label.getForeground(),
+                    "the state must refresh immediately on typing; color=" + label.getForeground());
+            assertTrue(label.getText().endsWith(" *"),
+                    "the edited row carries the unsaved star; label=" + label.getText());
+            // And typing back to the baseline re-reads applied immediately.
+            onEdt(() -> field.setText("1500"));
+            assertEquals(GuiColors.getApplied(), label.getForeground(),
+                    "restoring the baseline value re-reads applied immediately; color=" + label.getForeground());
+        } finally {
+            restoreSystemAppliedMarker(previous);
+        }
+    }
+
+    /** Lays the panel out recursively (the appearance test's geometry pattern). */
+    private static void layoutRecursively(javax.swing.JComponent component) {
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                if (child instanceof javax.swing.JComponent inner) {
+                    layoutRecursively(inner);
+                }
+            }
+            container.doLayout();
+        }
+        component.validate();
+    }
+
+    @Test
+    @DisplayName("the COLLAPSED profile selector carries the appearance cues (italic for (default), bold for the startup profile)")
+    void collapsedProfileSelectorCarriesFontCues() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String previous = previousSystemAppliedMarker();
+        // The cue is applied ON TOP of the L&F base font (the test JVM's base style
+        // may itself carry style bits — compare the cue bits relatively).
+        java.awt.Font base = javax.swing.UIManager.getFont("ComboBox.font");
+        int baseCue = base == null ? 0 : base.getStyle() & (Font.ITALIC | Font.BOLD);
+        try {
+            // Case 1 — the live environment: no profile assigned, the app started with
+            // the built-in default, so (default) is BOTH the default (italic) and the
+            // startup (bold) profile -> the collapsed selector carries both cues.
+            repo.setApplied(ModuleIds.SYSTEM, null);
+            SystemLoggingPanel panel = newPanel();
+            assertEquals("(default)", panel.getProfileCombo().getSelectedItem(),
+                    "(default) is selected while unassigned");
+            int cue = panel.getProfileCombo().getFont().getStyle() & (Font.ITALIC | Font.BOLD);
+            assertEquals(baseCue | Font.ITALIC | Font.BOLD, cue,
+                    "the collapsed (default) entry carries the italic + bold cues; font="
+                            + panel.getProfileCombo().getFont());
+
+            // Case 2 — a profile assigned at startup: the collapsed selector carries
+            // the bold (startup) cue for it, and NO cue for any other profile.
+            String startup = "sys-collapsed-startup-" + System.nanoTime();
+            String other = "sys-collapsed-other-" + System.nanoTime();
+            repo.create(ModuleIds.SYSTEM, startup, new Properties());
+            repo.create(ModuleIds.SYSTEM, other, new Properties());
+            repo.setApplied(ModuleIds.SYSTEM, startup);
+            try {
+                SystemLoggingPanel started = newPanel();
+                assertEquals(startup, started.getProfileCombo().getSelectedItem(),
+                        "the assigned-at-startup profile is pre-selected");
+                int startupCue = started.getProfileCombo().getFont().getStyle() & (Font.ITALIC | Font.BOLD);
+                assertEquals(baseCue | Font.BOLD, startupCue,
+                        "the collapsed startup profile carries only the bold cue; font="
+                                + started.getProfileCombo().getFont());
+                onEdt(() -> started.getProfileCombo().setSelectedItem(other));
+                int plainCue = started.getProfileCombo().getFont().getStyle() & (Font.ITALIC | Font.BOLD);
+                assertEquals(baseCue, plainCue,
+                        "a non-startup profile carries no cue (reverts to the base font); font="
+                                + started.getProfileCombo().getFont());
+            } finally {
+                repo.setApplied(ModuleIds.SYSTEM, null);
+                deleteSystemProfileQuietly(startup);
+                deleteSystemProfileQuietly(other);
+            }
+        } finally {
+            restoreSystemAppliedMarker(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("the collapsed profile selector's size never changes with the selected profile's cue (the appearance-module width stability)")
+    void collapsedProfileSelectorSizeStableAcrossCueFonts() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String previous = previousSystemAppliedMarker();
+        try {
+            repo.setApplied(ModuleIds.SYSTEM, null);
+            SystemLoggingPanel panel = newPanel();
+            assertEquals("(default)", panel.getProfileCombo().getSelectedItem(),
+                    "(default) is selected while unassigned");
+            onEdt(() -> {
+                panel.setSize(900, 600);
+                layoutRecursively(panel);
+            });
+            JComboBox<String> combo = panel.getProfileCombo();
+            java.awt.Dimension pinned = combo.getPreferredSize();
+            java.awt.Font base = javax.swing.UIManager.getFont("ComboBox.font");
+            int[] styles = {java.awt.Font.PLAIN, java.awt.Font.BOLD, java.awt.Font.ITALIC,
+                    java.awt.Font.BOLD | java.awt.Font.ITALIC};
+            for (int style : styles) {
+                onEdt(() -> combo.setFont(base.deriveFont(style)));
+                assertEquals(pinned, combo.getPreferredSize(),
+                        "the combo's preferred size must stay pinned for font style " + style);
+            }
+        } finally {
+            restoreSystemAppliedMarker(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("FlatLaf: the editable combo keeps its document listener across a value-combo model rebuild (state refreshes on typing)")
+    void flatLafModelRebuildKeepsEditorListener() throws Exception {
+        final javax.swing.LookAndFeel[] previous = new javax.swing.LookAndFeel[1];
+        onEdt(() -> {
+            previous[0] = javax.swing.UIManager.getLookAndFeel();
+            try {
+                javax.swing.UIManager.setLookAndFeel("com.formdev.flatlaf.FlatDarkLaf");
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String prevMarker = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, null);
+        try {
+            org.junit.jupiter.api.Assumptions.assumeTrue(repo.listProfiles(ModuleIds.SYSTEM).isEmpty(),
+                    "requires the live no-profile environment (no system logging profiles on disk)");
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
+                    "the console buffer editor is an editable combo");
+            javax.swing.JTextField before = textFieldOf(combo);
+            assertNotNull(before, "the editable combo exposes its editor text field");
+            // Trigger the structural re-evaluation that swaps the value combo's model
+            // (a profile switch / refresh does this in the live app).
+            onEdt(panel::reevaluateRowStates);
+            javax.swing.JTextField after = textFieldOf(combo);
+            assertNotNull(after, "the combo still exposes an editor text field after the rebuild");
+            assertSame(before, after, "the L&F replaced the editor text field on the model swap - "
+                    + "the document listener is now on a detached field and typing no longer refreshes the row state");
+        } finally {
+            restoreSystemAppliedMarker(prevMarker);
+            onEdt(() -> {
+                try {
+                    if (previous[0] != null) {
+                        javax.swing.UIManager.setLookAndFeel(previous[0].getClass().getName());
+                    }
+                } catch (Exception ignored) {
+                    // best-effort L&F restore
+                }
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("FlatLaf (the live app's L&F): typing in the editable combo re-derives the row to not-applied immediately")
+    void flatLafNoProfileTypingUpdatesStateImmediately() throws Exception {
+        final javax.swing.LookAndFeel[] previous = new javax.swing.LookAndFeel[1];
+        onEdt(() -> {
+            previous[0] = javax.swing.UIManager.getLookAndFeel();
+            try {
+                javax.swing.UIManager.setLookAndFeel("com.formdev.flatlaf.FlatDarkLaf");
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String prevMarker = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, null);
+        try {
+            org.junit.jupiter.api.Assumptions.assumeTrue(repo.listProfiles(ModuleIds.SYSTEM).isEmpty(),
+                    "requires the live no-profile environment (no system logging profiles on disk)");
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
+                    "the console buffer editor is an editable combo");
+            javax.swing.JTextField field = textFieldOf(combo);
+            // The live sequence: a structural re-evaluation happens (profile machinery
+            // refreshes — it re-renders the grid, so the row label is a fresh instance),
+            // then the user types — the LIVE row's state must still refresh immediately.
+            onEdt(panel::reevaluateRowStates);
+            JLabel liveLabel = findLabel(panel, "console.maxLines");
+            assertNotNull(liveLabel, "the row label exists after the re-render");
+            onEdt(() -> field.setText("15002"));
+            assertEquals("15002", field.getText());
+            assertEquals(GuiColors.getUnsaved(), liveLabel.getForeground(),
+                    "the state must refresh immediately on typing (FlatLaf); color=" + liveLabel.getForeground());
+            assertTrue(liveLabel.getText().endsWith(" *"),
+                    "the edited row carries the unsaved star; label=" + liveLabel.getText());
+        } finally {
+            restoreSystemAppliedMarker(prevMarker);
+            onEdt(() -> {
+                try {
+                    if (previous[0] != null) {
+                        javax.swing.UIManager.setLookAndFeel(previous[0].getClass().getName());
+                    }
+                } catch (Exception ignored) {
+                    // best-effort L&F restore
+                }
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("FlatLaf: after an L&F updateUI() walk (editor field replacement) typing still refreshes the state immediately")
+    void flatLafTypingAfterUiWalkUpdatesStateImmediately() throws Exception {
+        final javax.swing.LookAndFeel[] previous = new javax.swing.LookAndFeel[1];
+        onEdt(() -> {
+            previous[0] = javax.swing.UIManager.getLookAndFeel();
+            try {
+                javax.swing.UIManager.setLookAndFeel("com.formdev.flatlaf.FlatDarkLaf");
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String prevMarker = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, null);
+        try {
+            org.junit.jupiter.api.Assumptions.assumeTrue(repo.listProfiles(ModuleIds.SYSTEM).isEmpty(),
+                    "requires the live no-profile environment (no system logging profiles on disk)");
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
+                    "the console buffer editor is an editable combo");
+            javax.swing.JTextField before = textFieldOf(combo);
+            // The live app runs L&F/font update walks (theme or font apply): an
+            // editable combo's updateUI() REPLACES its editor text field.
+            onEdt(() -> javax.swing.SwingUtilities.updateComponentTreeUI(panel));
+            javax.swing.JTextField live = textFieldOf(combo);
+            assertNotNull(live, "the combo still exposes an editor text field after the UI walk");
+            onEdt(() -> live.setText("15002"));
+            JLabel liveLabel = findLabel(panel, "console.maxLines");
+            assertEquals("15002", live.getText());
+            assertEquals(GuiColors.getUnsaved(), liveLabel.getForeground(),
+                    "the state must refresh immediately on typing after an L&F UI walk; color="
+                            + liveLabel.getForeground() + " (field replaced=" + (before != live) + ")");
+        } finally {
+            restoreSystemAppliedMarker(prevMarker);
+            onEdt(() -> {
+                try {
+                    if (previous[0] != null) {
+                        javax.swing.UIManager.setLookAndFeel(previous[0].getClass().getName());
+                    }
+                } catch (Exception ignored) {
+                    // best-effort L&F restore
+                }
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("the classic level combo's COLLAPSED text carries the value cue (italic for the L0 default value)")
+    void classicComboCollapsedTextCarriesValueCue() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String profile = "sys-collapsed-cue-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        repo.create(ModuleIds.SYSTEM, profile, new Properties()); // level falls back to the L0 default (INFO)
+        try {
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<?> level = assertInstanceOf(JComboBox.class, editorForLabel(panel, "level"),
+                    "the level editor is a combo");
+            assertFalse(level.isEditable(), "the level editor is a classic (non-editable) combo");
+            assertEquals("INFO", level.getSelectedItem(), "the level row loads with the L0 default value");
+            // FlatLaf paints the closed combo's value with the combo's OWN font, so
+            // the collapsed (not just the dropdown) text must carry the cue here.
+            assertTrue(level.getFont().isItalic(),
+                    "the collapsed level combo shows the L0 default value italic; font=" + level.getFont());
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(profile);
+        }
+    }
+
+    @Test
+    @DisplayName("the editable value combo's dropdown offers the saved, applied, L0 default and app-startup values (styled by their cue)")
+    void valueDropdownOffersBaselineAndCueValues() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String startup = "sys-dl-startup-" + System.nanoTime();
+        String other = "sys-dl-other-" + System.nanoTime();
+        Properties startupProps = new Properties();
+        startupProps.setProperty("console.maxLines", "1200");
+        repo.create(ModuleIds.SYSTEM, startup, startupProps);
+        Properties otherProps = new Properties();
+        otherProps.setProperty("console.maxLines", "1500"); // the L0 default value
+        repo.create(ModuleIds.SYSTEM, other, otherProps);
+        String previous = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, startup); // the app STARTS WITH 1200
+        try {
+            SystemLoggingPanel panel = newPanel();
+            onEdt(() -> panel.getProfileCombo().setSelectedItem(other)); // open the OTHER profile (1500)
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, "console.maxLines"),
+                    "the console buffer editor must be an editable combo");
+            List<String> items = new ArrayList<>();
+            for (int i = 0; i < combo.getItemCount(); i++) {
+                items.add((String) combo.getItemAt(i));
+            }
+            assertTrue(items.contains("1500"),
+                    "the saved/current (and L0 default) value is in the dropdown; items=" + items);
+            assertTrue(items.contains("1200"),
+                    "the applied + app-startup value is in the dropdown; items=" + items);
+            // Every dropdown entry is styled by its OWN cue: 1500 (the L0 default)
+            // is italic, 1200 (the value the app loaded with at startup) is bold.
+            @SuppressWarnings("unchecked")
+            javax.swing.ListCellRenderer<String> renderer = (javax.swing.ListCellRenderer<String>) combo.getRenderer();
+            javax.swing.JList<String> list = new javax.swing.JList<>();
+            JLabel defaultCell = (JLabel) renderer.getListCellRendererComponent(list, "1500", -1, false, false);
+            assertTrue(defaultCell.getFont().isItalic(),
+                    "the L0 default value reads italic in the dropdown; font=" + defaultCell.getFont());
+            assertFalse(defaultCell.getFont().isBold(), "the L0 default value is not the startup value here");
+            JLabel startupCell = (JLabel) renderer.getListCellRendererComponent(list, "1200", -1, false, false);
+            assertTrue(startupCell.getFont().isBold(),
+                    "the app-startup value reads bold in the dropdown; font=" + startupCell.getFont());
+            assertFalse(startupCell.getFont().isItalic(), "the app-startup value is not the L0 default here");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(startup);
+            deleteSystemProfileQuietly(other);
+        }
     }
 
     @Test
@@ -341,6 +881,122 @@ class SystemLoggingPanelTest {
         } finally {
             restoreSystemAppliedMarker(previous);
             deleteSystemProfileQuietly(target);
+            deleteSystemProfileQuietly(other);
+        }
+    }
+
+    @Test
+    @DisplayName("the collapsed profile combo paints the selected profile's status color (green if assigned, yellow otherwise)")
+    void collapsedProfileComboForegroundMatchesStatus() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String target = "zz-system-collapsed-target-" + System.nanoTime();
+        String other = "zz-system-collapsed-other-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        try {
+            repo.create(ModuleIds.SYSTEM, target, new Properties());
+            repo.create(ModuleIds.SYSTEM, other, new Properties());
+            repo.setApplied(ModuleIds.SYSTEM, target); // target is assigned
+
+            final SystemLoggingPanel[] holder = new SystemLoggingPanel[1];
+            onEdt(() -> holder[0] = new SystemLoggingPanel());
+            SystemLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+
+            // The assigned profile, when selected, paints the applied (green) color.
+            onEdt(() -> combo.setSelectedItem(target));
+            assertEquals(GuiColors.getApplied(), combo.getForeground(),
+                    "the collapsed selector shows the assigned profile in the applied (green) color");
+
+            // An unassigned profile, when selected, paints the saved (yellow) color.
+            onEdt(() -> combo.setSelectedItem(other));
+            assertEquals(GuiColors.getSaved(), combo.getForeground(),
+                    "the collapsed selector shows an unassigned (loaded) profile in the saved (yellow) color");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(target);
+            deleteSystemProfileQuietly(other);
+        }
+    }
+
+    @Test
+    @DisplayName("clicking the (default) profile's check icon moves the assignment onto (default) (clears the explicit pointer) without changing the selection")
+    void defaultIconClickMovesAssignmentToDefault() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String target = "zz-system-default-click-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        try {
+            repo.create(ModuleIds.SYSTEM, target, new Properties());
+            repo.setApplied(ModuleIds.SYSTEM, target); // target is the assigned (checked) profile
+
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            assertEquals(target, combo.getSelectedItem(),
+                    "the combo starts on the assigned (target) profile");
+
+            // The click handling lives on the popup's list (the cell renderer
+            // is one shared component for every row). The constructor already
+            // bound it (no L&F change in the test).
+            final JList<?>[] listHolder = new JList<?>[1];
+            onEdt(() -> {
+                JList<?> list = panel.getBoundAssignmentIconClickList();
+                assertNotNull(list, "the popup list must be reachable for the app's L&F");
+                // a laid-out size (tall enough for every row) so the list's
+                // locationToIndex works headless
+                list.setSize(200, 10000);
+                listHolder[0] = list;
+            });
+            JList<?> list = listHolder[0];
+
+            int defaultRow = indexOf(combo, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY);
+            assertNotEquals(-1, defaultRow, "the (default) profile is listed");
+            int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            java.awt.Rectangle defaultBounds = list.getCellBounds(defaultRow, defaultRow);
+            assertNotNull(defaultBounds, "the popup list must lay out the rows after setSize");
+            int y = defaultBounds.y + defaultBounds.height / 2;
+
+            // A press+click INSIDE the (default) row's icon zone clears the explicit
+            // assignment — the check moves onto (default) (the cross-module contract:
+            // (default) is checkable, exactly one row is checked at all times).
+            clickRow(list, iconX, y);
+            assertNull(repo.getApplied(ModuleIds.SYSTEM),
+                    "the (default) icon click clears the explicit assignment (the check moves onto (default))");
+            assertEquals(target, combo.getSelectedItem(),
+                    "the (default) icon click does NOT change the profile selection");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(target);
+        }
+    }
+
+    @Test
+    @DisplayName("the profile combo paints the app-startup (launch) profile bold, like the appearance module")
+    void profileComboStartupProfileIsBold() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String launch = "zz-system-launch-" + System.nanoTime();
+        String other = "zz-system-launch-other-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        try {
+            repo.create(ModuleIds.SYSTEM, launch, new Properties());
+            repo.create(ModuleIds.SYSTEM, other, new Properties());
+            repo.setApplied(ModuleIds.SYSTEM, launch); // the app starts with 'launch'
+
+            final SystemLoggingPanel[] holder = new SystemLoggingPanel[1];
+            onEdt(() -> holder[0] = new SystemLoggingPanel());
+            JComboBox<String> combo = holder[0].getProfileCombo();
+            @SuppressWarnings("unchecked")
+            javax.swing.ListCellRenderer<String> renderer = (javax.swing.ListCellRenderer<String>) combo.getRenderer();
+            javax.swing.JList<String> list = new javax.swing.JList<>();
+
+            // The renderer is a single shared label — capture the font right after each render.
+            JLabel launchCell = (JLabel) renderer.getListCellRendererComponent(list, launch, -1, false, false);
+            assertTrue(launchCell.getFont().isBold(),
+                    "the app-startup (launch) profile is painted bold; font=" + launchCell.getFont());
+            JLabel otherCell = (JLabel) renderer.getListCellRendererComponent(list, other, -1, false, false);
+            assertFalse(otherCell.getFont().isBold(),
+                    "a non-startup profile is not bold; font=" + otherCell.getFont());
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(launch);
             deleteSystemProfileQuietly(other);
         }
     }

@@ -31,10 +31,6 @@ public final class GuiColors {
         return ColorPaletteManager.getColor("saved");
     }
 
-    public static Color getSavedInit() {
-        return ColorPaletteManager.getColor("savedInit");
-    }
-
     /**
      * Gets the color for "unsaved and applied" values: the value differs from the
      * saved profile content but matches exactly the applied (running) baseline —
@@ -44,10 +40,6 @@ public final class GuiColors {
      */
     public static Color getUnsavedApplied() {
         return ColorPaletteManager.getColor("unsavedApplied");
-    }
-
-    public static Color getUnsavedInit() {
-        return ColorPaletteManager.getColor("unsavedInit");
     }
 
     public static Color getPeerDisconnected() {

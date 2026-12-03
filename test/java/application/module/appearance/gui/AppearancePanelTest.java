@@ -13,7 +13,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -22,13 +24,16 @@ import javax.swing.JDialog;
 import javax.swing.JComboBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.JList;
+import javax.swing.JScrollPane;
 import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.GraphicsEnvironment;
 import java.awt.Window;
 import java.io.BufferedReader;
@@ -57,11 +62,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tests for {@link AppearancePanel} â€” the profile selector row geometry.
+ * Tests for {@link AppearancePanel} — the profile selector row geometry.
  * <p>
  * Verifies that the profile selector combo sits at the toolbar row's RIGHT
  * end (after the last button) with the SAME gap and the SAME combo sizing as
- * the module logging profile panel's profile selector â€” the two profile
+ * the module logging profile panel's profile selector — the two profile
  * selectors must look identical in both panels.
  * </p>
  *
@@ -71,6 +76,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @DisplayName("AppearancePanel profile selector Tests")
 class AppearancePanelTest {
+
+    /**
+     * The L&F the JVM had when this test class started. Constructing an
+     * {@link AppearancePanel} or switching its profile combo applies the
+     * profile's theme globally ({@code UIManager}, through the panel's
+     * {@code performLoadProfileNow}); several tests do so and never switch
+     * back. The class must not leak that state to the other test classes
+     * sharing the JVM — their pixel checks are L&F-sensitive (a search band
+     * painted over the field's theme background must match the theme's font
+     * metrics).
+     * <p>
+     * The restore happens ONCE, after the whole class ({@code @AfterAll})
+     * rather than after every test: each test establishes its own L&F (a
+     * fixture profile through panel construction or {@code withFlatLaf()}),
+     * and every extra {@code UIManager.setLookAndFeel} pass is expensive in
+     * the full suite (the {@code FlatLafPanel}s constructed by earlier tests
+     * keep a global {@code lookAndFeel} change listener that re-runs
+     * {@code AppearanceModule.updateAllUIs()} over every open window).
+     */
+    private static javax.swing.LookAndFeel classStartLaf;
+
+    @BeforeAll
+    static void rememberTheClassStartLookAndFeel() {
+        classStartLaf = onEdtGet(UIManager::getLookAndFeel);
+    }
+
+    /** Restores the pre-test-class L&F once the whole class has run (see {@link #classStartLaf}). */
+    @AfterAll
+    static void restoreTheClassStartLookAndFeel() {
+        restoreLaf(classStartLaf);
+    }
 
     private static void onEdt(Runnable action) {
         try {
@@ -110,7 +146,7 @@ class AppearancePanelTest {
         onEdt(() -> {
             // Defensive icon-font registration (the app registers it at startup
             // in AppearanceModule#init; this covers standalone/test
-            // construction â€” the HelpButton in the toolbar needs it).
+            // construction — the HelpButton in the toolbar needs it).
             IconFontSwing.register(FontAwesome.getIconFont());
             // The FlatLaf prefs node is initialized at app startup; the
             // theme tab (FlatLafPanel) reads it in its constructor.
@@ -165,7 +201,7 @@ class AppearancePanelTest {
                 "skipped: no logging profile selected (no profiles on disk)");
 
         // Both selectors sit at the RIGHT end of their toolbar row, after
-        // the last (Help) button â€” and the gap between the buttons and the
+        // the last (Help) button — and the gap between the buttons and the
         // combo is the SAME shared value in both panels.
         int appearanceGap = gapBetweenButtonsAndCombo(appearance, appearanceCombo);
         int loggingGap = gapBetweenButtonsAndCombo(logging, loggingCombo);
@@ -176,19 +212,45 @@ class AppearancePanelTest {
 
         // Same combo PREFERRED (intrinsic) size in both panels: the combo's own size is
         // driven by the shared check/circle cell renderer and the shared 18-char prototype,
-        // so the two selectors have the same intrinsic size. The appearance combo's
-        // COLLAPSED text is intentionally styled (bold for the launch profile, italic for
-        // the default), which changes its intrinsic WIDTH, so to compare the two fairly
-        // (icon + prototype + border) both are measured with the same base font. The
+        // so the two selectors have the same intrinsic size. The appearance combo's size
+        // is PINNED to the WIDEST cue style (bold-italic, both cues at once) so the
+        // selector width never changes with the selected profile's cue, so it is
+        // compared against the logging combo measured in that SAME widest font
+        // (icon + prototype + border).
         // laid-out width/height are deliberately NOT compared — the toolbar row (MigLayout)
         // and its responsive scroll wrapper stretch and position the combo, so its laid-out
         // size depends on each toolbar's own button row and wrapper insets, which differ
         // slightly between the appearance and the logging panel.
         java.awt.Font sharedBaseFont = javax.swing.UIManager.getFont("ComboBox.font");
-        loggingCombo.setFont(sharedBaseFont);
-        appearanceCombo.setFont(sharedBaseFont);
+        loggingCombo.setFont(sharedBaseFont.deriveFont(java.awt.Font.BOLD | java.awt.Font.ITALIC));
         assertEquals(loggingCombo.getPreferredSize(), appearanceCombo.getPreferredSize(),
-                "the profile combos must have identical preferred (intrinsic) sizes");
+                "the appearance combo's pinned size must equal the intrinsic size of the shared-prototype combo in the widest (bold-italic) font");
+    }
+
+    @Test
+    @DisplayName("the profile selector's size never changes with the selected profile's cue (bold/italic/plain)")
+    void profileSelectorSizeStableAcrossCueFonts() {
+        AppearancePanel appearance = newAppearancePanel();
+        JComboBox<String> combo = appearance.getProfileComboBox();
+        Assumptions.assumeTrue(combo.getSelectedItem() != null,
+                "skipped: no appearance profile selected (no profiles on disk)");
+        onEdt(() -> {
+            appearance.setSize(900, 600);
+            layoutRecursively(appearance);
+        });
+        // The combo may currently carry any cue font (bold launch / italic default /
+        // plain) — cycling through ALL cue styles must leave the pinned preferred
+        // size untouched (the reported bug: the bold launch profile widened the
+        // selector, every other profile shrank it back).
+        java.awt.Dimension pinned = combo.getPreferredSize();
+        java.awt.Font base = javax.swing.UIManager.getFont("ComboBox.font");
+        int[] styles = {java.awt.Font.PLAIN, java.awt.Font.BOLD, java.awt.Font.ITALIC,
+                java.awt.Font.BOLD | java.awt.Font.ITALIC};
+        for (int style : styles) {
+            onEdt(() -> combo.setFont(base.deriveFont(style)));
+            assertEquals(pinned, combo.getPreferredSize(),
+                    "the combo's preferred size must stay pinned for font style " + style);
+        }
     }
 
     @Test
@@ -522,9 +584,9 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("switching to another profile with an unsaved theme change loads the target DIRECTLY (no intermediate reload of the current profile)")
-    void profileSwitchWithUnsavedThemeChangeLoadsTargetDirectly() throws Exception {
-        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display (modal dialog)");
+    @DisplayName("switching profiles keeps the outgoing profile's unsaved changes in the per-profile workspace (no dialog) and restores them on the switch back")
+    void profileSwitchKeepsUnsavedChangesInWorkspace() throws Exception {
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
 
         // Back up the real settings file and install a fixture: a source
         // profile (FlatDark theme) + one target profile with a FlatLight theme.
@@ -569,36 +631,6 @@ class AppearancePanelTest {
                     """.formatted(SOURCE_PROFILE);
             Files.writeString(GUI_SETTINGS_PATH, fixture, StandardCharsets.UTF_8);
 
-            // Capture every profile load: performLoadProfileNow() logs
-            // "Loading Look and Feel profile: '<name>'" (SLF4J -> Log4j2). The
-            // event sequence is the exact, race-free observable of WHICH
-            // profiles were (re)loaded during the switch. The capture appender
-            // is attached to the ROOT of the Log4j2 context that the SLF4J
-            // binding (log4j-slf4j2-impl) resolved to in this JVM — the single
-            // provider context every SLF4J logger in this process logs
-            // through, independent of which ContextFactory the test JVM
-            // currently holds.
-            LoggerContext ctx = slf4jBindingContext();
-            LoggerConfig rootConfig = ctx.getConfiguration().getRootLogger();
-            Level oldLevel = rootConfig.getLevel();
-            rootConfig.setLevel(Level.INFO);
-            List<String> loadEvents = Collections.synchronizedList(new ArrayList<>());
-            AbstractAppender capture = new AbstractAppender("appearance-switch-capture", null,
-                    PatternLayout.createDefaultLayout(), false) {
-                @Override
-                public void append(LogEvent event) {
-                    if (event.getMessage() != null) {
-                        String msg = event.getMessage().getFormattedMessage();
-                        if (msg.startsWith("Loading Look and Feel profile")) {
-                            loadEvents.add(msg);
-                        }
-                    }
-                }
-            };
-            capture.start();
-            rootConfig.addAppender(capture, Level.INFO, null);
-            ctx.updateLoggers();
-
             final AppearancePanel[] holder = new AppearancePanel[1];
             final JFrame[] frameHolder = new JFrame[1];
             onEdt(() -> {
@@ -625,49 +657,13 @@ class AppearancePanelTest {
                 }
             });
 
-            // Auto-answer the "Unsaved Changes" dialog with "Discard"
-            // (the modal dialog pumps the EDT, so this Swing timer fires).
-            CountDownLatch discarded = new CountDownLatch(1);
-            Timer dialogCloser = new Timer(250, e -> {
-                for (Window w : Window.getWindows()) {
-                    if (w instanceof JDialog dialog && dialog.isShowing()
-                            && "Unsaved Changes".equals(dialog.getTitle())) {
-                        JButton discard = findButton(dialog, "Discard");
-                        if (discard != null) {
-                            discard.doClick();
-                            discarded.countDown();
-                            ((Timer) e.getSource()).stop();
-                            return;
-                        }
-                    }
-                }
-            });
-            dialogCloser.setRepeats(true);
-            dialogCloser.start();
-
             try {
-                // Switch to the target profile â€” blocks until the dialog
-                // is answered (Discard).
+                // Switch to the target profile: NO "unsaved changes" dialog — the
+                // source profile's dirty state is persisted into the per-profile
+                // workspace (the module logging profile panel's switchProfile).
                 onEdt(() -> combo.setSelectedItem(TARGET_PROFILE));
-                assertTrue(discarded.await(10, TimeUnit.SECONDS),
-                        "the unsaved-changes dialog appeared and was answered with Discard");
 
-                // Wait until the target profile's load has started (its
-                // log event fires at the very start of the load).
-                long deadline = System.currentTimeMillis() + 15_000;
-                while (System.currentTimeMillis() < deadline
-                        && loadEvents.stream().noneMatch(m -> m.contains("'" + TARGET_PROFILE + "'"))) {
-                    Thread.sleep(100);
-                }
-                Thread.sleep(300); // let any (incorrect) intermediate load event settle
-                List<String> events = List.copyOf(loadEvents);
-
-                assertTrue(events.stream().anyMatch(m -> m.contains("'" + TARGET_PROFILE + "'")),
-                        "the selected profile was loaded after discarding: " + events);
-                assertFalse(events.stream().anyMatch(m -> m.contains("'" + SOURCE_PROFILE + "'")),
-                        "the source profile must NOT be reloaded before the switch "
-                                + "(direct switch to the target): " + events);
-
+                // The target profile is loaded (from disk — it is clean).
                 onEdt(() -> {
                     assertEquals(FlatLightLaf.class.getName(),
                             UIManager.getLookAndFeel().getClass().getName(),
@@ -675,11 +671,27 @@ class AppearancePanelTest {
                     assertEquals(TARGET_PROFILE, combo.getSelectedItem(),
                             "the combo shows the target profile");
                 });
+
+                // The source profile is now dirty (in the workspace): its combo
+                // entry carries the unsaved star.
+                ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
+                @SuppressWarnings("unchecked")
+                JLabel sourceCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                        new JList<>(new String[] { SOURCE_PROFILE, TARGET_PROFILE }), SOURCE_PROFILE, 0, false, false));
+                assertEquals(SOURCE_PROFILE + " *", sourceCell.getText(),
+                        "the source profile's unsaved state is kept in the workspace (the star)");
+
+                // Switch back: the source profile's unsaved (FlatLight) theme is
+                // restored from the workspace (NOT its FlatDark disk state).
+                onEdt(() -> combo.setSelectedItem(SOURCE_PROFILE));
+                onEdt(() -> {
+                    assertEquals(FlatLightLaf.class.getName(),
+                            UIManager.getLookAndFeel().getClass().getName(),
+                            "the source profile's unsaved theme is restored from the workspace");
+                    assertEquals(SOURCE_PROFILE, combo.getSelectedItem(),
+                            "the combo shows the source profile");
+                });
             } finally {
-                dialogCloser.stop();
-                rootConfig.removeAppender("appearance-switch-capture");
-                rootConfig.setLevel(oldLevel);
-                capture.stop();
                 onEdt(() -> frameHolder[0].dispose());
             }
         } finally {
@@ -704,6 +716,103 @@ class AppearancePanelTest {
         List<String> sources = onEdtGet(panel::copySourceProfiles);
         assertTrue(sources.contains(AppearancePanel.DEFAULT_PROFILE_NAME),
                 "the (default) entry is offered as a copy source");
+    }
+
+    @Test
+    @DisplayName("the 'Reset to Saved' button is present with its icon, enabled on a file-backed profile and disabled on (default)")
+    void resetSavedButtonPresentStyledAndEnabledCorrectly() throws Exception {
+        String target = "zz-appearance-reset-saved-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        try {
+            writeProfileFixture(target);
+            writeSettingsFixture(target); // the combo starts on the (file-backed) target profile
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "the combo starts on the file-backed target profile");
+
+            JButton resetSaved = findButtonByTooltip(panel, "Reset to Saved");
+            assertNotNull(resetSaved, "the toolbar carries the 'Reset to Saved' button");
+            assertNotNull(resetSaved.getIcon(), "the 'Reset to Saved' button carries its icon");
+            assertTrue(onEdtGet(resetSaved::isEnabled),
+                    "'Reset to Saved' is enabled on a file-backed profile");
+
+            // Switch to the (default) baseline: the button is disabled (no on-disk file).
+            onEdt(() -> combo.setSelectedItem(AppearancePanel.DEFAULT_PROFILE_NAME));
+            assertFalse(onEdtGet(resetSaved::isEnabled),
+                    "'Reset to Saved' is disabled on the (default) baseline");
+        } finally {
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
+        }
+    }
+
+    @Test
+    @DisplayName("'Reset to Saved' discards the profile's in-memory unsaved state and reloads it from disk")
+    void resetSavedDiscardsInMemoryStateAndReloadsFromDisk() throws Exception {
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        String target = "zz-appearance-reset-discard-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        try {
+            // The target profile's DISK state is FlatDark.
+            writeProfileFixture(target);
+            writeSettingsFixture(target);
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            assertEquals(target, onEdtGet(combo::getSelectedItem),
+                    "the combo starts on the file-backed target profile");
+
+            // An UNSAVED theme change (the disk state is FlatDark).
+            onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(FlatLightLaf.class.getName());
+                } catch (Exception e) {
+                    throw new AssertionError("Failed to switch to the FlatLight theme", e);
+                }
+            });
+            // The target profile is dirty (the unsaved FlatLight change).
+            ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
+            @SuppressWarnings("unchecked")
+            JLabel dirtyCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    new JList<>(new String[] { target }), target, 0, false, false));
+            assertEquals(target + " *", dirtyCell.getText(),
+                    "the profile is dirty (the unsaved change) before Reset to Saved");
+
+            // Reset to Saved: the in-memory state is discarded and the disk state (FlatDark) is reloaded.
+            JButton resetSaved = findButtonByTooltip(panel, "Reset to Saved");
+            onEdt(resetSaved::doClick);
+            onEdt(() -> {
+                assertEquals(FlatDarkLaf.class.getName(),
+                        UIManager.getLookAndFeel().getClass().getName(),
+                        "Reset to Saved reloads the disk state (FlatDark)");
+            });
+            @SuppressWarnings("unchecked")
+            JLabel cleanCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+                    new JList<>(new String[] { target }), target, 0, false, false));
+            assertEquals(target, cleanCell.getText(),
+                    "the profile is clean (no star) after Reset to Saved");
+        } finally {
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
+        }
+    }
+
+    /** Recursively finds a toolbar button whose tooltip contains the given marker. */
+    private static JButton findButtonByTooltip(Container root, String tooltipMarker) {
+        for (Component c : root.getComponents()) {
+            if (c instanceof JButton b
+                    && b.getToolTipText() != null
+                    && b.getToolTipText().contains(tooltipMarker)) {
+                return b;
+            }
+            if (c instanceof Container container) {
+                JButton found = findButtonByTooltip(container, tooltipMarker);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -896,14 +1005,14 @@ class AppearancePanelTest {
             assertNotNull(targetBounds, "the popup list must lay out the rows after setSize");
             int y = targetBounds.y + targetBounds.height / 2;
 
-            // A press INSIDE the icon zone ASSIGNS the clicked (target) profile…
+            // A press INSIDE the icon zone ASSIGNS the clicked (target) profile—…
             clickListRow(list, iconX, y);
             assertEquals(target, persistedStartupProfile(),
                     "the icon click records the startup assignment in the SSOT");
             assertEquals(initialSelection, onEdtGet(combo::getSelectedItem),
                     "the icon click does NOT change the profile selection");
 
-            // …and a second icon click UNASSIGNS it (back to the built-in (default)).
+            // —…and a second icon click UNASSIGNS it (back to the built-in (default)).
             clickListRow(list, iconX, y);
             assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, persistedStartupProfile(),
                     "the second icon click clears the assignment (back to (default))");
@@ -1100,6 +1209,56 @@ class AppearancePanelTest {
         assertTrue(all.contains("assignment"), "the assignment (check icon) cue is explained: " + all);
         assertTrue(all.contains(".properties") && all.contains("conf/appearance/profiles"),
                 "the storage location is documented: " + all);
+    }
+
+    @Test
+    @DisplayName("the help content fits the dialog's initial size (no vertical scrollbar; it stays a fallback only)")
+    void profileHelpContentFitsWithoutScrollBar() {
+        AppearancePanel panel = newAppearancePanel();
+        boolean vbarVisible = onEdtGet(() -> {
+            JPanel content = panel.buildProfileHelpContent();
+            JScrollPane scroll = new JScrollPane(content,
+                    JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+            Dimension pref = content.getPreferredSize();
+            scroll.setPreferredSize(new Dimension(pref.width, pref.height + 6));
+            scroll.setSize(scroll.getPreferredSize());
+            scroll.doLayout();
+            return scroll.getVerticalScrollBar().isVisible();
+        });
+        assertFalse(vbarVisible,
+                "the content fits the dialog's initial size, so no vertical scrollbar is needed "
+                        + "(it stays a fallback only when the dialog is shrunk)");
+    }
+
+    @Test
+    @DisplayName("shrinking the profile help dialog shows the vertical scrollbar (the content does not squish)")
+    void profileHelpDialogScrollsWhenShrunk() {
+        AppearancePanel panel = newAppearancePanel();
+        JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
+        try {
+            // The scroll pane holds the (fixed-width) help content in the dialog's CENTER.
+            JScrollPane scroll = onEdtGet(() -> (JScrollPane) dialog.getContentPane().getComponent(0));
+            assertFalse(scroll.getVerticalScrollBar().isVisible(),
+                    "no vertical scrollbar at the dialog's initial (packed) size");
+
+            // The user's repro: the dialog is shrunk well below the content's height —
+            // the BorderLayout hands the scroll pane the remaining (smaller) height.
+            onEdt(() -> {
+                scroll.setSize(scroll.getWidth(), 200);
+                scroll.doLayout();
+            });
+            assertTrue(scroll.getVerticalScrollBar().isVisible(),
+                    "a shrunk dialog must show the vertical scrollbar (the content is pinned at its "
+                            + "preferred size, so the viewport scrolls instead of squishing the rows)");
+            // The root-cause guard: the view keeps its preferred height (no squish).
+            int viewHeight = onEdtGet(() -> scroll.getViewport().getView().getHeight());
+            int preferredHeight = onEdtGet(() -> scroll.getViewport().getView().getPreferredSize().height);
+            assertEquals(preferredHeight, viewHeight,
+                    "the help content must keep its preferred height in a shrunk dialog "
+                            + "(view=" + viewHeight + ", preferred=" + preferredHeight + ")");
+        } finally {
+            onEdt(dialog::dispose);
+        }
     }
 
     /** Recursively collects the text of every {@link JLabel} in the tree. */

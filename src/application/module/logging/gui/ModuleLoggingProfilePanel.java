@@ -53,6 +53,7 @@ import javax.swing.JViewport;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
@@ -224,6 +225,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private final Map<String, String> rowLabels = new LinkedHashMap<>();
     /** key → the label component currently shown for the row (rebuilt on every full render). */
     private final Map<String, JLabel> rowLabelComponents = new LinkedHashMap<>();
+    /** key → the document listener currently bound for the row (see {@link #rowListenerBindings}). */
+    private final Map<String, DocumentListener> rowDocumentListeners = new LinkedHashMap<>();
+    /** key → the text component the row's document listener is bound to (the editable combo's
+     *  editor field, or the plain text field itself). An L&F walk ({@link #updateUI()})
+     *  REPLACES an editable combo's editor text field, leaving the previous binding on a
+     *  detached field — the maps let {@link #rebindRowDocumentListeners()} re-attach it. */
+    private final Map<String, JTextField> rowListenerBindings = new LinkedHashMap<>();
     /** key → the application default value of the row (also the value shown for the virtual "Default" profile). */
     private final Map<String, String> rowDefaults = new LinkedHashMap<>();
     /** key → the SAVED (on-disk) baseline value of the row (kept for the value combos' per-item dropdown coloring). */
@@ -430,14 +438,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
      */
     private ApplyConfirmationProvider applyConfirmationProvider;
     /**
-     * Help text shown by the Help button. {@code null} means the core shows its own
+     * Help content shown by the Help button. {@code null} means the core shows its own
      * structured default help ({@link #buildDefaultHelpContent()}) in a compact
      * {@link HelpDialog}; a non-null supplier (registered via
-     * {@link #setHelpSupplier(java.util.function.Supplier)}) overrides it with host HTML.
+     * {@link #setHelpSupplier(java.util.function.Supplier)}) overrides it with host-built
+     * structured content (the same {@link HelpDialog} row components, so every help popup
+     * reads identically).
      */
-    private java.util.function.Supplier<String> helpSupplier;
-    /** True while the core's structured default help is in effect (no host supplier registered). */
-    private boolean usesDefaultHelp = true;
+    private java.util.function.Supplier<JComponent> helpSupplier;
 
     /**
      * Creates a generic per-module logging profile editor WITHOUT a host {@link ModuleContext},
@@ -513,8 +521,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // selection is the module's APPLIED profile (the profile the user applied
         // last) — the applied state is visible the moment the panel opens. With no
         // applied profile (or a stale marker), the virtual "Default" entry (the
-        // first combo item) stays selected. (Two-state module mode: there is no
-        // applied marker — the first combo item is always the default selection.)
+        // first combo item) stays selected. (Two-state module mode: the virtual
+        // (default) entry is a reference baseline only — while file-backed
+        // profiles exist, the FIRST LISTED PROFILE is the default selection; with
+        // none, the (default) entry stands in.)
         // The same box-height unification the node configuration panel's search
         // row applies (ConfigurationUtils#unifyTitledBoxHeights — the standard
         // combo height, measured with all search children shown): the two
@@ -524,7 +534,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         ConfigurationUtils.unifyTitledBoxHeights(searchPanel, statusPanel);
         refreshProfileList();
         if (profileCombo.getItemCount() > 0 && !preselectModuleAppliedProfile()) {
-            selectSilently(0);
+            int initial = (twoStateModuleMode && fileProfileCount > 0) ? 1 : 0;
+            selectSilently(initial);
             switchProfile();
         }
     }
@@ -617,18 +628,23 @@ public class ModuleLoggingProfilePanel extends JPanel {
         showUnsavedAppliedBox.setToolTipText(
                 "Show / hide the values that differ from the selected profile's saved content but match "
                         + "this view's applied baseline.");
-        showUnsavedInitBox = statusPanel.addCheckbox("Unsaved Init", GuiColors.getUnsavedInit(), true);
+        // The init-matching states carry no palette color of their own — they
+        // are painted in the color of their saved-axis sibling and marked
+        // BOLD (stateFontStyle), so the boxes use the same two cues.
+        showUnsavedInitBox = statusPanel.addCheckbox("Unsaved Init", GuiColors.getUnsaved(), true);
         showUnsavedInitBox.setToolTipText(
                 "Show / hide values that match the profile's initialization snapshot but differ from both "
                         + "the saved profile and this view's applied baseline.");
+        showUnsavedInitBox.setFont(showUnsavedInitBox.getFont().deriveFont(Font.BOLD));
         showSavedBox = statusPanel.addCheckbox("Saved", GuiColors.getSaved(), true);
         showSavedBox.setToolTipText(
                 "Show / hide values saved since module initialization that differ from both the init "
                         + "snapshot and the comparison-only applied baseline.");
-        showSavedInitBox = statusPanel.addCheckbox("Saved Init", GuiColors.getSavedInit(), true);
+        showSavedInitBox = statusPanel.addCheckbox("Saved Init", GuiColors.getSaved(), true);
         showSavedInitBox.setToolTipText(
                 "Show / hide values that match the saved profile and its initialization snapshot, "
                         + "but differ from this view's applied baseline.");
+        showSavedInitBox.setFont(showSavedInitBox.getFont().deriveFont(Font.BOLD));
         showAppliedBox = statusPanel.addCheckbox("Saved Applied", GuiColors.getApplied(), true);
         showAppliedBox.setToolTipText(
                 "Show / hide the values that are saved in the selected profile AND match exactly the "
@@ -672,11 +688,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * (the host flag toggles, or the file-backed profile count crosses zero).
      * </p>
      */
-    private void updateStatusFilterForMode() {
+    protected void updateStatusFilterForMode() {
         if (showUnsavedBox == null || showAppliedBox == null) {
             return; // filter not built yet
         }
-        if (isNoProfileTwoStateMode()) {
+        if (appliedAxisFilterActive()) {
             showUnsavedBox.setText("Not applied");
             showUnsavedBox.setToolTipText(
                     "Show / hide the values that differ from this view's running applied baseline.");
@@ -696,9 +712,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
             showAppliedBox.setToolTipText(
                     "Show / hide the values that are saved in the selected profile AND match exactly the "
                             + "applied baseline.");
-            showUnsavedAppliedBox.setVisible(true);
+            // The applied-axis boxes (Unsaved Applied / Saved) are hidden when the
+            // selected profile makes them unreachable — the system tab hides them
+            // for the virtual Default (saved and applied share the built-in L0
+            // source there); the base keeps them visible in every profile mode.
+            showUnsavedAppliedBox.setVisible(!appliedAxisBoxesSuppressed());
             showUnsavedInitBox.setVisible(!initFilterBoxesSuppressed);
-            showSavedBox.setVisible(true);
+            showSavedBox.setVisible(!appliedAxisBoxesSuppressed());
             showSavedInitBox.setVisible(!initFilterBoxesSuppressed);
             if (twoStateModuleMode) {
                 // The two-state module mode has no applied reference and no init
@@ -709,116 +729,54 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 showAppliedBox.setVisible(false);
             }
         }
+        statusPanel.revalidate();
     }
 
     /**
-     * The "Show values" box's color-legend help — the same dialog the node
-     * configuration panel shows from its legend button: the shared
-     * four-state model plus the logging-profile init comparisons.
+     * Whether the applied-axis "Show values" boxes (Unsaved Applied / Saved)
+     * should be hidden for the current selection in the standard (four-state)
+     * layout. The base keeps them visible in every profile mode. (The system
+     * tab's virtual Default no longer suppresses them here — it switches to the
+     * applied axis outright, see {@link #appliedAxisFilterActive()}.)
+     *
+     * @return true to hide the two applied-axis boxes
      */
-    private void showColorLegendHelp() {
-        if (isNoProfileTwoStateMode()) {
-            // The no-profile two-state mode reads on the applied axis only:
-            // each value is compared against the running applied baseline
-            // (there is no file-backed profile to compare the saved axis to).
-            String msg = "<html><body style='width: 350px'>" +
-                    "<h3>Color Coding Legend</h3>" +
-                    "<p>The logger rows are color-coded to indicate their current status. With no " +
-                    "file-backed profile, each value is compared against the running applied " +
-                    "baseline — the value actually in effect for this context.</p>" +
-                    "<ul>" +
-                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied())
-                    + "'>\u25A0 Applied Values:</font></b> " +
-                    "These values match exactly the running applied baseline.</li>" +
-                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved())
-                    + "'>\u25A0 Not Applied Values:</font></b> " +
-                    "These values differ from the running applied baseline. Not-applied rows are " +
-                    "additionally marked with a trailing <b>*</b> star on their label.</li>" +
-                    "</ul>" +
-                    "</body></html>";
-            JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
-        if (twoStateModuleMode) {
-            String msg = "<html><body style='width: 350px'>" +
-                    "<h3>Color Coding Legend</h3>" +
-                    "<p>The logger rows are color-coded to indicate their current status. Each value is " +
-                    "compared against the selected profile's saved (on-disk) content — the profile is a " +
-                    "definition only: it has no applied state and no initialization snapshot.</p>" +
-                    "<ul>" +
-                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved())
-                    + "'>\u25A0 Unsaved Values:</font></b> " +
-                    "These values differ from the selected profile's saved content. Unsaved rows are " +
-                    "additionally marked with a trailing <b>*</b> star on their label.</li>" +
-                    "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved())
-                    + "'>\u25A0 Saved Values:</font></b> " +
-                    "These values match the selected profile's saved content.</li>" +
-                    "</ul>" +
-                    "</body></html>";
-            JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
-        String baselineScope = appliedBaselineScopeDescription();
-        boolean moduleScope = appliedProfileNameSupplier == null;
-        String comparison = moduleScope
-                ? "against the selected profile's saved content, its module-init snapshot, and this view's "
-                        + "applied comparison baseline. "
-                : "against the selected profile's saved content, this editor's initialization snapshot, and "
-                        + "this node profile's assigned logging baseline. ";
-        String savedDescription = moduleScope
-                ? "These values differ from both the module-init snapshot and the applied comparison baseline; "
-                        + "they were saved after this module editor initialized."
-                : "These values were saved after this editor initialized and differ from this node profile's "
-                        + "assigned logging baseline.";
-        String savedInitScope = moduleScope
-                ? "the module-init snapshot but differ from the module's comparison-only applied reference."
-                : "this profile editor's initialization snapshot but differ from this node profile's assigned "
-                        + "logging baseline.";
-        String savedInitDescription = "<li><b><font color='"
-                + ConfigurationUtils.toHex(GuiColors.getSavedInit())
-                + "'>\u25A0 Saved Init Values:</font></b> "
-                + "These values still match the saved profile and " + savedInitScope + "</li>";
-        String unsavedInitDescription = "<li><b><font color='"
-                + ConfigurationUtils.toHex(GuiColors.getUnsavedInit())
-                + "'>\u25A0 Unsaved Init Values:</font></b> "
-                + "These values differ from both the saved profile and applied baseline, but still match "
-                + "this profile editor's initialization snapshot.</li>";
-        String unsavedDescription = "<li><b><font color='"
-                + ConfigurationUtils.toHex(GuiColors.getUnsaved())
-                + "'>\u25A0 Unsaved Values:</font></b> "
-                + "These values differ from the saved profile, applied baseline, and initialization snapshot.</li>";
-        String msg = "<html><body style='width: 350px'>" +
-                "<h3>Color Coding Legend</h3>" +
-                "<p>The logger rows are color-coded to indicate their current status. Each value is compared " +
-                comparison +
-                baselineScope + "</p>" +
-                "<ul>" +
-                unsavedDescription +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsavedApplied())
-                + "'>\u25A0 Unsaved Applied Values:</font></b> " +
-                "These values differ from the selected profile's saved content but match exactly the " +
-                "applied baseline — they are still unsaved edits.</li>" +
-                unsavedInitDescription +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved())
-                + "'>\u25A0 Saved Values:</font></b> " +
-                savedDescription + "</li>" +
-                savedInitDescription +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied())
-                + "'>\u25A0 Saved and Applied Values:</font></b> " +
-                "These values are saved in the profile AND match exactly the applied baseline — the " +
-                "profile and applied reference agree.</li>" +
-                "</ul>" +
-                "</body></html>";
-        JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
+    protected boolean appliedAxisBoxesSuppressed() {
+        return false;
     }
 
-    private String appliedBaselineScopeDescription() {
-        if (appliedProfileNameSupplier == null) {
-            return "In the module logging view the applied state is a dummy comparison reference only: it does "
-                    + "not represent or change the logging configuration of any running node profile. Applying "
-                    + "a profile uses that profile's module-init values as this reference.";
-        }
-        return "In this node-profile view it is the logging profile assigned to that node profile.";
+    /**
+     * Whether the "Show values" filter uses the applied axis: the rows derive
+     * only the applied two-state (green "Applied" / yellow "Not applied") and the
+     * filter is relabeled to "Not applied" / "Applied" (see
+     * {@link #updateStatusFilterForMode()}). The base enables it only in the
+     * no-profile two-state mode; the system tab also enables it for the virtual
+     * Default (whose saved and applied baselines share the built-in L0 source, so
+     * the applied axis is the only meaningful one there).
+     *
+     * @return true to relabel the filter to the applied axis and derive the
+     *         applied two-state row states
+     */
+    protected boolean appliedAxisFilterActive() {
+        return isNoProfileTwoStateMode();
+    }
+
+    /**
+     * The "Show values" box's color-legend help — the same structured
+     * {@link HelpDialog} family as the main help: one legend row per VISIBLE
+     * state box (driven by the filter's own boxes, so names, colors and the
+     * state set always match what the filter shows in the current mode).
+     */
+    private void showColorLegendHelp() {
+        JComponent content = HelpDialog.content();
+        content.add(HelpDialog.title("Color Legend"));
+        content.add(Box.createVerticalStrut(10));
+        content.add(HelpDialog.paragraph(
+                "The row color shows how the value relates to the selected profile and "
+                        + "the running configuration."));
+        content.add(Box.createVerticalStrut(8));
+        addStateLegend(content);
+        HelpDialog.show(this, "Color Legend", content);
     }
 
     /**
@@ -835,12 +793,91 @@ public class ModuleLoggingProfilePanel extends JPanel {
         profileCombo.setRenderer(new ProfileCellRenderer());
         profileCombo.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
         ConfigurationUtils.fixComponentSize(profileCombo);
+        // The collapsed selector's font carries the profile cues (italic for the
+        // virtual (default), subclass cues such as the system tab's bold startup
+        // profile) and its size is pinned to the widest cue so switching profiles
+        // never changes the selector's width (the appearance panel's convention).
+        fixProfileComboSize();
+        updateProfileComboCollapsedStyle();
         profileCombo.addActionListener(e -> {
             if (!isProgrammaticSelection) {
                 switchProfile();
             }
         });
         return profileCombo;
+    }
+
+    /**
+     * The font style of a profile menu entry — the appearance-module cue
+     * (default / launch) carried onto the logging tabs: the virtual (default)
+     * entry (the L0 built-in baseline) reads <i>italic</i>. A subclass may add
+     * its own cues (the system tab bolds the profile the app started with). The
+     * style drives both the popup cells ({@link ProfileCellRenderer}) and the
+     * COLLAPSED selector's font ({@link #updateProfileComboCollapsedStyle()}).
+     *
+     * @param name the profile menu entry
+     * @return the {@link Font} style bits (0 = plain)
+     */
+    protected int profileEntryStyle(String name) {
+        return DEFAULT_PROFILE_ENTRY.equals(name) ? Font.ITALIC : 0;
+    }
+
+    /**
+     * Styles the profile selector's COLLAPSED (closed) display font. FlatLaf
+     * paints the closed combo's value with the combo's own font (see
+     * {@code FlatComboBoxUI.paintCurrentValue}: it copies the combo's font onto
+     * the value cell), so the {@link ProfileCellRenderer} font only drives the
+     * open dropdown — the closed selector gets the cue here, from the combo's
+     * own font. The font is always set from the L&F-standard base font (never
+     * derived from the combo's current font), so a stale style never survives
+     * a profile switch or an L&F change: a cue-less entry reverts to plain.
+     * The width stays constant for every cue — see {@link #fixProfileComboSize()}.
+     */
+    protected void updateProfileComboCollapsedStyle() {
+        String selected = (String) profileCombo.getSelectedItem();
+        if (selected == null) {
+            return;
+        }
+        Font baseFont = UIManager.getFont("ComboBox.font");
+        if (baseFont == null) {
+            baseFont = profileCombo.getFont();
+        }
+        int style = profileEntryStyle(selected);
+        profileCombo.setFont(style == Font.PLAIN ? baseFont : baseFont.deriveFont(style));
+    }
+
+    /**
+     * Pins the profile selector's size so it NEVER changes with the selected
+     * profile's cue. The collapsed display is styled by changing the combo's
+     * OWN font (see {@link #updateProfileComboCollapsedStyle()}), and the
+     * 18-char prototype display value is measured with the combo's font — so
+     * a bold / italic selection would otherwise widen (or shrink) the selector
+     * on every switch. The WIDEST style (bold-italic, both cues at once) is
+     * measured once against the prototype and the combo's preferred, minimum
+     * and maximum width are pinned to it — the selector then renders at that
+     * width for every profile, and the logging and appearance profile
+     * selectors (the same prototype) keep identical intrinsic sizes. Re-run on
+     * every L&F change (font metrics may change) from {@link #updateUI()}.
+     */
+    protected void fixProfileComboSize() {
+        Font baseFont = UIManager.getFont("ComboBox.font");
+        if (baseFont == null) {
+            baseFont = profileCombo.getFont();
+        }
+        Font previous = profileCombo.getFont();
+        // Clear any previous pin FIRST: getPreferredSize() returns the explicitly
+        // set preferred size (a stale pin) instead of measuring — a re-pin
+        // (a subclass renderer swap, an L&F change) must measure the NATURAL
+        // size of the current renderer + font.
+        profileCombo.setPreferredSize(null);
+        profileCombo.setMinimumSize(null);
+        profileCombo.setMaximumSize(null);
+        profileCombo.setFont(baseFont.deriveFont(Font.BOLD | Font.ITALIC));
+        Dimension widest = profileCombo.getPreferredSize();
+        profileCombo.setFont(previous);
+        profileCombo.setPreferredSize(widest);
+        profileCombo.setMinimumSize(widest);
+        profileCombo.setMaximumSize(new Dimension(widest.width, Short.MAX_VALUE));
     }
 
     /**
@@ -880,12 +917,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
             if (name != null && dirtyProfiles.contains(name)) {
                 setText(name + " *");
             }
-            // The virtual (default) entry is rendered italic (the appearance
-            // panel's (default) convention) — it marks the L0 built-in baseline
-            // / the "no assignment" state. The list's font is the stable base so
-            // the shared renderer never leaks an italic font onto other rows.
+            // The font style of the entry (the appearance-module cue): the
+            // virtual (default) entry reads italic (it marks the L0 built-in
+            // baseline / the "no assignment" state), a subclass may add its own
+            // cues (the system tab bolds the startup profile). The list's font
+            // is the stable base, and deriveFont(style) REPLACES the style, so
+            // the shared renderer never leaks a cue onto other rows.
             Font baseFont = list.getFont();
-            setFont(DEFAULT_PROFILE_ENTRY.equals(name) ? baseFont.deriveFont(Font.ITALIC) : baseFont);
+            setFont(baseFont.deriveFont(profileEntryStyle(name)));
             if (name != null && isAppliedProfile(name)) {
                 setIcon(appliedIcon);
                 setIconTextGap(4);
@@ -1001,10 +1040,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * the checkbox selected.
      */
     private void buildAddKeyControls() {
-        keyInput = new JTextField();
+        keyInput = new ConfigurationUtils.StandardHeightTextField();
         // The SAME unified input metrics as the value fields below (font /
         // border / height / left margin) — the add-key input must read as
-        // just another row's input, nothing shorter or taller.
+        // just another row's input, nothing shorter or taller. The height
+        // live-tracks the standard control height (the subclass), so it stays
+        // in the same line as its combo siblings under every appearance font.
         ConfigurationUtils.styleInputComponent(keyInput);
         keyInput.setToolTipText("Type a key (e.g. com.example.MyApp.level), then press '+' (or Enter) to add it");
         keyInput.addActionListener(e -> addKeyButton.doClick()); // Enter key
@@ -1013,11 +1054,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // text input (the default) or, while the "log level" checkbox is
         // selected, the classic non-editable level combo (the same dropdown
         // the log-level rows use).
-        keyValueInput = new JTextField();
+        keyValueInput = new ConfigurationUtils.StandardHeightTextField();
         ConfigurationUtils.styleInputComponent(keyValueInput);
         keyValueInput.setToolTipText("The key's initial value (plain text)");
         keyValueInput.addActionListener(e -> addKeyButton.doClick()); // Enter key
-        keyLevelInput = new JComboBox<>(LOG_LEVELS);
+        keyLevelInput = new ConfigurationUtils.StandardHeightComboBox<>(LOG_LEVELS);
         keyLevelInput.setSelectedItem("INFO");
         keyLevelInput.setToolTipText("The key's initial log level");
         // The JDK this project builds against has NO javax.swing.CardLayout,
@@ -1163,6 +1204,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
     /** Registers the "editor changed → re-evaluate derived row state" listener. */
     private void addEditorChangeListener(String key, JComponent editor) {
+        // The combo's action listener lives on the combo itself (the L&F walk
+        // keeps it), so it is attached exactly once.
         if (editor instanceof JComboBox<?> combo) {
             combo.addActionListener(e -> {
                 if (isProgrammaticChange) {
@@ -1170,34 +1213,54 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 }
                 handleEditorValueChange(key);
             });
-            // The editor text IS the value of an editable combo — track its
-            // changes through a DocumentListener (plain typing changes the
-            // editor item without firing the combo's action).
-            JComponent editorComponent = (JComponent) combo.getEditor().getEditorComponent();
-            JTextField textField = editorTextField(editorComponent);
-            if (textField != null) {
-                textField.getDocument().addDocumentListener(new DocumentListener() {
-                    @Override
-                    public void insertUpdate(DocumentEvent e) {
-                        if (!isProgrammaticChange) {
-                            handleEditorValueChange(key);
-                        }
-                    }
+        }
+        bindRowDocumentListener(key, editor);
+    }
 
-                    @Override
-                    public void removeUpdate(DocumentEvent e) {
-                        if (!isProgrammaticChange) {
-                            handleEditorValueChange(key);
-                        }
+    /**
+     * (Re-)binds the row's document listener onto the row's CURRENT text
+     * component, detaching any previous binding first. The editable combo's
+     * editor text IS the row's value — plain typing changes the editor item
+     * without firing the combo's action, so its changes are tracked through
+     * the editor field's document. (An L&F walk replaces that field — this
+     * is what {@link #rebindRowDocumentListeners()} re-runs.)
+     */
+    private void bindRowDocumentListener(String key, JComponent editor) {
+        DocumentListener previous = rowDocumentListeners.remove(key);
+        JTextField previousField = rowListenerBindings.remove(key);
+        if (previous != null && previousField != null) {
+            previousField.getDocument().removeDocumentListener(previous);
+        }
+        JTextField target = rowTextField(editor);
+        if (target == null) {
+            return;
+        }
+        DocumentListener listener;
+        if (editor instanceof JComboBox<?>) {
+            // Editable combos: the programmatic-change guard applies (profile
+            // loads / baseline model rebuilds set the editor text directly).
+            listener = new DocumentListener() {
+                @Override
+                public void insertUpdate(DocumentEvent e) {
+                    if (!isProgrammaticChange) {
+                        handleEditorValueChange(key);
                     }
+                }
 
-                    @Override
-                    public void changedUpdate(DocumentEvent e) {
+                @Override
+                public void removeUpdate(DocumentEvent e) {
+                    if (!isProgrammaticChange) {
+                        handleEditorValueChange(key);
                     }
-                });
-            }
-        } else if (editor instanceof JTextField textField) {
-            textField.getDocument().addDocumentListener(new DocumentListener() {
+                }
+
+                @Override
+                public void changedUpdate(DocumentEvent e) {
+                }
+            };
+        } else {
+            // Plain text fields: every document change is a user edit.
+            listener = new DocumentListener() {
                 @Override
                 public void insertUpdate(DocumentEvent e) {
                     handleEditorValueChange(key);
@@ -1212,8 +1275,43 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 public void changedUpdate(DocumentEvent e) {
                     handleEditorValueChange(key);
                 }
-            });
+            };
         }
+        target.getDocument().addDocumentListener(listener);
+        rowDocumentListeners.put(key, listener);
+        rowListenerBindings.put(key, target);
+    }
+
+    /**
+     * Re-binds every row's document listener onto the row's CURRENT text
+     * component — run after the L&F walk (an editable combo's
+     * {@code updateUI()} replaces its editor text field, leaving the previous
+     * listener on the detached field: typing would then silently stop
+     * refreshing the row state until the rows are rebuilt). Rows whose binding
+     * is still on the live field are skipped.
+     */
+    private void rebindRowDocumentListeners() {
+        for (Map.Entry<String, JComponent> entry : rowEditors.entrySet()) {
+            JTextField bound = rowListenerBindings.get(entry.getKey());
+            JTextField current = rowTextField(entry.getValue());
+            if (bound == current) {
+                continue;
+            }
+            bindRowDocumentListener(entry.getKey(), entry.getValue());
+        }
+    }
+
+    /**
+     * The text component a row's value flows through: the editable combo's
+     * editor text field, the plain text field itself, or null for a
+     * non-editable (log-level) combo (whose value is the model selection).
+     */
+    private static JTextField rowTextField(JComponent editor) {
+        if (editor instanceof JComboBox<?> combo && combo.isEditable()) {
+            JComponent editorComponent = (JComponent) combo.getEditor().getEditorComponent();
+            return editorTextField(editorComponent);
+        }
+        return editor instanceof JTextField textField ? textField : null;
     }
 
     /**
@@ -1584,13 +1682,68 @@ public class ModuleLoggingProfilePanel extends JPanel {
         Color color = stateColor(state);
         label.setForeground(color);
         editor.setForeground(color);
+        // The init states are told apart from their saved-axis siblings by BOLD
+        // text (they carry no palette color of their own). Derived against the
+        // L&F base font (contract A5): deriveFont(style) REPLACES the style
+        // bits, so a row leaving the init state reverts to plain on every
+        // restyle — the cue never lingers.
+        int stateStyle = stateFontStyle(state);
+        if (stateStyle != 0 || label.getFont().getStyle() != Font.PLAIN) {
+            Font labelBase = UIManager.getFont("Label.font");
+            if (labelBase == null) {
+                labelBase = label.getFont();
+            }
+            label.setFont(labelBase.deriveFont(stateStyle));
+        }
         String tooltip = stateTooltip(state);
         editor.setToolTipText(tooltip);
-        if (editor instanceof JComboBox<?> combo && combo.isEditable()) {
-            JTextField textField = editorTextField((JComponent) combo.getEditor().getEditorComponent());
-            if (textField != null) {
-                textField.setForeground(color);
-                textField.setToolTipText(tooltip);
+        if (editor instanceof JComboBox<?> combo) {
+            // The bold/italic cue of the CURRENT value (the appearance-module
+            // analog) ORed with the state-level cue (the init states are bold
+            // — they carry no palette color of their own): the dropdown cells
+            // are painted by valueCellRenderer, but
+            // the COLLAPSED (closed) display is not — it is painted from the
+            // combo's own font (FlatLaf's FlatComboBoxUI.paintCurrentValue
+            // copies it onto the value cell) or from the editable combo's editor
+            // text field. deriveFont(style) REPLACES the style bits, so a value
+            // that loses its cue (an edit away from the default/startup value,
+            // or leaving an init state) reverts to plain on every restyle —
+            // the cue never lingers. The base value hook returns 0 (plain), so
+            // this is a no-op outside the system tab and the init states.
+            int valueStyle = valueEntryStyle(key, editorValueOf(key)) | stateFontStyle(state);
+            if (combo.isEditable()) {
+                // The collapsed display IS the editor text field — the cue is
+                // applied to the text field itself. The combo's OWN font is
+                // deliberately NOT touched: FlatLaf re-derives the text field's
+                // font from it, which would replace the shared input-field font
+                // with the combo font's metrics (shifting the laid-out text).
+                // The font is set only when a cue is active or a stale style
+                // must be cleared — panels without a value cue (the base hook
+                // returns 0) never touch the font at all.
+                JTextField textField = editorTextField((JComponent) combo.getEditor().getEditorComponent());
+                if (textField != null) {
+                    textField.setForeground(color);
+                    textField.setToolTipText(tooltip);
+                    if (valueStyle != 0 || textField.getFont().getStyle() != Font.PLAIN) {
+                        textField.setFont(textField.getFont().deriveFont(valueStyle));
+                    }
+                }
+            } else {
+                // The classic (non-editable) combo has no editor text field —
+                // its closed value is painted with the combo's own font, so the
+                // cue is applied to the combo's font (the L&F default as base,
+                // so a stale style never leaks across an L&F change). Setting
+                // the font changes the combo's preferred width, so it is done
+                // only when a cue is active or a stale style must be cleared —
+                // panels without a value cue (the base hook returns 0) never
+                // touch the font at all.
+                if (valueStyle != 0 || combo.getFont().getStyle() != Font.PLAIN) {
+                    Font comboBase = UIManager.getFont("ComboBox.font");
+                    if (comboBase == null) {
+                        comboBase = combo.getFont();
+                    }
+                    combo.setFont(comboBase.deriveFont(valueStyle));
+                }
             }
         }
     }
@@ -1600,18 +1753,18 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * The human-readable name of a row state, read on the APPLIED axis in the
-     * no-profile two-state mode (plan F2/§4.2): the two reachable states are
-     * {@link RowState#SAVED_APPLIED} ("Applied" — the editor matches the
-     * running baseline) and {@link RowState#UNSAVED} ("Not applied" — it
-     * diverges from it). In every other mode the standard saved-axis / four-state
-     * names are used.
+     * The human-readable name of a row state, read on the APPLIED axis whenever
+     * the applied-axis filter is active (the no-profile two-state mode, plan
+     * F2/§4.2, and the system tab's virtual Default): the two reachable states are
+     * {@link RowState#SAVED_APPLIED} ("Applied" — the editor matches the running
+     * baseline) and {@link RowState#UNSAVED} ("Not applied" — it diverges from it).
+     * In every other mode the standard saved-axis / four-state names are used.
      *
      * @param state the row's derived {@link RowState}
-     * @return the state's display name (no-profile-aware)
+     * @return the state's display name (applied-axis-aware)
      */
     private String stateDisplayName(RowState state) {
-        if (isNoProfileTwoStateMode()) {
+        if (appliedAxisFilterActive()) {
             return switch (state) {
                 case SAVED_APPLIED -> "Applied";
                 case UNSAVED -> "Not applied";
@@ -1655,16 +1808,70 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * {@link RowState} — the SAME palette mapping the node profile
      * configuration editor uses for its value states; the palette stays the
      * SSOT for the state colors, read live so a theme change refreshes them).
+     * The two init-matching states carry NO palette color of their own —
+     * they are painted with the color of their saved-axis sibling
+     * ({@link RowState#UNSAVED} / {@link RowState#SAVED}) and told apart by
+     * the bold text of {@link #stateFontStyle(RowState)}.
      */
     private static Color stateColor(RowState state) {
         return switch (state) {
             case UNSAVED -> GuiColors.getUnsaved();
             case UNSAVED_APPLIED -> GuiColors.getUnsavedApplied();
-            case UNSAVED_INIT -> GuiColors.getUnsavedInit();
+            case UNSAVED_INIT -> GuiColors.getUnsaved();
             case SAVED -> GuiColors.getSaved();
-            case SAVED_INIT -> GuiColors.getSavedInit();
+            case SAVED_INIT -> GuiColors.getSaved();
             case SAVED_APPLIED -> GuiColors.getApplied();
         };
+    }
+
+    /**
+     * The font style of a row state beyond its state color: the two
+     * init-matching states (the value still equals the one this editor opened
+     * with) are marked BOLD — they carry no dedicated palette color (see
+     * {@link #stateColor(RowState)}), so the bold cue is how the init states
+     * are distinguished from their saved-axis siblings. Every other state is
+     * plain (0). This is the STATE-level cue; the per-VALUE cue
+     * ({@link #valueEntryStyle(String, String)}) is ORed on top of it.
+     *
+     * @param state the row's derived state
+     * @return the {@link Font} style bits (0 = plain)
+     */
+    private static int stateFontStyle(RowState state) {
+        return switch (state) {
+            case UNSAVED_INIT, SAVED_INIT -> Font.BOLD;
+            default -> 0;
+        };
+    }
+
+    /**
+     * The font style for a single value (a row's editor value or one dropdown
+     * option) beyond its state color — the appearance-module bold/italic cue
+     * carried onto the logging values. The base applies none (plain); a subclass
+     * (the system tab) marks the built-in (L0) default value italic and the
+     * app-startup value bold (bold-italic when a value is both).
+     *
+     * @param key   the row key
+     * @param value the value to style
+     * @return the {@link java.awt.Font} style bits (0 = plain)
+     */
+    protected int valueEntryStyle(String key, String value) {
+        return 0;
+    }
+
+    /**
+     * The extra reference values the editable value combo's dropdown offers
+     * beyond the row's current / saved / init / applied values (a subclass may
+     * surface its own reference values — the system tab adds its built-in (L0)
+     * default and the app-startup value, so both cues can be selected back from
+     * the dropdown). Blank items are skipped and duplicates of the current
+     * value are not re-added; every item is painted by the state of its OWN
+     * value ({@link #valueCellRenderer(String)}).
+     *
+     * @param key the row key
+     * @return the additional dropdown items (never null; empty in the base)
+     */
+    protected Set<String> additionalValueComboItems(String key) {
+        return Set.of();
     }
 
     /**
@@ -1704,6 +1911,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (profileCombo != null && editorGrid != null && !rowEditors.isEmpty()) {
             reevaluateRowStates();
             refreshStatusFilterColors();
+            // An L&F change re-derives the combo's font (the cue is lost) and
+            // may change the font metrics (the pinned width goes stale):
+            // re-apply both.
+            fixProfileComboSize();
+            updateProfileComboCollapsedStyle();
             // The L&F walk visits the row editors AFTER this panel, and an
             // editable combo's updateUI() REPLACES its editor text field —
             // the state color / status tooltip applied above lands on the
@@ -1711,23 +1923,33 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // plain text color and show no status tooltip on hover (the
             // editable dropdowns of the profile logging tab). Re-apply the
             // row styling once the walk has passed the rows (next EDT pump).
-            SwingUtilities.invokeLater(this::reevaluateRowStates);
+            // The replaced editor fields also drop the rows' document
+            // listeners: re-bind them in the same pump, BEFORE the
+            // re-evaluation, so typing refreshes the row state again.
+            SwingUtilities.invokeLater(() -> {
+                rebindRowDocumentListeners();
+                reevaluateRowStates();
+            });
         }
     }
 
     /**
      * Re-sets the "Show values" checkbox colors from the CURRENT palette —
      * the state colors are theme-dependent palette values, so a theme
-     * change must refresh them (a font-only change is a no-op).
+     * change must refresh them (a font-only change is a no-op). The two init
+     * boxes' BOLD font is re-derived from the FRESH L&F font the updateUI
+     * walk just set (contract A5: never from a previously styled font).
      */
     private void refreshStatusFilterColors() {
         if (showUnsavedBox != null) {
             showUnsavedBox.setForeground(GuiColors.getUnsaved());
             showUnsavedAppliedBox.setForeground(GuiColors.getUnsavedApplied());
-            showUnsavedInitBox.setForeground(GuiColors.getUnsavedInit());
+            showUnsavedInitBox.setForeground(GuiColors.getUnsaved());
             showSavedBox.setForeground(GuiColors.getSaved());
-            showSavedInitBox.setForeground(GuiColors.getSavedInit());
+            showSavedInitBox.setForeground(GuiColors.getSaved());
             showAppliedBox.setForeground(GuiColors.getApplied());
+            showUnsavedInitBox.setFont(showUnsavedInitBox.getFont().deriveFont(Font.BOLD));
+            showSavedInitBox.setFont(showSavedInitBox.getFont().deriveFont(Font.BOLD));
         }
     }
 
@@ -1838,6 +2060,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
         rowLabels.remove(key);
         rowDefaults.remove(key);
         rowLabelComponents.remove(key);
+        // Release the row's document listener binding (the editor is detached
+        // from the grid; the maps must not keep the listener alive).
+        DocumentListener listener = rowDocumentListeners.remove(key);
+        JTextField field = rowListenerBindings.remove(key);
+        if (listener != null && field != null) {
+            field.getDocument().removeDocumentListener(listener);
+        }
         reevaluateRowStates();
         // Removing the only dirty row can make the profile clean — sync the
         // profile combo's dirty star immediately.
@@ -2222,14 +2451,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
         String value = defaultValue == null ? "" : defaultValue;
         if (isLogLevel(value)) {
             // The value is chosen from the predefined LOG_LEVELS list — a
-            // classic, NON-editable dropdown (no free text entry).
-            JComboBox<String> combo = new JComboBox<>(LOG_LEVELS);
+            // classic, NON-editable dropdown (no free text entry). The
+            // standard-height subclass keeps it in the same line as the
+            // editable siblings under every appearance font.
+            JComboBox<String> combo = new ConfigurationUtils.StandardHeightComboBox<>(LOG_LEVELS);
             combo.setSelectedItem(canonicalLogLevel(value));
             combo.setRenderer(valueCellRenderer(key));
             return combo;
         }
         // No predefined value list: editable combo, the editor text IS the value.
-        JComboBox<String> combo = new JComboBox<>(new String[0]);
+        JComboBox<String> combo = new ConfigurationUtils.StandardHeightComboBox<>(new String[0]);
         combo.setEditable(true);
         combo.getEditor().setItem(value);
         // the same input styling (font / border / left margin) as every other value input
@@ -2270,6 +2501,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
             RowState state = valueState(key, text);
             cell.setForeground(stateColor(state));
             cell.setToolTipText(stateTooltip(state));
+            // The bold/italic cue (the appearance-module analog) ORed with the
+            // state-level cue (the init states are bold — they carry no palette
+            // color of their own) is applied on top of the state color; the
+            // base value hook returns plain (0), so this is a no-op outside the
+            // system tab and the init states.
+            int style = valueEntryStyle(key, text) | stateFontStyle(state);
+            if (style != 0) {
+                Font baseFont = list != null && list.getFont() != null ? list.getFont() : cell.getFont();
+                cell.setFont(baseFont.deriveFont(style));
+            }
             return cell;
         };
     }
@@ -2344,6 +2585,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         if (!twoStateModuleMode && !applied.isBlank() && !applied.equals(current)) {
             items.add(applied);
+        }
+        // The subclass's reference values (the system tab's built-in default
+        // and app-startup value): always offered so both cues can be selected
+        // back, styled by their own bold/italic cue in the dropdown.
+        for (String extra : additionalValueComboItems(key)) {
+            if (extra != null && !extra.isBlank() && !extra.equals(current)) {
+                items.add(extra);
+            }
         }
         boolean prevFlag = isProgrammaticChange;
         isProgrammaticChange = true;
@@ -2486,7 +2735,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         helpButton.setToolTipText(ConfigurationUtils.profileTooltip("Help<br><br>Explains logging profiles, logger levels, row colors, "
                 + "and the actions available in this toolbar."));
         // Enabled out of the box: the core shows its own structured default help
-        // (buildDefaultHelpContent); a host overrides the text via setHelpSupplier.
+        // (buildDefaultHelpContent); a host overrides the content via setHelpSupplier.
         helpButton.addActionListener(e -> showHelp());
         panel.add(helpButton);
 
@@ -2597,6 +2846,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // Robust even when the selection did not change (the combo's action
         // listener may not fire for a no-op re-selection).
         updateProfileActionButtons();
+        // The selection may have moved (a profile deleted, the first entry
+        // standing in) — keep the collapsed selector's cue font in sync.
+        updateProfileComboCollapsedStyle();
     }
 
     private void updateInitSnapshots(List<String> profiles) {
@@ -2799,6 +3051,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
         persistWorkspaceFor(currentProfileName);
         currentProfileName = selectedProfileName();
         loadProfileIntoEditor();
+        updateProfileComboCollapsedStyle();
+        onProfileSwitched();
+    }
+
+    /**
+     * Hook for subclasses after a profile switch has completed (a no-op in the
+     * base). The system tab uses it to re-apply its selection-specific "Show
+     * values" box visibility (two boxes while the virtual Default is selected).
+     */
+    protected void onProfileSwitched() {
     }
 
     /**
@@ -3095,13 +3357,21 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (name.isEmpty() || LoggingProfileRepository.RESERVED_PROFILE_NAME.equals(name)) {
             return;
         }
+        // The name already exists: confirm overwriting it (the Appearance module's
+        // Save-As convention, Overwrite/Cancel) before persisting the default values
+        // on top of it, instead of failing with a "Failed to create profile" error.
+        if (repo.hasProfile(moduleId, name) && !confirmProfileOverwrite(name, "New Empty Profile")) {
+            return;
+        }
         createProfileFromDefaults(name);
     }
 
     /**
      * Creates a new profile initialized with the module's default values (a
-     * truly "empty" profile — the current editor state is NOT carried over).
-     * Package-private so tests can drive it without the modal dialogs.
+     * truly "empty" profile — the current editor state is NOT carried over). When
+     * the name already exists the existing profile is OVERWRITTEN (the caller, e.g.
+     * New Empty Profile, gates this with an overwrite confirmation). Package-private
+     * so tests can drive it without the modal dialogs.
      */
     void createProfileFromDefaults(String name) {
         try {
@@ -3112,12 +3382,18 @@ public class ModuleLoggingProfilePanel extends JPanel {
                     defaults.setProperty(entry.getKey(), d);
                 }
             }
-            repo.create(moduleId, name, defaults);
+            // Overwrite an existing profile (the caller's confirmation already gated
+            // this); otherwise create it. saveProps is the create-or-overwrite path.
+            if (repo.hasProfile(moduleId, name)) {
+                repo.saveProps(moduleId, name, defaults);
+            } else {
+                repo.create(moduleId, name, defaults);
+            }
             refreshProfileList();
             selectSilently(name);
             switchProfile();
         } catch (Exception e) {
-            JOptionPane.showMessageDialog(this, "Failed to create profile: " + e.getMessage(),
+            JOptionPane.showMessageDialog(this, "Failed to save profile: " + e.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -3137,7 +3413,31 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (name.isEmpty() || LoggingProfileRepository.RESERVED_PROFILE_NAME.equals(name)) {
             return;
         }
+        // The name already exists: confirm overwriting it (the Appearance module's
+        // Save-As convention, Overwrite/Cancel) before persisting the current editor
+        // state on top of it, instead of failing with a "Failed to create profile" error.
+        if (repo.hasProfile(moduleId, name) && !confirmProfileOverwrite(name, "Save As")) {
+            return;
+        }
         createProfileFromCurrentState(name);
+    }
+
+    /**
+     * The Appearance module's Save-As overwrite confirmation: asks whether to
+     * overwrite an existing profile (Overwrite/Cancel) before persisting on top of
+     * it, so the logging tabs behave identically to the appearance module instead
+     * of failing with a "Failed to save profile" error.
+     *
+     * @param name  the existing profile name
+     * @param title the dialog title (the action name, e.g. "Save As")
+     * @return true when the user confirms the overwrite
+     */
+    private boolean confirmProfileOverwrite(String name, String title) {
+        return DialogUtils.confirmTwoButtons(this,
+                DialogUtils.actionIcon(FontAwesome.FILE_O, GuiColors.getSaved()),
+                title,
+                "Profile '" + name + "' already exists. Do you want to overwrite it?",
+                "Overwrite", "Cancel");
     }
 
     /**
@@ -3196,17 +3496,26 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
     /**
      * Creates a new profile seeded with the editor's CURRENT state — every row's
-     * currently set value becomes the new profile's value. Package-private
-     * so tests can drive it without the modal name dialog.
+     * currently set value becomes the new profile's value. When the name already
+     * exists the existing profile is OVERWRITTEN (the caller, e.g. Save As, gates
+     * this with an overwrite confirmation). Package-private so tests can drive it
+     * without the modal name dialog.
      */
     void createProfileFromCurrentState(String name) {
         try {
-            repo.create(moduleId, name, collectEditorProps());
+            Properties props = collectEditorProps();
+            // Overwrite an existing profile (the caller's confirmation already gated
+            // this); otherwise create it. saveProps is the create-or-overwrite path.
+            if (repo.hasProfile(moduleId, name)) {
+                repo.saveProps(moduleId, name, props);
+            } else {
+                repo.create(moduleId, name, props);
+            }
             refreshProfileList();
             selectSilently(name);
             switchProfile();
         } catch (Exception e) {
-            JOptionPane.showMessageDialog(this, "Failed to create profile: " + e.getMessage(),
+            JOptionPane.showMessageDialog(this, "Failed to save profile: " + e.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -3533,30 +3842,26 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     private void showHelp() {
-        if (usesDefaultHelp || helpSupplier == null) {
-            // The core's own structured default help (compact HelpDialog, palette colors,
-            // real toolbar icons) — no host supplier needed. The two-state module mode
-            // shows its own variant (no Apply action, two-state legend).
-            JComponent content = twoStateModuleMode
-                    ? buildTwoStateDefaultHelpContent()
-                    : buildDefaultHelpContent();
-            HelpDialog.show(this, "Logging Profile Help", content);
+        // One structured help family: the host's content (built from the same
+        // HelpDialog row components) or the core's own default — the two-state
+        // module mode shows its own variant (no Apply action, two-state legend).
+        JComponent content = helpSupplier != null
+                ? helpSupplier.get()
+                : (twoStateModuleMode
+                        ? buildTwoStateDefaultHelpContent()
+                        : buildDefaultHelpContent());
+        if (content == null) {
             return;
         }
-        String html = helpSupplier.get();
-        if (html == null || html.isBlank()) {
-            return;
-        }
-        // Host-supplied HTML help: same compact dialog frame, width-bounded body.
-        HelpDialog.showHtml(this, "Logging Profile Help", html);
+        HelpDialog.show(this, "Logging Profile Help", content);
     }
 
     /**
      * Builds the core's structured default help content (shown by the Help button when a host
-     * does not register its own help via {@link #setHelpSupplier(java.util.function.Supplier)}).
-     * Rendered in the compact {@link HelpDialog}: sectioned paragraphs, the row-state legend
-     * with the palette's real state colors, and the toolbar actions with their actual icons
-     * and colors (the same icon + color pairing as the toolbar itself).
+     * does not register its own via {@link #setHelpSupplier(java.util.function.Supplier)}).
+     * One shared family of popups: the same {@link HelpDialog} row components the appearance
+     * profile help uses — short plain-text rows, the state legend driven by the visible
+     * "Show values" boxes, and the toolbar actions with their actual icons.
      */
     private JComponent buildDefaultHelpContent() {
         Color iconColor = GuiColors.getButtonIcon();
@@ -3564,82 +3869,97 @@ public class ModuleLoggingProfilePanel extends JPanel {
         content.add(HelpDialog.title("Logging Profile Help"));
         content.add(Box.createVerticalStrut(10));
         content.add(HelpDialog.paragraph(
-                "This panel edits the logging profile assigned to the current module. Each row is a "
-                        + "<b>key/value setting</b> consumed by that module's logging configuration. "
-                        + "Logger level rows use the supported level dropdown; other settings accept text. "
-                        + "Save writes the profile. Module-level Apply sets the applied reference (the "
-                        + "cross-profile comparison baseline) and links newly created node profiles to it. Restart is optional. "
-                        + appliedBaselineScopeDescription()));
+                "This panel edits the logging profile of the current module. Each row is a "
+                        + "<b>key/value setting</b> of that module's logging configuration: level rows "
+                        + "are dropdowns, other rows accept text."));
         content.add(HelpDialog.separator());
         content.add(HelpDialog.heading("Row colors"));
-        content.add(HelpDialog.legendRow(GuiColors.getUnsaved(), "Unsaved",
-                "The value differs from the selected profile's saved content (a dirty edit). Unsaved rows are "
-                        + "marked with a trailing <b>*</b> on their label."));
-        content.add(HelpDialog.legendRow(GuiColors.getUnsavedApplied(), "Unsaved Applied",
-                "The edited value differs from the selected profile's saved content but matches the applied "
-                        + "baseline. It is still an unsaved edit."));
-        content.add(HelpDialog.legendRow(GuiColors.getUnsavedInit(), "Unsaved Init",
-                "Differs from the saved and applied values but matches the profile editor's initialization "
-                        + "snapshot."));
-        content.add(HelpDialog.legendRow(GuiColors.getSaved(), "Saved",
-                "Saved after module initialization; differs from both the init snapshot and the applied "
-                        + "comparison baseline."));
-        content.add(HelpDialog.legendRow(GuiColors.getSavedInit(), "Saved Init",
-                "Matches the saved profile and its module-init snapshot, but differs from the comparison-only "
-                        + "applied reference."));
-        content.add(HelpDialog.legendRow(GuiColors.getApplied(), "Applied",
-                "The value matches the selected profile's saved content and the applied comparison baseline."));
+        addStateLegend(content);
         content.add(Box.createVerticalStrut(8));
         content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> checkboxes show or hide rows by state. The "
-                        + "<b>Search</b> box matches the logger label, setting key or value. A key's "
-                        + "dropdown contains that row's available baseline values; selecting one changes "
-                        + "the editor value but does not save it."));
+                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
+                        + "<b>Search</b> box matches the row label, key or value."));
         content.add(HelpDialog.separator());
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
-                "Creates a new logging profile initialized with this module's default logger settings."));
+                "Creates a new profile with this module's default values."));
         content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
-                "Saves the current editor state to the selected profile. "
-                        + "Active only while there are unsaved changes."));
+                "Saves the current values to the selected profile. "
+                        + "Enabled while there are unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Apply",
-                "In the module logging view this sets the new profile's init values as the comparison reference "
-                        + "(the cross-profile comparison baseline) and links newly created node profiles to it. "
-                        + "Restart is optional. "
-                        + "Active while the selected profile is not the applied one or there are unsaved or "
-                        + "saved, not yet applied changes. Apply does not save unsaved editor changes."));
+                "Applies the selected profile to the running module (no restart). "
+                        + "Does not save unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected on-disk profile. The built-in Default entry cannot be renamed."));
+                "Renames the selected profile (the built-in Default cannot be renamed)."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
-                "Copies this module's hardcoded default logging values into the current editor (unsaved). "
-                        + "Press Save to persist."));
+                "Restores the editor to the module's built-in default values (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
-                "Restores the editor values from the selected profile's saved (on-disk) content. "
-                        + "Does not save or apply — only resets the editor. "
-                        + "Inactive while there is no profile to load from disk."));
+                "Restores the editor to the selected profile's saved values."));
         content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
-                "Restores the editor values from the running applied baseline. "
-                        + "Does not save or apply — only resets the editor. Inactive while every row "
-                        + "is already applied."));
+                "Restores the editor to the values the module is running with."));
         content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
-                "Copies another profile's values into this editor as unsaved changes; current unsaved edits "
-                        + "are discarded."));
+                "Loads another profile's values into this editor (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
-                "Saves the editor's current values to a NEW profile; the source profile is left untouched."));
+                "Saves the current values to a NEW profile."));
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
-                "Re-scans the profiles on disk and re-reads the selected profile (discards unsaved edits)."));
+                "Re-reads the profiles and the selected profile from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected on-disk profile. The built-in Default entry cannot be deleted."));
+                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
-                "Opens this guide to logging settings, row states and profile actions."));
+                "Opens this help."));
         return content;
+    }
+
+    /**
+     * The shared "Row colors" legend: one {@link HelpDialog#legendRow} per VISIBLE state box,
+     * in the filter's own order. The boxes are the single source of truth — label, color and
+     * visibility all match the "Show values" filter the user sees — so the main help, the
+     * color-legend popup and the host (system / node) helps read identically in every
+     * row-state mode (six-state, four-state, two-state or the relabeled applied axis).
+     */
+    protected void addStateLegend(JComponent content) {
+        for (JCheckBox box : new JCheckBox[]{
+                showUnsavedBox, showUnsavedAppliedBox, showUnsavedInitBox,
+                showSavedBox, showSavedInitBox, showAppliedBox}) {
+            if (box == null || !box.isVisible()) {
+                continue;
+            }
+            content.add(HelpDialog.legendRow(box.getForeground(), box.getText(), stateDescription(box)));
+        }
+    }
+
+    /** The short plain-text description of a state box (the legend's one-line explanation). */
+    private String stateDescription(JCheckBox box) {
+        if (box == showUnsavedBox) {
+            return appliedAxisFilterActive()
+                    ? "Differs from the running configuration. Marked with a trailing <b>*</b>."
+                    : "Edited but not saved to the selected profile. Marked with a trailing <b>*</b>.";
+        }
+        if (box == showUnsavedAppliedBox) {
+            return "Not saved to the selected profile, but the configuration is running with it.";
+        }
+        if (box == showUnsavedInitBox) {
+            return "Not saved, but still equals the value this editor opened with. Shown in <b>bold</b>.";
+        }
+        if (box == showSavedBox) {
+            return "Saved to the selected profile, but the configuration is not running with it yet.";
+        }
+        if (box == showSavedInitBox) {
+            return "Saved, and still equals the value this editor opened with. Shown in <b>bold</b>.";
+        }
+        if (box == showAppliedBox) {
+            return appliedAxisFilterActive()
+                    ? "Matches the running configuration."
+                    : "Saved, and the configuration is running with it.";
+        }
+        return "";
     }
 
     /**
      * Builds the two-state module mode's structured default help content (the
      * {@link LoggingPanel} module tabs): the same compact {@link HelpDialog}
-     * frame as {@link #buildDefaultHelpContent()} but without the Apply
+     * family as {@link #buildDefaultHelpContent()} but without the Apply
      * concept — the profile is a definition only (no applied reference, no
      * initialization snapshot), so the legend carries only the two reachable
      * states (Unsaved / Saved) and the toolbar action list has no Apply row.
@@ -3651,52 +3971,40 @@ public class ModuleLoggingProfilePanel extends JPanel {
         content.add(Box.createVerticalStrut(10));
         content.add(HelpDialog.paragraph(
                 "This panel edits the logging profiles of the current module. Each row is a "
-                        + "<b>key/value setting</b> consumed by that module's logging configuration. "
-                        + "Logger level rows use the supported level dropdown; other settings accept text. "
-                        + "Save writes the profile. A profile is a definition only — this panel has no "
-                        + "Apply action and does not monitor any applied or initial state: every value is "
-                        + "compared against the selected profile's saved (on-disk) content."));
+                        + "<b>key/value setting</b> of that module's logging configuration: level rows "
+                        + "are dropdowns, other rows accept text. A profile is a definition only: "
+                        + "every value is compared against the selected profile's saved content."));
         content.add(HelpDialog.separator());
         content.add(HelpDialog.heading("Row colors"));
-        content.add(HelpDialog.legendRow(GuiColors.getUnsaved(), "Unsaved",
-                "The value differs from the selected profile's saved content (a dirty edit). Unsaved rows are "
-                        + "marked with a trailing <b>*</b> on their label."));
-        content.add(HelpDialog.legendRow(GuiColors.getSaved(), "Saved",
-                "The value matches the selected profile's saved content."));
+        addStateLegend(content);
         content.add(Box.createVerticalStrut(8));
         content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> checkboxes show or hide rows by state. The "
-                        + "<b>Search</b> box matches the logger label, setting key or value. A key's "
-                        + "dropdown contains the row's saved baseline value; selecting it changes "
-                        + "the editor value but does not save it."));
+                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
+                        + "<b>Search</b> box matches the row label, key or value."));
         content.add(HelpDialog.separator());
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
-                "Creates a new logging profile initialized with this module's default logger settings."));
+                "Creates a new profile with this module's default values."));
         content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
-                "Saves the current editor state to the selected profile. "
-                        + "Active only while there are unsaved changes."));
+                "Saves the current values to the selected profile. "
+                        + "Enabled while there are unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected on-disk profile. The built-in Default entry cannot be renamed."));
+                "Renames the selected profile (the built-in Default cannot be renamed)."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
-                "Copies this module's hardcoded default logging values into the current editor (unsaved). "
-                        + "Press Save to persist."));
+                "Restores the editor to the module's built-in default values (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
-                "Restores the editor values from the selected profile's saved (on-disk) content. "
-                        + "Does not save or apply — only resets the editor. "
-                        + "Inactive while there is no profile to load from disk."));
+                "Restores the editor to the selected profile's saved values."));
         content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
-                "Copies another profile's values into this editor as unsaved changes; current unsaved edits "
-                        + "are discarded."));
+                "Loads another profile's values into this editor (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
-                "Saves the editor's current values to a NEW profile; the source profile is left untouched."));
+                "Saves the current values to a NEW profile."));
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
-                "Re-scans the profiles on disk and re-reads the selected profile (discards unsaved edits)."));
+                "Re-reads the profiles and the selected profile from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected on-disk profile. The built-in Default entry cannot be deleted."));
+                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
-                "Opens this guide to logging settings, row states and profile actions."));
+                "Opens this help."));
         return content;
     }
 
@@ -3863,18 +4171,18 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * Registers a supplier of HTML help text shown by the Help button (in the same compact
-     * {@link HelpDialog} frame), overriding the core's structured default help. Return
-     * {@code null} (or blank) to hide the Help button for this host.
+     * Registers a supplier of structured help content shown by the Help button (in the same
+     * compact {@link HelpDialog} frame), overriding the core's structured default help. Build
+     * the content with the {@link HelpDialog} row components (title / heading / paragraph /
+     * legendRow / actionRow / separator) so the host's help reads identically to the core's.
+     * Return {@code null} to hide the Help button for this host.
      *
-     * @param helpSupplier the help-text supplier (may be null to hide Help)
+     * @param helpSupplier the help-content supplier (may be null to hide Help)
      * @return {@code this} for fluent chaining
      */
-    public ModuleLoggingProfilePanel setHelpSupplier(java.util.function.Supplier<String> helpSupplier) {
+    public ModuleLoggingProfilePanel setHelpSupplier(java.util.function.Supplier<JComponent> helpSupplier) {
         this.helpSupplier = helpSupplier;
-        String preview = helpSupplier == null ? null : helpSupplier.get();
-        boolean has = preview != null && !preview.isBlank();
-        this.usesDefaultHelp = !has;
+        boolean has = helpSupplier == null ? false : helpSupplier.get() != null;
         if (helpButton != null) {
             helpButton.setEnabled(has);
             helpButton.setVisible(has);

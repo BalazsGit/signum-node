@@ -560,17 +560,27 @@ class ModuleLoggingProfilePanelTest {
         assertEquals(GuiColors.getUnsaved(), checks.get(0).getForeground(), "the unsaved box is the unsaved color");
         assertEquals(GuiColors.getUnsavedApplied(), checks.get(1).getForeground(),
                 "the unsaved applied box is the unsaved applied color");
-        assertEquals(GuiColors.getUnsavedInit(), checks.get(2).getForeground(),
-                "the unsaved init box uses its own dark-gray color");
-        assertEquals(new Color(96, 96, 96), GuiColors.getUnsavedInit(),
-                "Unsaved Init uses the default dark-gray palette color");
+        assertEquals(GuiColors.getUnsaved(), checks.get(2).getForeground(),
+                "the unsaved init box shares the unsaved color (the init state has no palette color of its own)");
+        // The init boxes carry the bold cue (deriveFont replaces the style bits,
+        // so the result is exactly BOLD); the plain boxes keep the L&F checkbox
+        // font untouched — asserted RELATIVE to the base style (contract A8:
+        // some L&F/JDK base fonts are themselves bold).
+        Font checkBoxBase = UIManager.getFont("CheckBox.font");
+        int checkBoxBaseStyle = checkBoxBase != null ? checkBoxBase.getStyle() : Font.PLAIN;
+        assertTrue(checks.get(2).getFont().isBold(),
+                "the unsaved init box carries the bold cue — the init state's cue replaces its former palette color");
         assertEquals(GuiColors.getSaved(), checks.get(3).getForeground(), "the saved box is the saved color");
-        assertEquals(GuiColors.getSavedInit(), checks.get(4).getForeground(),
-                "the saved init box uses its own pale-yellow color");
-        assertEquals(new Color(240, 220, 100), GuiColors.getSavedInit(),
-                "Saved Init uses the slightly darker pale-yellow default palette color");
+        assertEquals(GuiColors.getSaved(), checks.get(4).getForeground(),
+                "the saved init box shares the saved color (the init state has no palette color of its own)");
+        assertTrue(checks.get(4).getFont().isBold(),
+                "the saved init box carries the bold cue — the init state's cue replaces its former palette color");
         assertEquals(GuiColors.getApplied(), checks.get(5).getForeground(),
                 "the saved applied box is the applied color");
+        for (JCheckBox plain : new JCheckBox[]{checks.get(0), checks.get(1), checks.get(3), checks.get(5)}) {
+            assertEquals(checkBoxBaseStyle, plain.getFont().getStyle(),
+                    "the non-init boxes keep the L&F checkbox font (no cue added): " + plain.getText());
+        }
         // The SAME "Detailed Color Legend" help button the node configuration
         // panel's "Show values" box carries (its legend follows the shared
         // four-state model).
@@ -593,16 +603,21 @@ class ModuleLoggingProfilePanelTest {
         try {
             ModuleLoggingProfilePanel panel = newPanel();
             onEdt(() -> panel.getProfileCombo().setSelectedItem(name));
-            assertEquals(GuiColors.getSavedInit(), labelWithText(panel, "test.handler").getForeground(),
-                    "untouched saved values that match init but not the applied comparison are Saved Init");
+            SearchMatchLabel initLabel = labelWithText(panel, "test.handler");
+            assertEquals(GuiColors.getSaved(), initLabel.getForeground(),
+                    "untouched saved values that match init but not the applied comparison are Saved Init (the saved color)");
+            assertEquals(Font.BOLD, initLabel.getFont().getStyle(),
+                    "the Saved Init row label is bold — the init state's cue instead of a dedicated color");
 
             JTextField editor = rowEditorText(panel, "test.handler");
             assertEquals("Status: Saved Init", editor.getToolTipText(),
                     "the current editor value exposes its state on hover");
             onEdt(() -> editor.setText("edited.handler"));
-            assertEquals(GuiColors.getUnsaved(),
-                    labelWithText(panel, "test.handler").getForeground(),
+            SearchMatchLabel editedLabel = labelWithText(panel, "test.handler");
+            assertEquals(GuiColors.getUnsaved(), editedLabel.getForeground(),
                     "editing the value makes the row unsaved");
+            assertEquals(Font.PLAIN, editedLabel.getFont().getStyle(),
+                    "leaving the init state clears the bold cue (plain unsaved)");
             assertEquals("Status: Unsaved", editor.getToolTipText(),
                     "typing refreshes the current-value status tooltip");
 
@@ -612,8 +627,10 @@ class ModuleLoggingProfilePanelTest {
                             .getRenderer();
             Component initOption = renderer.getListCellRendererComponent(
                     new JList<>(), "initial.handler", 0, false, false);
-            assertEquals(GuiColors.getSavedInit(), initOption.getForeground(),
-                    "the init value in the dropdown uses the Saved Init font color");
+            assertEquals(GuiColors.getSaved(), initOption.getForeground(),
+                    "the init value in the dropdown uses the saved color (the init state has no color of its own)");
+            assertEquals(Font.BOLD, ((JLabel) initOption).getFont().getStyle(),
+                    "the Saved Init dropdown option is bold (the init state's cue)");
             assertEquals("Status: Saved Init", ((JComponent) initOption).getToolTipText(),
                     "the dropdown option exposes its own state on hover");
             assertEquals(new JList<>().getBackground(), initOption.getBackground(),
@@ -621,29 +638,36 @@ class ModuleLoggingProfilePanelTest {
             JList<String> options = new JList<>();
             Component selectedInitOption = renderer.getListCellRendererComponent(
                     options, "initial.handler", 0, true, false);
-            assertEquals(GuiColors.getSavedInit(), selectedInitOption.getForeground(),
-                    "hovering a Saved Init dropdown option preserves its state font color");
+            assertEquals(GuiColors.getSaved(), selectedInitOption.getForeground(),
+                    "hovering a Saved Init dropdown option preserves the saved state font color");
             assertEquals(options.getSelectionBackground(), selectedInitOption.getBackground(),
                     "hovering keeps the normal selection background");
 
             onEdt(findButtonByTooltip(panel, "Save<br>")::doClick);
-            assertEquals(GuiColors.getSaved(),
-                    labelWithText(panel, "test.handler").getForeground(),
+            SearchMatchLabel savedLabel = labelWithText(panel, "test.handler");
+            assertEquals(GuiColors.getSaved(), savedLabel.getForeground(),
                     "after saving a changed value, it is Saved rather than Saved Init");
+            assertEquals(Font.PLAIN, savedLabel.getFont().getStyle(),
+                    "a plain Saved row carries no bold cue (only the init states are bold)");
             assertEquals("Status: Saved", editor.getToolTipText(),
                     "saving updates the editor's status tooltip");
 
             onEdt(() -> editor.setText("initial.handler"));
-            assertEquals(GuiColors.getUnsavedInit(), labelWithText(panel, "test.handler *").getForeground(),
-                    "restoring the init value while saved and applied differ yields Unsaved Init");
-            assertEquals(GuiColors.getUnsavedInit(), editor.getForeground(),
-                    "the editor text uses the Unsaved Init palette color");
+            SearchMatchLabel restoredLabel = labelWithText(panel, "test.handler");
+            assertEquals(GuiColors.getUnsaved(), restoredLabel.getForeground(),
+                    "restoring the init value while saved and applied differ yields Unsaved Init (the unsaved color)");
+            assertEquals(Font.BOLD, restoredLabel.getFont().getStyle(),
+                    "the Unsaved Init row label is bold (the init state's cue)");
+            assertEquals(GuiColors.getUnsaved(), editor.getForeground(),
+                    "the editor text uses the unsaved color in the Unsaved Init state");
+            assertEquals(Font.BOLD, editor.getFont().getStyle(),
+                    "the collapsed editor display is bold in the Unsaved Init state");
             assertEquals("Status: Unsaved Init", editor.getToolTipText(),
                     "restoring the init value updates the editor's status tooltip");
-            assertEquals(GuiColors.getUnsavedInit(),
+            assertEquals(GuiColors.getUnsaved(),
                     renderer.getListCellRendererComponent(new JList<>(), "initial.handler", 0, false, false)
                             .getForeground(),
-                    "the init option uses the Unsaved Init font color when it differs from saved/applied");
+                    "the init option uses the unsaved color when it differs from saved/applied");
             assertEquals("Status: Unsaved Init",
                     ((JComponent) renderer.getListCellRendererComponent(
                             new JList<>(), "initial.handler", 0, false, false)).getToolTipText(),
@@ -728,6 +752,62 @@ class ModuleLoggingProfilePanelTest {
         } finally {
             try {
                 new LoggingProfileRepository().delete("test-mod", name);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("createProfileFromCurrentState overwrites an existing profile instead of failing")
+    void createProfileFromCurrentStateOverwritesExisting() throws Exception {
+        ModuleLoggingProfilePanel panel = newPanel();
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "overwrite-current-" + System.nanoTime();
+        onEdt(() -> panel.createProfileFromCurrentState(name));
+        try {
+            assertTrue(repo.hasProfile("test-mod", name), "the profile exists after creation");
+            // Change the editor, then create-profile-from-current-state AGAIN with the
+            // same (existing) name: it must OVERWRITE with the current editor state
+            // (the Save As confirmation already gated this) instead of throwing a
+            // "Failed to create profile" error and leaving the stale content behind.
+            JTextField handler = rowEditorText(panel, "test.handler");
+            onEdt(() -> handler.setText("overwritten-handler"));
+            onEdt(() -> panel.createProfileFromCurrentState(name));
+            assertEquals("overwritten-handler",
+                    repo.loadProps("test-mod", name).getProperty("test.handler"),
+                    "the existing profile is overwritten with the editor's current value");
+        } finally {
+            try {
+                repo.delete("test-mod", name);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("createProfileFromDefaults overwrites an existing profile instead of failing")
+    void createProfileFromDefaultsOverwritesExisting() throws Exception {
+        ModuleLoggingProfilePanel panel = newPanel();
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "overwrite-defaults-" + System.nanoTime();
+        // Seed the existing profile with a non-default value so the overwrite is visible.
+        Properties stale = new Properties();
+        stale.setProperty("test.handler", "stale-handler");
+        repo.create("test-mod", name, stale);
+        try {
+            // Drift the editor, then New Empty Profile with the same (existing) name:
+            // the profile must be reset to the module defaults (overwritten), not the
+            // stale value, and not fail with a "Failed to create profile" error.
+            onEdt(() -> rowEditorText(panel, "test.handler").setText("drifted-handler"));
+            onEdt(() -> panel.createProfileFromDefaults(name));
+            assertEquals("java.util.logging.ConsoleHandler",
+                    repo.loadProps("test-mod", name).getProperty("test.handler"),
+                    "the existing profile is overwritten with the module default value");
+        } finally {
+            try {
+                repo.delete("test-mod", name);
             } catch (Exception ignored) {
                 // best-effort cleanup
             }
@@ -2051,7 +2131,11 @@ class ModuleLoggingProfilePanelTest {
         assertFalse(help.isEnabled(), "an explicit null supplier hides the Help button");
         assertFalse(help.isVisible(), "an explicit null supplier hides the Help button");
 
-        onEdt(() -> panel.setHelpSupplier(() -> "<html>Custom host help</html>"));
+        onEdt(() -> {
+            javax.swing.JPanel p = application.utils.gui.HelpDialog.content();
+            p.add(application.utils.gui.HelpDialog.paragraph("Custom host help"));
+            panel.setHelpSupplier(() -> p);
+        });
         assertTrue(help.isEnabled() && help.isVisible(),
                 "a host supplier re-enables (and overrides) the Help button");
     }
@@ -2109,10 +2193,10 @@ class ModuleLoggingProfilePanelTest {
         // The legend names are painted with the palette's real state colors (GuiColors SSOT).
         JDialog dialog = dialogRef.get();
         assertNotNull(dialog, "the help dialog reference was captured");
-        JLabel appliedLabel = findLabel(dialog, "Applied");
-        assertNotNull(appliedLabel, "the legend has an 'Applied' row");
+        JLabel appliedLabel = findLabel(dialog, "Saved Applied");
+        assertNotNull(appliedLabel, "the legend has a 'Saved Applied' row");
         assertEquals(GuiColors.getApplied(), appliedLabel.getForeground(),
-                "the 'Applied' legend name uses the palette's applied color");
+                "the 'Saved Applied' legend name uses the palette's applied color");
         onEdt(() -> {
             for (Window w : Window.getWindows()) {
                 if (w instanceof JFrame f && "help-test-owner".equals(f.getTitle())) {
@@ -2360,9 +2444,11 @@ class ModuleLoggingProfilePanelTest {
             // values, not the profile file that was saved afterwards.
             ModuleLoggingProfilePanel fresh = newPanel();
             onEdt(() -> fresh.getProfileCombo().setSelectedItem(a));
-            assertEquals(GuiColors.getSavedInit(),
-                    labelWithText(fresh, "test.handler").getForeground(),
-                    "a saved value that matches the fresh panel's init snapshot but differs from applied is Saved Init");
+            SearchMatchLabel initRowLabel = labelWithText(fresh, "test.handler");
+            assertEquals(GuiColors.getSaved(), initRowLabel.getForeground(),
+                    "a saved value matching the fresh panel's init snapshot but differing from applied is Saved Init (the saved color)");
+            assertEquals(Font.BOLD, initRowLabel.getFont().getStyle(),
+                    "the Saved Init row is bold (the init state's cue)");
             assertEquals(GuiColors.getApplied(),
                     labelWithText(fresh, "test.level").getForeground(),
                     "a value matching applied values is colored applied (green)");
@@ -2695,6 +2781,61 @@ class ModuleLoggingProfilePanelTest {
         List<String> labels = allLabels(panel);
         assertTrue(labels.stream().anyMatch(l -> l != null && l.startsWith("test.level") && l.endsWith("*")),
                 "the changed row carries the trailing star; labels=" + labels);
+    }
+
+    /**
+     * The "same line" contract under appearance font changes: EVERY input of the
+     * editor area (the add-key key / value fields, the add-key level combo and
+     * every row's value editor) reports exactly
+     * {@link ConfigurationUtils#standardControlHeight()} as its preferred and
+     * minimum height — both under the default font and after a global font
+     * change plus an L&F walk (the non-default appearance profile scenario where
+     * the add-key inputs drifted out of line with their combo siblings).
+     */
+    @Test
+    @DisplayName("editor inputs keep the standard height under an appearance font change")
+    void editorInputsTrackStandardHeightUnderFontChange() {
+        ModuleLoggingProfilePanel panel = newPanel();
+        onEdt(() -> {
+            assertInputsAtStandardHeight(panel, "default font");
+            // The appearance module's font path: update the UIManager font keys,
+            // then walk the panel's UI (what an appearance change does to it).
+            AppearanceModule.updateCommonFontKeys(new Font("Dialog", Font.PLAIN, 15));
+            SwingUtilities.updateComponentTreeUI(panel);
+            panel.revalidate();
+            assertInputsAtStandardHeight(panel, "after font change");
+            // restore the defaults for the other tests
+            AppearanceModule.updateCommonFontKeys(null);
+            SwingUtilities.updateComponentTreeUI(panel);
+            panel.revalidate();
+        });
+    }
+
+    /** Every standard-height input of the panel reports the CURRENT standard height. */
+    private static void assertInputsAtStandardHeight(ModuleLoggingProfilePanel panel, String context) {
+        List<JComponent> inputs = new ArrayList<>();
+        collectStandardHeightInputs(panel, inputs);
+        assertFalse(inputs.isEmpty(), "the add-key inputs and row editors are expected (" + context + ")");
+        int standard = ConfigurationUtils.standardControlHeight();
+        for (JComponent input : inputs) {
+            assertEquals(standard, input.getPreferredSize().height,
+                    "preferred height of " + input + " (" + context + ")");
+            assertEquals(standard, input.getMinimumSize().height,
+                    "minimum height of " + input + " (" + context + ")");
+        }
+    }
+
+    /** Collects every {@link ConfigurationUtils.StandardHeightTextField} / {@code StandardHeightComboBox}. */
+    private static void collectStandardHeightInputs(Container parent, List<JComponent> out) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof ConfigurationUtils.StandardHeightTextField
+                    || child instanceof ConfigurationUtils.StandardHeightComboBox<?>) {
+                out.add((JComponent) child);
+            }
+            if (child instanceof Container container) {
+                collectStandardHeightInputs(container, out);
+            }
+        }
     }
 
     /** The first {@link SearchMatchLabel} whose base text matches the given text (may be null). */

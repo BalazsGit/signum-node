@@ -103,22 +103,6 @@ public final class HelpDialog {
     }
 
     /**
-     * Shows a modal help dialog for a host-supplied HTML help text (the
-     * {@code ModuleLoggingProfilePanel#setHelpSupplier} contract). The HTML is wrapped into a
-     * width-bounded {@code <body>} when it has none, so it stays compact like the structured
-     * dialogs.
-     *
-     * @param owner the owner component
-     * @param title the window title
-     * @param html  the HTML help text (an {@code <html>...</html>} document or a body fragment)
-     */
-    public static void showHtml(Component owner, String title, String html) {
-        JComponent content = content();
-        content.add(paragraph(boundHtmlBody(html)));
-        show(owner, title, content);
-    }
-
-    /**
      * @return a new top-to-bottom content panel for the dialog (non-opaque, left-aligned).
      */
     public static JPanel content() {
@@ -245,24 +229,5 @@ public final class HelpDialog {
                 new javax.swing.border.EmptyBorder(5, 22, 5, 22)));
         close.addActionListener(e -> dialog.dispose());
         return close;
-    }
-
-    /**
-     * Wraps a raw HTML help document into a width-bounded {@code <body>} when it declares none,
-     * so host-supplied help renders just as compactly as the structured content.
-     */
-    private static String boundHtmlBody(String html) {
-        String h = html.strip();
-        if (h.toLowerCase().contains("<body")) {
-            return h;
-        }
-        String inner = h;
-        if (inner.toLowerCase().startsWith("<html>")) {
-            inner = inner.substring(6);
-        }
-        if (inner.toLowerCase().endsWith("</html>")) {
-            inner = inner.substring(0, inner.length() - 7);
-        }
-        return "<html><body style='width: 500px'>" + inner + "</body></html>";
     }
 }

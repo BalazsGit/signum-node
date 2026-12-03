@@ -148,7 +148,9 @@ class NodeLoggingPanelTest {
         final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
         onEdt(() -> {
             ModuleLoggingProfilePanel core = new ModuleLoggingProfilePanel(new TestProvider());
-            core.setHelpSupplier(() -> "<html>help</html>");
+            javax.swing.JPanel content = application.utils.gui.HelpDialog.content();
+            content.add(application.utils.gui.HelpDialog.paragraph("help"));
+            core.setHelpSupplier(() -> content);
             holder[0] = core;
         });
         JButton help = findButtonByTooltip(holder[0], "Help");

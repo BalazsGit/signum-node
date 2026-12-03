@@ -15,6 +15,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.ProfileCopyDialog;
 import application.utils.io.PathUtils;
 
@@ -38,6 +39,8 @@ import javax.swing.*;
 import javax.swing.UIManager.LookAndFeelInfo;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionAdapter;
@@ -51,8 +54,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,6 +71,14 @@ public class AppearancePanel extends JPanel {
     private JButton saveAsBtn;
     private JButton copyProfileBtn;
     private JButton resetToDefaultBtn;
+    /**
+     * The "Reset to Saved" toolbar button: restores the live appearance from the
+     * selected profile's SAVED (on-disk) baseline, discarding that profile's
+     * in-memory (unsaved) workspace state. The disk glyph in the saved (yellow)
+     * state color — the same pairing as the module logging profile panel's
+     * {@code resetSavedBtn}.
+     */
+    private JButton resetSavedBtn;
     private JButton renameProfileBtn;
     private JButton deleteProfileBtn;
     private ColorSettingsPanel colorSettingsPanel;
@@ -123,6 +137,24 @@ public class AppearancePanel extends JPanel {
     private boolean isProgrammaticChange = false;
     private boolean lastUnsavedStatus = false;
     private final AppearanceProfileRepository profileRepository;
+
+    /**
+     * The per-profile in-memory (unsaved) appearance workspace: profile name to the
+     * full {@link AppearanceProfile} the live UI held for that profile while the user
+     * worked on another one. Mirrors the module logging profile panel's
+     * {@code profileWorkspace} — the virtual {@code (default)} baseline is never
+     * stored here. Switching profiles persists the outgoing profile's dirty state here
+     * (no "unsaved changes" prompt), and loading a profile restores its state from
+     * here (the disk content is the fallback).
+     */
+    private final Map<String, AppearanceProfile> appearanceWorkspace = new LinkedHashMap<>();
+
+    /**
+     * The profile names carrying unsaved (in-memory) changes — the workspace keys.
+     * The combo renderer stars them; "Reset to Saved" clears the current profile's
+     * entry and reloads it from disk.
+     */
+    private final Set<String> dirtyProfiles = new LinkedHashSet<>();
 
     // GPU acceleration checkbox (requires restart to take effect)
     private JCheckBox gpuAccelerationCheckBox;
@@ -198,7 +230,7 @@ public class AppearancePanel extends JPanel {
         profileComboBox.setEditable(false);
         profileComboBox.setRenderer(new ProfileCellRenderer());
         profileComboBox.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
-        ConfigurationUtils.fixComponentSize(profileComboBox);
+        fixProfileComboSize();
         profileComboBox.setToolTipText(ConfigurationUtils.profileTooltip("Select the appearance profile to edit.<br>"
                 + "Default is the built-in baseline."));
 
@@ -221,6 +253,19 @@ public class AppearancePanel extends JPanel {
                         + "values into the current editor (unsaved). Press Save to persist."));
         resetToDefaultBtn.addActionListener(e -> resetToDefault());
         profilePanel.add(resetToDefaultBtn);
+
+        // The "Reset to Saved" button sits next to "Reset to Default" (the module
+        // logging profile panel's position): each restores the editor from one
+        // specific baseline (application default / saved on-disk). The disk glyph
+        // in the saved state color is styled in updateProfileButtonsUI().
+        resetSavedBtn = new JButton();
+        resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Restores the live appearance from the selected profile's "
+                        + "saved (on-disk) content, discarding that profile's in-memory unsaved "
+                        + "changes. Does not save — only resets the editor. Inactive on the "
+                        + "(default) baseline."));
+        resetSavedBtn.addActionListener(e -> resetFromSaved());
+        profilePanel.add(resetSavedBtn);
 
         renameProfileBtn = new JButton();
         renameProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip("Rename Profile<br><br>"
@@ -379,6 +424,12 @@ public class AppearancePanel extends JPanel {
         boolean onDefault = hasSelection && DEFAULT_PROFILE_NAME.equals(selected);
         renameProfileBtn.setEnabled(hasSelection && !onDefault);
         deleteProfileBtn.setEnabled(hasSelection && !onDefault);
+        // Reset to Saved needs a file-backed profile to load the editor from (the
+        // (default) baseline has no on-disk file) — the module logging panel's
+        // resetSavedBtn enablement.
+        if (resetSavedBtn != null) {
+            resetSavedBtn.setEnabled(hasSelection && !onDefault);
+        }
         saveProfileBtn.setEnabled(hasSelection && !onDefault && hasUnsavedChanges());
         // Copy Configuration is only available when there is at least one
         // non-default profile to copy from.
@@ -404,9 +455,11 @@ public class AppearancePanel extends JPanel {
      * applied (green) color; it is <b>bold</b> when that profile is the launch (init)
      * profile and <i>italic</i> when it is the (default) baseline.
      *
-     * <p>NOTE: setting the combo's font changes its intrinsic (preferred) width, because
-     * the 18-char prototype display value is measured with the combo's font; the geometry
-     * test therefore compares the two selectors with a shared base font.
+     * <p>The font change would normally change the combo's intrinsic (preferred) width —
+     * the 18-char prototype display value is measured with the combo's font, so the bold
+     * launch profile used to widen the selector — but {@link #fixProfileComboSize()}
+     * pins the combo's size to the widest style up front, so the selector width stays
+     * constant no matter which profile's cue is shown.
      */
     private void updateProfileComboCollapsedStyle() {
         if (profileComboBox == null) {
@@ -442,20 +495,113 @@ public class AppearancePanel extends JPanel {
         profileComboBox.setFont(style == Font.PLAIN ? baseFont : baseFont.deriveFont(style));
     }
 
+    /**
+     * Pins the profile selector's size so it NEVER changes with the selected
+     * profile's cue. The collapsed display is styled bold (launch profile) /
+     * italic (default) by changing the combo's OWN font (FlatLaf's
+     * {@code FlatComboBoxUI.paintCurrentValue} copies the combo's font onto the
+     * value cell), and the 18-char prototype display value is measured with the
+     * combo's font — so a bold selection used to widen the selector (and it
+     * shrank back when another profile was opened). The WIDEST style
+     * (bold-italic, both cues at once) is measured once against the prototype
+     * and the combo's preferred, minimum and maximum width are pinned to it —
+     * the selector then renders at that width for every profile. Re-run on
+     * every L&F change (font metrics may change) via {@link #updateProfileButtonsUI()}.
+     */
+    private void fixProfileComboSize() {
+        Font baseFont = UIManager.getFont("ComboBox.font");
+        if (baseFont == null) {
+            baseFont = profileComboBox.getFont();
+        }
+        Font previous = profileComboBox.getFont();
+        // Clear any previous pin FIRST: getPreferredSize() returns the explicitly
+        // set preferred size (a stale pin) instead of measuring — the re-run on an
+        // L&F change (font metrics may change) must measure the NATURAL size.
+        profileComboBox.setPreferredSize(null);
+        profileComboBox.setMinimumSize(null);
+        profileComboBox.setMaximumSize(null);
+        profileComboBox.setFont(baseFont.deriveFont(Font.BOLD | Font.ITALIC));
+        Dimension widest = profileComboBox.getPreferredSize();
+        profileComboBox.setFont(previous);
+        profileComboBox.setPreferredSize(widest);
+        profileComboBox.setMinimumSize(widest);
+        profileComboBox.setMaximumSize(new Dimension(widest.width, Short.MAX_VALUE));
+    }
+
     private boolean hasUnsavedChanges() {
         if (savedProfile == null)
             return false;
+        return !currentUIProfile(savedProfile.getName()).equals(savedProfile);
+    }
 
-        AppearanceProfile currentUI = new AppearanceProfile(savedProfile.getName());
-        currentUI.setThemeClassName(UIManager.getLookAndFeel().getClass().getName());
-
-        currentUI.setGlobalFont(UIManager.getFont("Label.font"));
+    /**
+     * Captures the current live UI appearance (theme class, global/console fonts,
+     * color overrides) as an {@link AppearanceProfile} — the workspace's storage
+     * format and the exact fields {@link #hasUnsavedChanges()} compares against the
+     * loaded baseline.
+     *
+     * @param name the profile name to attribute the captured state to
+     * @return the captured live UI state (never null)
+     */
+    private AppearanceProfile currentUIProfile(String name) {
+        AppearanceProfile profile = new AppearanceProfile(name);
+        profile.setThemeClassName(UIManager.getLookAndFeel().getClass().getName());
+        profile.setGlobalFont(UIManager.getFont("Label.font"));
         // Fallback for console font if not explicitly set in UIManager
-        currentUI.setConsoleFont(UIManager.getFont("TextArea.font"));
-        currentUI.setColorOverrides(
+        profile.setConsoleFont(UIManager.getFont("TextArea.font"));
+        profile.setColorOverrides(
                 colorSettingsPanel != null ? colorSettingsPanel.getCurrentOverrides() : new HashMap<>());
+        return profile;
+    }
 
-        return !currentUI.equals(savedProfile);
+    /**
+     * The name of the profile currently loaded into the editor (the live-applied
+     * baseline), or null before the first load.
+     */
+    private String currentProfileName() {
+        return savedProfile != null ? savedProfile.getName() : null;
+    }
+
+    /**
+     * Records the given profile's current editor (UI) state in the workspace when it
+     * carries unsaved changes (and marks it dirty), or clears both when it is clean.
+     * A null or the virtual {@code (default)} profile is a no-op. Called for the
+     * OUTGOING profile on every profile switch so its unsaved edits survive the
+     * switch (mirrors the module logging profile panel's {@code persistWorkspaceFor}).
+     */
+    private void persistAppearanceWorkspaceFor(String profileName) {
+        if (profileName == null || DEFAULT_PROFILE_NAME.equals(profileName)) {
+            return;
+        }
+        if (hasUnsavedChanges()) {
+            appearanceWorkspace.put(profileName, currentUIProfile(profileName));
+            dirtyProfiles.add(profileName);
+        } else {
+            appearanceWorkspace.remove(profileName);
+            dirtyProfiles.remove(profileName);
+        }
+        if (profileComboBox != null) {
+            profileComboBox.repaint();
+        }
+    }
+
+    /**
+     * Sets the loaded baseline ({@code savedProfile}) for dirty detection — the disk
+     * content (or the built-in default), NEVER the dirty workspace state. Unlike
+     * {@link #updateLoadedStateFromProfile(String)} it does not touch the color panel:
+     * the caller has already applied the to-apply color overrides to the live UI.
+     *
+     * @param baseline the profile's on-disk baseline (never null)
+     */
+    private void setSavedBaseline(AppearanceProfile baseline) {
+        this.savedProfile = baseline;
+        if (this.savedProfile.getThemeClassName() == null) {
+            this.savedProfile.setThemeClassName(FlatDarkLaf.class.getName());
+        }
+        lastUnsavedStatus = false;
+        if (profileComboBox != null) {
+            profileComboBox.repaint();
+        }
     }
 
     private void updateDirtyStatus() {
@@ -563,7 +709,7 @@ public class AppearancePanel extends JPanel {
             return;
         }
         String current = (String) profileComboBox.getSelectedItem();
-        String source = ProfileCopyDialog.show(this, profiles, current);
+        String source = ProfileCopyDialog.show(this, profiles, current, initialProfileName, DEFAULT_PROFILE_NAME);
         if (source == null) {
             return;
         }
@@ -685,13 +831,13 @@ public class AppearancePanel extends JPanel {
 
     private void refreshAndReloadProfile() {
         if (hasUnsavedChanges()) {
-            int result = DialogUtils.confirm(this,
+            boolean confirmed = DialogUtils.confirmTwoButtons(this,
                     DialogUtils.actionIcon(FontAwesome.REFRESH, GuiColors.getButtonIcon()),
                     "Refresh Appearance Profiles",
-                    "Refresh the profile list and reload the selected profile from disk? "
+                    "Refresh the profile list and reload the selected profile from disk?\n"
                             + "Unsaved changes will be discarded.",
-                    JOptionPane.YES_NO_OPTION, null, null);
-            if (result != JOptionPane.YES_OPTION) {
+                    "Refresh", "Cancel");
+            if (!confirmed) {
                 return;
             }
         }
@@ -702,6 +848,13 @@ public class AppearancePanel extends JPanel {
         }
         String profileToReload = (String) profileComboBox.getSelectedItem();
         if (profileToReload != null) {
+            // The reload is an explicit discard (the user confirmed): drop the
+            // in-memory (unsaved) state so the reload reads the disk content
+            // (performLoadProfileNow would otherwise restore the workspace state).
+            if (!DEFAULT_PROFILE_NAME.equals(profileToReload)) {
+                appearanceWorkspace.remove(profileToReload);
+                dirtyProfiles.remove(profileToReload);
+            }
             performLoadProfile(profileToReload);
         }
     }
@@ -746,7 +899,9 @@ public class AppearancePanel extends JPanel {
 
     private void updateProfileButtonsUI() {
         if (profileComboBox != null) {
-            ConfigurationUtils.fixComponentSize(profileComboBox);
+            // Re-pin the pinned size after the L&F change (the font metrics —
+            // hence the widest-style width — may have changed).
+            fixProfileComboSize();
             // The applied (check) marker and the unsaved star are recomputed
             // on every L&F change — repaint the CLOSED combo so its selected
             // cell reflects them.
@@ -757,6 +912,12 @@ public class AppearancePanel extends JPanel {
         }
         ConfigurationUtils.configureProfileToolbar(newProfileBtn, saveProfileBtn, null, renameProfileBtn,
                 deleteProfileBtn, null, reloadProfileBtn, resetToDefaultBtn, copyProfileBtn, saveAsBtn);
+        // The "Reset to Saved" button carries the disk glyph in the saved (yellow)
+        // state color — the SAME pairing as the module logging profile panel's
+        // resetSavedBtn (styled separately because it is not one of the
+        // configureProfileToolbar's fixed slots).
+        ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
         // The toolbar's help icon follows the SAME flat icon-button look as
         // every other toolbar button (the module logging profile toolbar's
         // pattern): the button-icon color, the toolbar icon size, the uniform
@@ -824,7 +985,13 @@ public class AppearancePanel extends JPanel {
             cell.setIcon(assigned ? assignedIcon : unassignedIcon);
             cell.setIconTextGap(6);
             cell.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
-            cell.setText(name + (applied && hasUnsavedChanges() ? " *" : ""));
+            // The unsaved star: every profile whose unsaved state lives in the
+            // per-profile workspace (the other profiles), PLUS the applied profile
+            // while it is dirty in the editor (not yet persisted to the workspace on
+            // a switch) — the module logging profile combo's dirty cue.
+            boolean isDirty = dirtyProfiles.contains(name)
+                    || (applied && hasUnsavedChanges());
+            cell.setText(name + (isDirty ? " *" : ""));
             // Font style: the init (launch) profile is BOLD, the (default) baseline
             // is ITALIC, and a profile that is both is bold-italic. The list's font is
             // used only as the family/size base; the style is always re-derived per row.
@@ -979,6 +1146,15 @@ public class AppearancePanel extends JPanel {
                 }
             }
 
+            // Persist the outgoing profile's dirty state (only when saving to a
+            // DIFFERENT name — Save As) so it survives the save: the combo selection
+            // change below is programmatic (isProgrammaticChange = true), so the combo
+            // listener does not persist it.
+            String currentName = currentProfileName();
+            if (currentName != null && !currentName.equals(name)) {
+                persistAppearanceWorkspaceFor(currentName);
+            }
+
             // Build the profile from current UI state
             AppearanceProfile profileToSave = new AppearanceProfile(name);
             profileToSave.setThemeClassName(UIManager.getLookAndFeel().getClass().getName());
@@ -990,6 +1166,10 @@ public class AppearancePanel extends JPanel {
             profileToSave.setColorOverrides(overrides);
 
             profileRepository.saveProfile(name, profileToSave);
+
+            // The saved profile is clean now (the disk state matches the UI state).
+            appearanceWorkspace.remove(name);
+            dirtyProfiles.remove(name);
 
             isProgrammaticChange = true;
             try {
@@ -1607,6 +1787,16 @@ public class AppearancePanel extends JPanel {
 
             profileRepository.renameProfile(oldProfileName, newProfileName);
 
+            // Move the in-memory (unsaved) workspace entry under the new name (the
+            // updateLoadedStateFromProfile / combo change below is programmatic, so
+            // the combo listener does not re-record it).
+            AppearanceProfile renamedDirty = appearanceWorkspace.remove(oldProfileName);
+            dirtyProfiles.remove(oldProfileName);
+            if (renamedDirty != null) {
+                appearanceWorkspace.put(newProfileName, renamedDirty);
+                dirtyProfiles.add(newProfileName);
+            }
+
             // Maintain the startup assignment pointer if it pointed to the old name.
             if (oldProfileName.equals(assignedProfileName)) {
                 saveStartupProfile(newProfileName);
@@ -1636,16 +1826,14 @@ public class AppearancePanel extends JPanel {
                 || (savedProfile != null && profileName.equals(savedProfile.getName())))
             return;
 
-        // reloadCurrentOnDiscard = false: on "Discard" the current profile must
-        // NOT be reloaded first — the target profile's load fully re-specifies
-        // the appearance (theme, fonts and colors are always applied or
-        // explicitly reset), so the switch goes DIRECTLY to the selected
-        // profile instead of briefly showing the current profile's saved
-        // state in between.
-        checkUnsavedChangesAndProceed(false, false,
-                () -> performLoadProfile(profileName),
-                () -> profileComboBox
-                        .setSelectedItem(savedProfile != null ? savedProfile.getName() : DEFAULT_PROFILE_NAME));
+        // Switch = immediate (the module logging profile panel's convention): the
+        // outgoing profile's unsaved (dirty) appearance is persisted into the
+        // per-profile workspace first (so it is restored on the switch back), and
+        // the target profile is loaded directly — no "unsaved changes" prompt. The
+        // target is read from its workspace state when it is dirty, otherwise from
+        // disk (performLoadProfileNow).
+        persistAppearanceWorkspaceFor(currentProfileName());
+        performLoadProfile(profileName);
     }
 
     public boolean checkUnsavedChangesAndProceed(boolean allowKeepUnsaved, Runnable onProceed, Runnable onCancel) {
@@ -1706,8 +1894,15 @@ public class AppearancePanel extends JPanel {
             if (reloadCurrentOnDiscard) {
                 // "Discard" restores the current profile's saved state in the UI.
                 // (When false, the onProceed continuation fully re-specifies the
-                // appearance — see the 4-arg overload's javadoc.)
-                performLoadProfile(savedProfile != null ? savedProfile.getName() : DEFAULT_PROFILE_NAME);
+                // appearance — see the 4-arg overload's javadoc.) Drop the in-memory
+                // (unsaved) state first so the reload reads the disk content
+                // (performLoadProfileNow would otherwise restore the workspace state).
+                String discardName = savedProfile != null ? savedProfile.getName() : DEFAULT_PROFILE_NAME;
+                if (!DEFAULT_PROFILE_NAME.equals(discardName)) {
+                    appearanceWorkspace.remove(discardName);
+                    dirtyProfiles.remove(discardName);
+                }
+                performLoadProfile(discardName);
             }
             if (onProceed != null) {
                 SwingUtilities.invokeLater(onProceed);
@@ -1830,25 +2025,41 @@ public class AppearancePanel extends JPanel {
                 return;
             }
 
-            AppearanceProfile profile = profileRepository.loadProfile(profileName);
-            if (profile == null) {
+            // The editor's source: the profile's dirty workspace state (the unsaved
+            // edits held while the user worked on another profile) wins over the disk
+            // content. The baseline (savedProfile) is ALWAYS the disk content — the
+            // dirty detection compares the live UI state to it, so a dirty profile
+            // stays dirty across a switch round-trip.
+            AppearanceProfile baseline = profileRepository.loadProfile(profileName);
+            if (baseline == null) {
                 throw new IllegalArgumentException("Appearance profile '" + profileName + "' was not found.");
             }
+            AppearanceProfile dirty = dirtyProfiles.contains(profileName)
+                    ? appearanceWorkspace.get(profileName)
+                    : null;
+            AppearanceProfile toApply = (dirty != null) ? dirty : baseline;
 
             FlatAnimatedLafChange.showSnapshot();
             snapshotShown = true;
 
-            String themeClassName = profile.getThemeClassName();
+            String themeClassName = toApply.getThemeClassName();
             if (themeClassName != null) {
                 UIManager.setLookAndFeel(themeClassName);
             }
 
-            AppearanceModule.updateCommonFontKeys(profile.getGlobalFont());
-            AppearanceModule.updateCommonConsoleFontKeys(profile.getConsoleFont());
+            AppearanceModule.updateCommonFontKeys(toApply.getGlobalFont());
+            AppearanceModule.updateCommonConsoleFontKeys(toApply.getConsoleFont());
 
+            // Apply the to-apply color overrides to the live palette and the color
+            // panel BEFORE updateAllUIs (it reads the panel's current overrides and
+            // re-paints the palette from them) — the same order as
+            // applyAppearanceProfile.
+            ColorPaletteManager.updatePalette(toApply.getColorOverrides());
+            colorSettingsPanel.setProfileOverrides(toApply.getColorOverrides());
             AppearanceModule.updateAllUIs();
-            colorSettingsPanel.setProfileOverrides(profile.getColorOverrides());
-            updateLoadedStateFromProfile(profileName);
+            // The baseline (savedProfile) is the disk content — it must NOT be the
+            // dirty workspace state, or the dirty detection would report clean.
+            setSavedBaseline(baseline);
             profileComboBox.setSelectedItem(profileName);
 
             // Switching does NOT change the startup assignment — only the profile
@@ -1873,6 +2084,25 @@ public class AppearancePanel extends JPanel {
 
     private void resetToDefault() {
         SwingUtilities.invokeLater(this::resetToDefaultNow);
+    }
+
+    /**
+     * The "Reset to Saved" action: discards the selected profile's in-memory (unsaved)
+     * workspace state and reloads it from disk. Does NOT save — it only resets the
+     * live editor (the module logging profile panel's {@code resetFromSaved} analog).
+     * The virtual {@code (default)} baseline has no on-disk file, so the button is
+     * disabled on it and this is a no-op.
+     */
+    private void resetFromSaved() {
+        String name = currentProfileName();
+        if (name == null || DEFAULT_PROFILE_NAME.equals(name)) {
+            return;
+        }
+        // Drop the in-memory (unsaved) state: the reload below then reads the disk
+        // content (the profile becomes clean).
+        appearanceWorkspace.remove(name);
+        dirtyProfiles.remove(name);
+        performLoadProfile(name);
     }
 
     private void resetToDefaultNow() {
@@ -1922,13 +2152,8 @@ public class AppearancePanel extends JPanel {
     }
 
     private void showProfileHelp() {
-        JPanel help = buildProfileHelpContent();
-        JScrollPane scroll = new JScrollPane(help,
-                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        sizeHelpScrollToContent(scroll, help);
-        JOptionPane.showOptionDialog(this, scroll, "About Look and Feel Profiles",
-                JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null,
-                new String[] { "OK" }, "OK");
+        JDialog dialog = buildProfileHelpDialog();
+        dialog.setVisible(true);
         // The modal dialog owns the pointer while it is open, so the main window
         // stops receiving mouse-exited and the help button's rollover (hover) state
         // stays ON — the ? glyph would remain grown until the next hover. Reset it to
@@ -1937,92 +2162,140 @@ public class AppearancePanel extends JPanel {
     }
 
     /**
-     * Builds the content of the "About Look and Feel Profiles" dialog: the
-     * per-action rows plus a "Reading the profile list" section that explains the
-     * four independent row cues (applied / launch / default / assignment) so the
+     * Builds (but does not show) the modal "About Look and Feel Profiles" dialog.
+     * A custom modal dialog (a JOptionPane option dialog is fixed-size): it is
+     * resizable, and the content is sized to fit so no vertical scrollbar is needed
+     * at the initial size — the scrollbar remains as a fallback if the dialog is
+     * shrunk or the content genuinely exceeds the screen height.
+     * <p>
+     * The content's minimum size is pinned to its preferred size: the MigLayout
+     * content's natural minimum is far smaller, and without the pin a shrunk dialog
+     * squishes the content (the viewport lays the view out at the viewport's size)
+     * and the AS_NEEDED vertical scrollbar never appears.
+     *
+     * @return the packed, centered (but not yet visible) dialog
+     */
+    JDialog buildProfileHelpDialog() {
+        JPanel help = buildProfileHelpContent();
+        help.setMinimumSize(help.getPreferredSize());
+        JScrollPane scroll = new JScrollPane(help,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        sizeHelpScrollToContent(scroll, help);
+        Window ownerWindow = SwingUtilities.getWindowAncestor(this);
+        Frame ownerFrame = (ownerWindow instanceof Frame) ? (Frame) ownerWindow : null;
+        JDialog dialog = new JDialog(ownerFrame, "About Look and Feel Profiles", true);
+        dialog.setResizable(true);
+        JPanel root = new JPanel(new BorderLayout(0, 10));
+        root.setBorder(BorderFactory.createEmptyBorder(14, 18, 12, 18));
+        root.add(scroll, BorderLayout.CENTER);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        JButton ok = new JButton("OK");
+        ok.addActionListener(e -> dialog.dispose());
+        buttons.add(ok);
+        root.add(buttons, BorderLayout.SOUTH);
+        dialog.setContentPane(root);
+        // ESC closes the dialog as well.
+        dialog.getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                .put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "profile-help-close");
+        dialog.getRootPane().getActionMap().put("profile-help-close", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                dialog.dispose();
+            }
+        });
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        dialog.pack();
+        // The dialog cannot shrink narrower than the (fixed-width) content — the
+        // horizontal scrollbar is NEVER, so any narrower would clip the text
+        // silently. Shrinking the HEIGHT stays free: that is what brings the
+        // vertical scrollbar out.
+        dialog.setMinimumSize(new Dimension(dialog.getWidth(), 200));
+        dialog.setLocationRelativeTo(this);
+        return dialog;
+    }
+
+    /**
+     * Builds the content of the "About Look and Feel Profiles" dialog — the SAME
+     * structured {@code HelpDialog} row family the logging profile help uses (title,
+     * short plain-text action rows with the real toolbar icons, section headings,
+     * separators), plus a "Reading the profile list" section that explains the five
+     * independent row cues (applied / unsaved / launch / default / assignment) so the
      * user knows what each colour and style means.
      *
      * @return the (detached) content panel
      */
     JPanel buildProfileHelpContent() {
-        JPanel help = new JPanel(new MigLayout("wrap 2, insets 8, gapx 10, gapy 6", "[][grow]", ""));
-        help.add(new JLabel("<html><h2>Look and Feel Profiles</h2>"
-                + "Appearance profiles save and load themes, fonts and color settings.</html>"), "span 2, growx, wrap");
-
-        addProfileHelpRow(help, newProfileBtn, "New Profile",
-                "Creates a new profile initialized with the application default appearance.");
-        addProfileHelpRow(help, saveAsBtn, "Save As",
-                "Saves the current appearance, including unsaved changes, to a NEW profile.");
-        addProfileHelpRow(help, copyProfileBtn, "Copy Configuration",
-                "Loads another profile into the current editor as unsaved changes.");
-        addProfileHelpRow(help, resetToDefaultBtn, "Reset to Defaults",
-                "Copies the application's hardcoded default values into the current editor (unsaved). "
-                        + "Press Save to persist.");
-        addProfileHelpRow(help, renameProfileBtn, "Rename Profile",
-                "Renames the selected profile.");
-        addProfileHelpRow(help, saveProfileBtn, "Save Profile",
-                "Saves the current appearance to the selected profile.");
-        addProfileHelpRow(help, reloadProfileBtn, "Refresh",
-                "Refreshes the profile list and reloads the selected profile from disk.");
-        addProfileHelpRow(help, deleteProfileBtn, "Delete Profile",
-                "Permanently deletes the selected profile.");
-
+        JComponent help = HelpDialog.content();
+        help.add(HelpDialog.title("Look and Feel Profiles"));
+        help.add(Box.createVerticalStrut(10));
+        help.add(HelpDialog.paragraph(
+                "Appearance profiles save and load themes, fonts and color settings."));
+        help.add(HelpDialog.separator());
+        help.add(HelpDialog.actionRow(newProfileBtn.getIcon(), "New Profile",
+                "Creates a new profile from the application's default appearance."));
+        help.add(HelpDialog.actionRow(saveAsBtn.getIcon(), "Save As",
+                "Saves the current appearance to a NEW profile."));
+        help.add(HelpDialog.actionRow(copyProfileBtn.getIcon(), "Copy Configuration",
+                "Loads another profile into the editor as unsaved changes."));
+        help.add(HelpDialog.actionRow(resetToDefaultBtn.getIcon(), "Reset to Defaults",
+                "Restores the editor to the application's built-in default appearance (unsaved)."));
+        help.add(HelpDialog.actionRow(renameProfileBtn.getIcon(), "Rename Profile",
+                "Renames the selected profile."));
+        help.add(HelpDialog.actionRow(saveProfileBtn.getIcon(), "Save Profile",
+                "Saves the current appearance to the selected profile."));
+        help.add(HelpDialog.actionRow(reloadProfileBtn.getIcon(), "Refresh",
+                "Re-reads the profiles and the selected profile from disk."));
+        help.add(HelpDialog.actionRow(deleteProfileBtn.getIcon(), "Delete Profile",
+                "Permanently deletes the selected profile."));
+        help.add(HelpDialog.separator());
         addProfileHelpReadingCues(help);
-
         // The .properties tokens and the path are bold (NOT <code>): the monospace
         // code font renders smaller than the surrounding text, so bold keeps them
         // visually distinct at the SAME size as the normal font.
-        help.add(new JLabel("<html>Profiles are stored as <b>.properties</b> files in "
-                + "<b>conf/appearance/profiles/</b>.</html>"), "span 2, gaptop 4, wrap");
-        return help;
+        help.add(HelpDialog.paragraph(
+                "Profiles are stored as <b>.properties</b> files in <b>conf/appearance/profiles/</b>."));
+        return (JPanel) help;
     }
 
     /**
-     * Adds the "Reading the profile list" section: each of the four independent
-     * row cues is shown in its own actual style (green for applied, bold for
-     * launch, italic for the default, a green check for the startup assignment)
-     * so the legend is self-explanatory.
+     * Adds the "Reading the profile list" section: each of the five independent
+     * row cues is shown in its own actual style (green for applied, a trailing * for
+     * unsaved changes, bold for launch, italic for the default, a green check for the
+     * startup assignment) so the legend is self-explanatory.
      */
-    private void addProfileHelpReadingCues(JPanel help) {
+    private void addProfileHelpReadingCues(JComponent help) {
         String applied = toHexString(GuiColors.getApplied());
-        help.add(new JLabel("<html><h3>Reading the profile list</h3>"
-                + "A profile row can carry up to four independent cues at once:</html>"),
-                "span 2, gaptop 4, wrap");
-        help.add(new JLabel("<html><span style='color: " + applied + ";'>Applied</span> "
-                + "&mdash; the profile the app currently shows (the combo's selection); "
-                + "switching to it applies it live. A <b>*</b> after the name marks unsaved edits.</html>"),
-                "span 2, wrap");
-        help.add(new JLabel("<html><b>Launch</b> &mdash; the profile the app started with is "
-                + "painted <b>bold</b>.</html>"), "span 2, wrap");
-        help.add(new JLabel("<html><i>(default)</i> &mdash; the hardcoded baseline is painted "
-                + "<i>italic</i>.</html>"), "span 2, wrap");
-        help.add(new JLabel("<html><span style='color: " + applied + ";'>&#10003;</span> "
-                + "<b>Assignment</b> &mdash; a leading check marks the startup pointer: the "
-                + "profile the app will start with next time.</html>"), "span 2, wrap");
+        help.add(HelpDialog.heading("Reading the profile list"));
+        help.add(HelpDialog.paragraph(
+                "<span style='color: " + applied + ";'>Applied</span> &mdash; the profile the app "
+                        + "currently shows; switching to it applies it live."));
+        help.add(HelpDialog.paragraph(
+                "<b>*</b> &mdash; a trailing <b>*</b> after the name marks unsaved changes."));
+        help.add(HelpDialog.paragraph(
+                "<b>Launch</b> &mdash; the profile the app started with is painted <b>bold</b>."));
+        help.add(HelpDialog.paragraph(
+                "<i>(default)</i> &mdash; the built-in baseline is painted <i>italic</i>."));
+        help.add(HelpDialog.paragraph(
+                "<span style='color: " + applied + ";'>&#10003;</span> <b>Assignment</b> &mdash; a "
+                        + "leading check marks the startup pointer: the profile the app will start "
+                        + "with next time."));
     }
 
     /**
      * Sizes the help dialog's scroll pane to the content's wrapped height so no
-     * vertical scrollbar appears, capped at the screen height (a scrollbar becomes
-     * the fallback only on a screen too small to hold the whole dialog).
+     * vertical scrollbar appears at the initial dialog size, capped at the screen
+     * height (a scrollbar becomes the fallback only on a screen too small to hold
+     * the whole dialog). The content's HTML rows are width-bounded (see
+     * {@link HelpDialog#paragraph(String)}) so the preferred height reflects the
+     * wrapped layout rather than the unwrapped line width.
      */
     private static void sizeHelpScrollToContent(JScrollPane scroll, JComponent content) {
-        int width = 480;
-        content.setSize(width, Math.max(content.getPreferredSize().height, 1));
-        int contentHeight = content.getPreferredSize().height;
-        int maxH = Math.max(200, (int) Toolkit.getDefaultToolkit().getScreenSize().height - 130);
-        scroll.setPreferredSize(new Dimension(width, Math.min(contentHeight + 8, maxH)));
-    }
-
-    private void addProfileHelpRow(JPanel help, JButton actionButton, String title, String description) {
-        addProfileHelpRow(help, actionButton.getIcon(), title, description);
-    }
-
-    private void addProfileHelpRow(JPanel help, Icon icon, String title, String description) {
-        JLabel iconLabel = new JLabel(icon);
-        iconLabel.setVerticalAlignment(SwingConstants.TOP);
-        help.add(iconLabel, "aligny top");
-        help.add(new JLabel("<html><b>" + title + "</b><br>" + description + "</html>"), "growx, wrap");
+        Dimension contentSize = content.getPreferredSize();
+        int width = Math.max(contentSize.width, 200);
+        int maxH = Math.max(200, (int) Toolkit.getDefaultToolkit().getScreenSize().height - 150);
+        // A few px of slack so an "exactly fits" size never trips the AS_NEEDED scrollbar
+        // on layout rounding (a scrollbar then appears only when the dialog is shrunk).
+        scroll.setPreferredSize(new Dimension(width, Math.min(contentSize.height + 6, maxH)));
     }
 
     public void deleteProfile(String profileName) {
@@ -2041,6 +2314,10 @@ public class AppearancePanel extends JPanel {
 
         try {
             profileRepository.deleteProfile(profileName);
+
+            // The deleted profile's in-memory (unsaved) state is gone with the file.
+            appearanceWorkspace.remove(profileName);
+            dirtyProfiles.remove(profileName);
 
             // Maintain the startup assignment pointer: deleting the assigned
             // profile re-assigns the built-in (default) (the fallback).

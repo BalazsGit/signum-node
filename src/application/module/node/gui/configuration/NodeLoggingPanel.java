@@ -9,6 +9,8 @@ import application.module.node.logging.NodeLoggingProvider;
 import application.module.node.logging.NodeLoggingStateResolver;
 import application.utils.config.ModuleIds;
 import application.utils.gui.GuiConstants;
+import application.utils.gui.HelpDialog;
+import application.utils.gui.ProfileActionIcon;
 import application.utils.logging.NodeLoggerRegistry;
 import application.utils.logging.ProfileLogger;
 import application.utils.gui.ConfigurationUtils;
@@ -20,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.Icon;
 import javax.swing.JCheckBox;
@@ -32,6 +35,7 @@ import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.event.ListDataEvent;
 import javax.swing.event.ListDataListener;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.Font;
@@ -163,41 +167,65 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
     private Properties runtimeAppliedValues;
 
     /** Node-logging help text (HTML), rendered in the compact {@code HelpDialog} frame. */
-    private static final String NODE_HELP_HTML =
-            "<html><body style='width: 500px'>"
-            + "<b>Signum Node logging profile</b><br>"
-            + "Each row is a key/value entry written to the node's JUL <b>Properties</b>. Rows with a "
-            + "log level are dropdowns; others are free text (e.g. FileHandler limit/count)."
-            + "<br><br>"
-            + "<b>Row colors</b> (node-logging, the same four states as the node configuration panel):"
-            + "<ul>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved()) + "'>\u25A0 Unsaved:</font> "
-            + "the value differs from the selected profile's saved content. Unsaved rows are additionally "
-            + "marked with a trailing <b>*</b> star on their label (the same convention as the node configuration panel).</li>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved()) + "'>\u25A0 Saved:</font> "
-            + "the value is saved in the selected profile, but the running node does not use it yet.</li>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsavedApplied()) + "'>\u25A0 Unsaved applied:</font> "
-            + "the value is NOT saved in the selected profile, but the running node currently uses it "
-            + "(a pending edit the node runs with).</li>"
-            + "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied()) + "'>\u25A0 Saved applied:</font> "
-            + "the value is saved in the selected profile AND it is what the running node uses.</li>"
-            + "</ul>"
-            + "The \u201CShow values\u201D boxes filter rows by these states."
-            + "<br><br>"
-            + "<b>Apply</b> records this profile as the active logging profile for <i>this</i> node profile "
-            + "(any unsaved changes are saved to the profile first). Pressing <b>Yes</b> in the confirmation "
-            + "dialog applies the change to the running node <b>without a restart</b> (the node's logging "
-            + "configuration is reconfigured in place). The node is not started if it was not "
-            + "running — the change takes effect at the next start. The assignment is "
-            + "specific to this node profile — other node profiles keep their own assignment, and a newly "
-            + "created node profile inherits the module's currently applied logging profile (or the built-in "
-            + "'Default' profile while 'Default' is the applied one) as its default assignment."
-            + "<br><br>"
-            + "<b>Assignment (profile menu):</b> each profile carries a check icon — a green check means the "
-            + "profile is this node profile's logging assignment, a gray circle means it is not. Clicking the "
-            + "icon assigns / removes the assignment (without changing the selection) and applies it: a "
-            + "running node is reconfigured live, a stopped node picks it up at its next start."
-            + "</body></html>";
+    /**
+     * The node tab's help content — the same structured {@code HelpDialog} family as the
+     * core's default help and the appearance profile help: short plain-text rows, real
+     * toolbar icons, and the state legend driven by the visible filter boxes.
+     */
+    private JComponent buildNodeHelpContent() {
+        Color iconColor = GuiColors.getButtonIcon();
+        JComponent content = HelpDialog.content();
+        content.add(HelpDialog.title("Logging Profile Help"));
+        content.add(Box.createVerticalStrut(10));
+        content.add(HelpDialog.paragraph(
+                "This panel edits the logging profile of the node. Each row is a "
+                        + "<b>key/value entry</b> written to the node's JUL properties: level rows "
+                        + "are dropdowns, other rows accept text (e.g. FileHandler limit/count)."));
+        content.add(HelpDialog.separator());
+        content.add(HelpDialog.heading("Row colors"));
+        addStateLegend(content);
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.paragraph(
+                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
+                        + "<b>Search</b> box matches the row label, key or value."));
+        content.add(HelpDialog.separator());
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Assignment",
+                "In the profile menu, each profile carries a check icon: a green check is this node "
+                        + "profile's logging assignment, a gray circle is not. Clicking the icon assigns or "
+                        + "removes the assignment (without changing the selection) and applies it: a running "
+                        + "node is reconfigured at once, a stopped node picks it up at its next start."));
+        content.add(HelpDialog.separator());
+        content.add(HelpDialog.heading("Toolbar actions"));
+        content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
+                "New Profile",
+                "Creates a new profile with this module's default values."));
+        content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
+                "Saves the current values to the selected profile. "
+                        + "Enabled while there are unsaved changes."));
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Apply",
+                "Applies the selected profile to this node profile (unsaved changes are saved first). "
+                        + "A running node is reconfigured at once (no restart); a stopped node picks it "
+                        + "up at its next start."));
+        content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
+                "Renames the selected profile (the built-in Default cannot be renamed)."));
+        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
+                "Restores the editor to the module's built-in default values (unsaved)."));
+        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
+                "Restores the editor to the selected profile's saved values."));
+        content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
+                "Restores the editor to the values the node is running with."));
+        content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
+                "Loads another profile's values into this editor (unsaved)."));
+        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
+                "Saves the current values to a NEW profile."));
+        content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
+                "Re-reads the profiles and the selected profile from disk."));
+        content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
+                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
+        content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
+                "Opens this help."));
+        return content;
+    }
 
     /**
      * Creates the node logging tab wired to the given apply action (used by the
@@ -338,6 +366,10 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         // selection and auto-applies it.
         if (nodeProfileName != null && !nodeProfileName.isBlank()) {
             getProfileCombo().setRenderer(new NodeAssignmentCellRenderer());
+            // The icon-carrying renderer widens the cell (icon zone + gap): re-pin
+            // the selector's size AFTER the final renderer is in place (the base
+            // pin was measured with the icon-less core renderer).
+            fixProfileComboSize();
             // The popup (and its list) is owned by the L&F's UI delegate and
             // is recreated on a runtime Look-and-Feel change, so (re)bind the
             // click handler on every popup show as well.
@@ -365,7 +397,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         // applies to standalone (unbound) panels as well.
         bindProfileComboEmptyState(getProfileCombo());
 
-        setHelpSupplier(() -> NODE_HELP_HTML);
+        setHelpSupplier(this::buildNodeHelpContent);
 
         LOGGER.debug("NodeLoggingPanel constructed (module: node)");
     }
@@ -1156,10 +1188,12 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             cell.setText(name + (hasDirtyProfileEdits(name) ? " *" : ""));
             // The virtual (default) entry is rendered italic (the appearance
             // panel's (default) convention) — it marks the L0 built-in baseline
-            // / the "no assignment" state. The list's font is the stable base so
-            // the shared renderer never leaks an italic font onto other rows.
+            // / the "no assignment" state. The shared {@link #profileEntryStyle(String)}
+            // mapping (the collapsed selector's cue font uses the same hook);
+            // the list's font is the stable base so the shared renderer never
+            // leaks an italic font onto other rows.
             Font baseFont = list.getFont();
-            cell.setFont(DEFAULT_PROFILE_ENTRY.equals(name) ? baseFont.deriveFont(Font.ITALIC) : baseFont);
+            cell.setFont(baseFont.deriveFont(profileEntryStyle(name)));
             // The status colors (assigned green / selected yellow) are applied
             // in BOTH the selected and the unselected state — they stay visible
             // even while the item is highlighted in the open dropdown (the
