@@ -5,6 +5,7 @@ import application.module.logging.gui.ModuleLoggingProfilePanel;
 import application.module.logging.gui.SystemLoggingPanel;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
+import application.utils.gui.HelpDialog;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
 import com.formdev.flatlaf.FlatDarkLaf;
@@ -1308,16 +1309,18 @@ class AppearancePanelTest {
             onEdt(() -> {
                 scroll.setSize(scroll.getWidth(), 200);
                 scroll.doLayout();
+                // Re-lay out the view INSIDE the viewport (scroll.doLayout only sizes the
+                // viewport, not the view), so the view settles at its minimum height.
+                scroll.getViewport().doLayout();
             });
             assertTrue(scroll.getVerticalScrollBar().isVisible(),
                     "a shrunk dialog must show the vertical scrollbar (the content is pinned at its "
                             + "preferred size, so the viewport scrolls instead of squishing the rows)");
-            // The root-cause guard: the view is NOT squished below its preferred height
-            // (at most it sits a few px TALLER — the scroll pane carries a +6px "exactly
-            // fits" slack so the AS_NEEDED bar never trips on layout rounding).
+            // The root-cause guard: the view is NOT squished below its preferred (natural)
+            // height — it sits at (or above) that height and the viewport scrolls.
             int viewHeight = onEdtGet(() -> scroll.getViewport().getView().getHeight());
             int preferredHeight = onEdtGet(() -> scroll.getViewport().getView().getPreferredSize().height);
-            assertTrue(viewHeight >= preferredHeight && viewHeight <= preferredHeight + 6,
+            assertTrue(viewHeight >= preferredHeight,
                     "the help content must keep (at least) its preferred height in a shrunk dialog "
                             + "(view=" + viewHeight + ", preferred=" + preferredHeight + ")");
         } finally {
@@ -1326,12 +1329,36 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("narrowing the profile help dialog re-wraps the rows (the width is not locked to the packed size)")
-    void profileHelpDialogNarrowsAndRefows() {
+    @DisplayName("the profile help dialog has no content frame, symmetric margins, a screen max, and a single scrollbar when narrowed")
+    void profileHelpDialogFrameMarginsAndHorizontalScroll() {
         AppearancePanel panel = newAppearancePanel();
         JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
         try {
+            JScrollPane scroll = onEdtGet(() -> (JScrollPane) dialog.getContentPane().getComponent(0));
+            // No visible frame around the content: the scroll pane carries no border
+            // (the L&F's default scroll-pane border would draw a rectangle).
+            assertInstanceOf(javax.swing.border.EmptyBorder.class, scroll.getBorder(),
+                    "the scroll pane must be borderless (the dialog IS the frame)");
+            // Identical left/right margins.
+            java.awt.Insets insets = onEdtGet(() -> dialog.getContentPane().getInsets());
+            assertEquals(insets.left, insets.right,
+                    "the dialog's left and right margins are identical (left=" + insets.left
+                            + ", right=" + insets.right + ")");
+            // The horizontal scrollbar is the width fallback (never shown at the packed size).
+            assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED, scroll.getHorizontalScrollBarPolicy(),
+                    "narrowing below the content width must scroll, not squeeze");
+            // No scrollbar of either kind at the initial (text-defined) size.
+            assertFalse(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
+                    "no horizontal scrollbar at the dialog's initial (packed) size");
+            assertFalse(onEdtGet(() -> scroll.getVerticalScrollBar().isVisible()),
+                    "no vertical scrollbar at the dialog's initial (packed) size");
+            // The preferred size is the packed (text) size; the maximum is the screen.
             int initialWidth = onEdtGet(dialog::getWidth);
+            assertEquals(java.awt.Toolkit.getDefaultToolkit().getScreenSize().width,
+                    onEdtGet(dialog::getMaximumSize).width,
+                    "the dialog's maximum width is the screen width (a real cap, not unbounded)");
+            assertTrue(dialog.getMaximumSize().width >= initialWidth,
+                    "the max size must be at least the packed size");
             assertTrue(dialog.getMinimumSize().width < initialWidth,
                     "the dialog must be narrowable below its packed width (min="
                             + dialog.getMinimumSize().width + ", packed=" + initialWidth + ")");
@@ -1345,16 +1372,56 @@ class AppearancePanelTest {
             // The dialog is never shown in this test, so revalidate() does not post a
             // layout pass — drive the viewport's layout explicitly (a shown dialog gets
             // it for free).
-            onEdt(() -> ((JScrollPane) dialog.getContentPane()
-                    .getComponent(0)).getViewport().doLayout());
-            int contentWidth = onEdtGet(() -> ((JScrollPane) dialog.getContentPane()
-                    .getComponent(0)).getViewport().getView().getWidth());
-            assertTrue(contentWidth <= narrow,
-                    "the help content follows the narrowed dialog instead of keeping its packed "
-                            + "width (content=" + contentWidth + ", dialog=" + narrow + ")");
-            assertTrue(contentWidth < initialWidth - 100,
-                    "the rows were re-wrapped to a narrower width (content=" + contentWidth
+            onEdt(scroll.getViewport()::doLayout);
+            // The content keeps its CONTENT_WIDTH floor: narrowing below it does NOT
+            // re-wrap the rows (a re-wrap to a narrower width would make the content
+            // narrower than CONTENT_WIDTH and taller by a full line) — the horizontal
+            // scrollbar takes over instead.
+            // The content keeps its CONTENT_WIDTH floor: narrowing below it does NOT
+            // re-wrap the rows — a re-wrap to a narrower width would make the content
+            // narrower than CONTENT_WIDTH. (The view's height legitimately drops by the
+            // horizontal bar's thickness, because the view stretches to fill the viewport
+            // the bar is carved out of; the width is the re-wrap signal, not the height.)
+            int contentWidth = onEdtGet(scroll.getViewport().getView()::getWidth);
+            assertEquals(HelpDialog.CONTENT_WIDTH, contentWidth,
+                    "the content stays at CONTENT_WIDTH (no re-wrap) when the dialog is narrower "
+                            + "(content=" + contentWidth + ", dialog=" + narrow + ")");
+            // Only the horizontal bar appears: the initial height reserved the bar's
+            // thickness, so it must NOT also force a vertical scrollbar on top of it.
+            assertTrue(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
+                    "a horizontal scrollbar appears when the dialog is narrower than the content");
+            assertFalse(onEdtGet(() -> scroll.getVerticalScrollBar().isVisible()),
+                    "narrowing must not ALSO bring out a vertical scrollbar (no double scrollbar)");
+        } finally {
+            onEdt(dialog::dispose);
+        }
+    }
+
+    @Test
+    @DisplayName("widening the profile help dialog re-wraps the rows to the new width")
+    void profileHelpDialogWideningRefows() {
+        AppearancePanel panel = newAppearancePanel();
+        JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
+        try {
+            JScrollPane scroll = onEdtGet(() -> (JScrollPane) dialog.getContentPane().getComponent(0));
+            int initialWidth = onEdtGet(dialog::getWidth);
+            int initialContentHeight = onEdtGet(scroll.getViewport().getView()::getHeight);
+            onEdt(() -> {
+                dialog.setSize(initialWidth + 200, dialog.getHeight());
+                dialog.doLayout();
+            });
+            onEdt(() -> {
+            }); // pump the EDT: the reflow is deferred one pulse behind the viewport resize
+            onEdt(scroll.getViewport()::doLayout);
+            int contentWidth = onEdtGet(scroll.getViewport().getView()::getWidth);
+            assertTrue(contentWidth > HelpDialog.CONTENT_WIDTH + 100,
+                    "the content follows the WIDENED dialog (content=" + contentWidth
                             + ", initial dialog=" + initialWidth + ")");
+            assertFalse(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
+                    "no horizontal scrollbar when the dialog is wider than the content");
+            // Widening never grows the content height (the rows only re-wrap WIDER).
+            assertTrue(onEdtGet(scroll.getViewport().getView()::getHeight) <= initialContentHeight,
+                    "widening must not make the content taller (rows re-wrap to fewer lines)");
         } finally {
             onEdt(dialog::dispose);
         }

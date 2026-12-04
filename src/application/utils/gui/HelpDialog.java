@@ -39,10 +39,15 @@ import java.awt.Window;
  * {@code Close} button (ESC also closes). All colors come from the {@link GuiColors} palette SSOT
  * — nothing is hardcoded.
  * <p>
- * The dialogs are <b>width-resizable</b>: the wrapped HTML rows keep their body width in sync
- * with the dialog's current width (see {@link #installWidthReflow(JScrollPane, JComponent)}), so
- * narrowing the dialog re-wraps the text instead of clipping it; the vertical scrollbar remains
- * the height fallback.
+ * The dialogs are <b>width-resizable</b>: widening the dialog re-wraps the HTML rows to the new
+ * width (see {@link #installWidthReflow(JScrollPane, JComponent)}); narrowing it below
+ * {@link #CONTENT_WIDTH} keeps the content at that width and a horizontal scrollbar (AS_NEEDED)
+ * takes over as the width fallback — the text is never clipped and never squeezed into a
+ * pathologically narrow wrap. The vertical scrollbar remains the height fallback.
+ * <p>
+ * The content sits directly in the dialog — the scroll pane carries NO border (the L&F's
+ * default scroll-pane frame would draw a visible rectangle around the content), and the
+ * content margins are symmetric left/right.
  *
  * <h3>Usage</h3>
  * <pre>{@code
@@ -97,9 +102,10 @@ public final class HelpDialog {
     /**
      * Shows a modal help dialog with the given structured content and a palette-styled
      * {@code Close} button (ESC also closes). The dialog packs to {@link #CONTENT_WIDTH}
-     * and is centered over the owner. The content is held in a scroll pane: no scrollbar at
-     * the packed size, the vertical one is the fallback when the dialog is narrowed (the
-     * re-wrapped rows grow taller) or the screen is too small.
+     * and is centered over the owner. The content is held in a borderless scroll pane: no
+     * scrollbar at the packed size; widening re-wraps the rows, narrowing below
+     * {@link #CONTENT_WIDTH} brings out the horizontal scrollbar, and the vertical one is
+     * the height fallback (shrunk dialog or too-small screen).
      *
      * @param owner   the owner component (may be any component; a {@link Window} owner is preferred)
      * @param title   the window title
@@ -115,13 +121,18 @@ public final class HelpDialog {
         root.setBorder(BorderFactory.createEmptyBorder(18, 22, 14, 22));
         // Pin the INITIAL size (measure the natural wrapped height), so pack() yields a
         // compact dialog — but keep the content resizable: installWidthReflow re-wraps the
-        // HTML rows to the dialog's current width, and the vertical scrollbar stays the
-        // height fallback (the content's min height is re-pinned as the rows re-wrap).
+        // HTML rows when the dialog is WIDENED, the content's minimum WIDTH is
+        // CONTENT_WIDTH so narrowing below it brings out the horizontal scrollbar (never
+        // a squeezed re-wrap), and the vertical scrollbar stays the height fallback (the
+        // content's min height is re-pinned as the rows re-wrap).
         content.setPreferredSize(new Dimension(CONTENT_WIDTH, Math.max(content.getPreferredSize().height, 1)));
         content.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
-        content.setMinimumSize(new Dimension(10, content.getPreferredSize().height));
+        content.setMinimumSize(new Dimension(CONTENT_WIDTH, content.getPreferredSize().height));
         JScrollPane scroll = new JScrollPane(content,
-                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        // The L&F's default scroll-pane border would draw a visible frame around the
+        // content — the dialog IS the frame.
+        scroll.setBorder(BorderFactory.createEmptyBorder());
         sizeScrollToContent(scroll, content);
         root.add(scroll, BorderLayout.CENTER);
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
@@ -140,6 +151,7 @@ public final class HelpDialog {
         });
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
         dialog.pack();
+        capToScreen(dialog);
         installWidthReflow(scroll, content);
         dialog.setLocationRelativeTo(owner);
         dialog.setVisible(true);
@@ -290,6 +302,13 @@ public final class HelpDialog {
      * scrollbar appears at the initial dialog size, capped at the screen height (the
      * scrollbar becomes the fallback only when the dialog is shrunk or the screen is too
      * small to hold the whole dialog).
+     * <p>
+     * The initial height also <b>reserves the horizontal scrollbar's thickness</b> (plus a
+     * couple of px of rounding slack). The content's minimum width is {@link #CONTENT_WIDTH},
+     * so narrowing the dialog brings the horizontal bar out; it must consume exactly this
+     * reserved space. A smaller slack (the old {@code +6}) was eaten by the bar (thickness
+     * &gt; 6), so the content stopped fitting and a SECOND (vertical) scrollbar appeared the
+     * moment the horizontal one did.
      *
      * @param scroll  the scroll pane holding the content
      * @param content the {@link #content()} panel (its preferred size is the wrapped size)
@@ -298,18 +317,35 @@ public final class HelpDialog {
         Dimension contentSize = content.getPreferredSize();
         int width = Math.max(contentSize.width, 200);
         int maxH = Math.max(200, (int) Toolkit.getDefaultToolkit().getScreenSize().height - 150);
-        // A few px of slack so an "exactly fits" size never trips the AS_NEEDED scrollbar
-        // on layout rounding (a scrollbar then appears only when the dialog is shrunk).
-        scroll.setPreferredSize(new Dimension(width, Math.min(contentSize.height + 6, maxH)));
+        // Reserve the horizontal bar's thickness (+2 rounding slack): narrowing the dialog
+        // brings the bar out and it consumes exactly this space, so the content still fits
+        // and no extra vertical scrollbar is forced on top of it.
+        int hbarHeight = scroll.getHorizontalScrollBar().getPreferredSize().height;
+        scroll.setPreferredSize(new Dimension(width, Math.min(contentSize.height + hbarHeight + 2, maxH)));
+    }
+
+    /**
+     * Caps a help dialog at the screen size. The dialog's PREFERRED size is the content's
+     * natural (packed) size; this sets its MAXIMUM to the display, so the dialog can be
+     * widened (the rows re-wrap) but can never grow past the screen.
+     *
+     * @param dialog the help dialog to cap
+     */
+    public static void capToScreen(JDialog dialog) {
+        dialog.setMaximumSize(Toolkit.getDefaultToolkit().getScreenSize());
     }
 
     /**
      * Makes a help dialog width-resizable: as the viewport is resized, every re-wrappable
      * row (see {@link #paragraph(String)} and the legend/action rows) gets its HTML body
-     * width re-derived from the viewport's current width, so the text re-wraps to the
-     * dialog's width instead of being clipped — and the content's preferred/min height is
-     * re-pinned to the re-wrapped height, keeping the vertical scrollbar the height
-     * fallback at any width.
+     * width re-derived from the VIEW's current width, so widening the dialog re-wraps the
+     * text to the new width — and the content's preferred/min height is re-pinned to the
+     * re-wrapped height, keeping the vertical scrollbar the height fallback at any width.
+     * <p>
+     * The reflow target is the VIEW's laid-out width, not the viewport's: the content's
+     * minimum width is {@link #CONTENT_WIDTH}, so when the dialog is narrowed below it the
+     * view stays at that width and the horizontal scrollbar takes over — re-wrapping to
+     * the narrower viewport would leave the rows narrower than the clamped content panel.
      * <p>
      * The reflow is deferred one EDT pulse behind the viewport change: a container fires
      * its {@code COMPONENT_RESIZED} event BEFORE laying out its children, so the laid-out
@@ -323,9 +359,14 @@ public final class HelpDialog {
                 SwingUtilities.invokeLater(() -> reflowToWidth(scroll, content)));
     }
 
-    /** Re-wraps every re-wrappable row to {@code width} and re-pins the content heights. */
+    /** Re-wraps every re-wrappable row to the view's width and re-pins the content heights. */
     static void reflowToWidth(JScrollPane scroll, JComponent content) {
-        int width = scroll.getViewport().getWidth();
+        // The VIEW's laid-out width (falling back to the viewport's for a never-laid-out
+        // view): clamped to the content's minimum width when the dialog is narrower.
+        int width = content.getWidth();
+        if (width <= 0) {
+            width = scroll.getViewport().getWidth();
+        }
         if (width <= 0) {
             return;
         }
@@ -336,7 +377,9 @@ public final class HelpDialog {
         rewrap(content, width);
         Dimension preferred = content.getPreferredSize();
         content.setPreferredSize(new Dimension(width, preferred.height));
-        content.setMinimumSize(new Dimension(10, preferred.height));
+        // Keep the CONTENT_WIDTH floor: below it the horizontal scrollbar scrolls instead
+        // of the rows re-wrapping into a squeezed width.
+        content.setMinimumSize(new Dimension(CONTENT_WIDTH, preferred.height));
         // A showing dialog picks this up on its next layout pass; a never-shown dialog
         // (tests) needs an explicit layout — callers that resize without showing should
         // doLayout the scroll pane afterwards.
