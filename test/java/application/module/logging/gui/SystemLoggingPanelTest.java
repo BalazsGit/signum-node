@@ -468,6 +468,86 @@ class SystemLoggingPanelTest {
         }
     }
 
+    @Test
+    @DisplayName("no-profile (default): the unsaved star tracks the SAVED (L0) baseline, not the applied (running) one")
+    void noProfileUnsavedStarTracksSavedNotApplied() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String previous = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, null); // the live environment: no assignment
+        try {
+            org.junit.jupiter.api.Assumptions.assumeTrue(repo.listProfiles(ModuleIds.SYSTEM).isEmpty(),
+                    "requires the live no-profile environment (no system logging profiles on disk)");
+            SystemLoggingPanel panel = newPanel();
+            assertEquals("(default)", panel.getProfileCombo().getSelectedItem(),
+                    "the virtual (default) entry is selected while no profile is assigned");
+            String key = "console.maxLines";
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, key),
+                    "the console buffer editor is an editable combo");
+            javax.swing.JTextField field = textFieldOf(combo);
+            // The loaded editor value is the L0 (saved) baseline. Diverge the APPLIED
+            // (running) baseline from it: the row now DIFFERS from the running
+            // configuration (not applied) while still EQUALING the saved (L0) default.
+            Properties divergentApplied = new Properties();
+            divergentApplied.setProperty(key, "99999"); // deliberately not the L0 default
+            onEdt(() -> panel.overrideAppliedBaseline(divergentApplied));
+            onEdt(panel::reevaluateRowStates);
+            JLabel label = findLabel(panel, key);
+            assertNotNull(label, "the row label exists after the re-render");
+            // Not applied (it differs from the running baseline): the unsaved color...
+            assertEquals(GuiColors.getUnsaved(), label.getForeground(),
+                    "a row differing from the running baseline reads not-applied; color=" + label.getForeground());
+            // ...but it EQUALS the saved (L0) default, so it must NOT carry the star.
+            assertFalse(label.getText().endsWith(" *"),
+                    "a row equal to the saved default carries no star while not applied; label=" + label.getText());
+            // Editing to the applied value: it now EQUALS the running configuration
+            // (applied, green) while DIFFERING from the saved (L0) default -> the star.
+            onEdt(() -> field.setText("99999"));
+            assertEquals(GuiColors.getApplied(), label.getForeground(),
+                    "a row matching the running baseline reads applied; color=" + label.getForeground());
+            assertTrue(label.getText().endsWith(" *"),
+                    "a row differing from the saved default carries the star while applied; label=" + label.getText());
+        } finally {
+            restoreSystemAppliedMarker(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("no-profile (default): 'Reset to Saved' is active and reverts the editor to the hardcoded L0 default")
+    void noProfileResetToSavedRevertsToHardcodedDefault() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String previous = previousSystemAppliedMarker();
+        repo.setApplied(ModuleIds.SYSTEM, null); // no assignment -> virtual (default) entry
+        try {
+            org.junit.jupiter.api.Assumptions.assumeTrue(repo.listProfiles(ModuleIds.SYSTEM).isEmpty(),
+                    "requires the live no-profile environment (no system logging profiles on disk)");
+            SystemLoggingPanel panel = newPanel();
+            assertEquals("(default)", panel.getProfileCombo().getSelectedItem(),
+                    "the virtual (default) entry is selected while no profile is assigned");
+
+            // "Reset to Saved" is active on (default): its saved baseline is the
+            // built-in L0 default, so it doubles as "reset to the hardcoded default".
+            JButton resetSaved = findButtonByTooltip(panel, "Reset to Saved<br>");
+            assertNotNull(resetSaved, "the 'Reset to Saved' button exists");
+            assertTrue(resetSaved.isEnabled(),
+                    "'Reset to Saved' is enabled on the (default) entry (it resets to the L0 default)");
+
+            // Edit a row away from its L0 value, then "Reset to Saved" reverts it.
+            String key = "console.maxLines";
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, key),
+                    "the console buffer editor is an editable combo");
+            javax.swing.JTextField field = textFieldOf(combo);
+            String l0Value = field.getText(); // the hardcoded L0 default
+            onEdt(() -> field.setText("424242"));
+            assertEquals("424242", field.getText(), "the row is edited away from the L0 value");
+            onEdt(resetSaved::doClick);
+            assertEquals(l0Value, field.getText(),
+                    "'Reset to Saved' reverts the (default) row to the hardcoded L0 value");
+        } finally {
+            restoreSystemAppliedMarker(previous);
+        }
+    }
+
+
     /** Lays the panel out recursively (the appearance test's geometry pattern). */
     private static void layoutRecursively(javax.swing.JComponent component) {
         if (component instanceof Container container) {
@@ -772,15 +852,12 @@ class SystemLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("the system Apply message is the short form: profile + global context, then the runtime outcome")
-    void applyMessageStatesSystemScope() {
+    @DisplayName("the system Apply has no confirmation dialog (a runtime-only push applies directly)")
+    void applySkipsConfirmationDialog() {
         SystemLoggingPanel panel = newPanel();
-        String msg = panel.systemApplyMessage("myprofile", false);
-        assertTrue(msg.startsWith("Apply the current values of logging profile 'myprofile' to the global (system)"),
-                "the message names the profile and the global (system) context; msg=" + msg);
-        assertTrue(msg.contains("runtime only"), "the message states the apply is runtime-only");
-        assertTrue(msg.contains("assignment unchanged"), "the message states Apply does not change the assignment");
-        assertTrue(msg.contains("no restart"), "the message states that no restart is needed");
+        assertTrue(panel.isApplyConfirmationDisabled(),
+                "the system Apply is a non-destructive, runtime-only push, so the redundant "
+                        + "confirmation dialog is skipped and it applies directly");
     }
 
     @Test

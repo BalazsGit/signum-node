@@ -24,6 +24,7 @@ import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchNavigator;
 import application.utils.gui.SearchMatchPanel;
 import application.utils.gui.SearchValueHighlight;
+import application.utils.logging.LoggingKeyCatalog;
 import application.utils.logging.ModuleLoggingProvider;
 import application.utils.logging.RowState;
 import application.utils.logging.RowStateResolver;
@@ -70,6 +71,7 @@ import java.awt.Insets;
 import java.awt.KeyboardFocusManager;
 import java.awt.LayoutManager2;
 import java.awt.Point;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
@@ -267,6 +269,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private FlatPlusButton addKeyButton;
     /** The fixed width of the rows' action-icon column (the trash icons and the add row's "+" share it). */
     private int actionColumnWidth;
+    /** The "Add key" row's key dropdown (built only when {@link #keySuggestions} is non-empty). */
+    private JComboBox<String> keyCombo;
+    /**
+     * The suggested logging keys for this module's "Add key" row, resolved from
+     * {@link LoggingKeyCatalog} by the provider's module id. When non-empty, the key input is an
+     * editable dropdown of these keys (selecting one auto-fills its default value and value-type)
+     * and every row carries an info icon explaining its key. When empty (a module with no curated
+     * keys), the key input is a plain text field and no info icons appear — the panel is unchanged.
+     */
+    private List<LoggingKeyCatalog.KeySuggestion> keySuggestions = List.of();
     /** Live row filter (unified search box); added to the search row by the constructor ({@link #enableSearch()}). */
     private SearchMatchPanel searchPanel;
     /** The search-row filter box: the "Show values" state filter; hosts may add extra controls. */
@@ -398,10 +410,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private JButton resetToDefaultBtn;
     /**
      * The "Reset to Saved" toolbar button (plan F7): restores the editor rows
-     * from the selected profile's SAVED (on-disk) baseline. Yellow (the Saved
-     * state color) with the {@code FontAwesome.HDD_O} disk glyph — the icon
-     * signals the baseline it loads. Inactive while the profile list is empty
-     * (nothing to load from disk).
+     * from the selected profile's SAVED baseline. Yellow (the Saved state
+     * color) with the {@code FontAwesome.HDD_O} disk glyph — the icon signals
+     * the baseline it loads. In the virtual (default) case the saved baseline
+     * is the built-in L0 default, so the button is meaningful there too (it
+     * resets the editor to the hardcoded defaults); it is inactive only while
+     * nothing is selected.
      */
     private JButton resetSavedBtn;
     /**
@@ -437,6 +451,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * exactly what pressing Yes will do. {@code null} = the core default message.
      */
     private ApplyConfirmationProvider applyConfirmationProvider;
+    /**
+     * When {@code true}, the Apply action applies the profile directly WITHOUT the
+     * confirmation dialog (and without the optional-restart checkbox). Hosts that own a
+     * purely non-destructive, runtime-only Apply — no save, no assignment change, no
+     * restart decision (e.g. the system tab, which reconfigures the shared global context
+     * in place) — disable the redundant confirmation, because the Apply button tooltip
+     * already states exactly what it does. The default {@code false} keeps the
+     * confirmation for hosts that rely on it (including the optional-restart path).
+     */
+    private boolean applyConfirmationDisabled;
     /**
      * Help content shown by the Help button. {@code null} means the core shows its own
      * structured default help ({@link #buildDefaultHelpContent()}) in a compact
@@ -1040,15 +1064,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * the checkbox selected.
      */
     private void buildAddKeyControls() {
-        keyInput = new ConfigurationUtils.StandardHeightTextField();
-        // The SAME unified input metrics as the value fields below (font /
-        // border / height / left margin) — the add-key input must read as
-        // just another row's input, nothing shorter or taller. The height
-        // live-tracks the standard control height (the subclass), so it stays
-        // in the same line as its combo siblings under every appearance font.
-        ConfigurationUtils.styleInputComponent(keyInput);
-        keyInput.setToolTipText("Type a key (e.g. com.example.MyApp.level), then press '+' (or Enter) to add it");
-        keyInput.addActionListener(e -> addKeyButton.doClick()); // Enter key
+        // The module's suggested logging keys (see LoggingKeyCatalog) decide the key input's
+        // kind: a curated module (system / node / database / browser) gets an editable dropdown
+        // of its keys (selecting one auto-fills its default value + type); a module with no
+        // curated keys (e.g. a test module) keeps the plain text field and no info icons.
+        keySuggestions = LoggingKeyCatalog.suggestionsForModule(provider.getModuleId());
+        if (keySuggestions.isEmpty()) {
+            keyInput = buildKeyTextField();
+        } else {
+            keyCombo = buildKeyCombo();
+        }
 
         // The key's INITIAL VALUE: two editors share one cell — the plain
         // text input (the default) or, while the "log level" checkbox is
@@ -1117,6 +1142,179 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
+     * The plain-text "key" input (the module has no curated keys, so the add-key row offers no
+     * dropdown and no info icons). The SAME unified input metrics as the value fields — the height
+     * live-tracks the standard control height, so it stays in line with its combo siblings under
+     * every appearance font.
+     */
+    private JTextField buildKeyTextField() {
+        JTextField field = new ConfigurationUtils.StandardHeightTextField();
+        ConfigurationUtils.styleInputComponent(field);
+        field.setToolTipText("Type a key (e.g. com.example.MyApp.level), then press '+' (or Enter) to add it");
+        field.addActionListener(e -> addKeyButton.doClick()); // Enter key
+        return field;
+    }
+
+    /**
+     * The editable "key" dropdown (the module has curated keys): the list holds the module's
+     * suggested keys that are not already rows (recomputed on add/remove via
+     * {@link #refreshKeyComboModel}). Selecting a key auto-fills its default value and value-type
+     * (see {@link #applyKeySelection}); typing a key outside the list is allowed (editable) and
+     * leaves the value for the user to set.
+     */
+    private JComboBox<String> buildKeyCombo() {
+        JComboBox<String> combo = new ConfigurationUtils.StandardHeightComboBox<>(keyOptions().toArray(new String[0]));
+        combo.setEditable(true);
+        ConfigurationUtils.styleComboEditor(combo);
+        // Start empty (like the plain field): the constructor selects the first option, but the
+        // "Add key" row should begin blank — the user picks a key (or types one).
+        combo.setSelectedItem(null);
+        JComponent editor = (JComponent) combo.getEditor().getEditorComponent();
+        if (editor instanceof JTextField textField) {
+            textField.setText("");
+        }
+        combo.setToolTipText("Pick a key from the list (or type your own), then press '+' to add it. "
+                + "Picking a suggested key auto-fills its default value.");
+        // Selecting a suggested key (from the list, or by committing a typed match) auto-fills its
+        // default value + type. Adding stays the explicit "+" action — the combo's action fires on
+        // selection, so it must NOT also add (it would add the pre-selection value).
+        combo.addActionListener(e -> {
+            Object selected = combo.getSelectedItem();
+            if (selected != null && !isProgrammaticChange) {
+                applyKeySelection((String) selected);
+            }
+        });
+        return combo;
+    }
+
+    /** The module's suggested keys that are not already editor rows (the dropdown options). */
+    private List<String> keyOptions() {
+        List<String> options = new ArrayList<>();
+        for (LoggingKeyCatalog.KeySuggestion suggestion : keySuggestions) {
+            if (!rowEditors.containsKey(suggestion.key())) {
+                options.add(suggestion.key());
+            }
+        }
+        return options;
+    }
+
+    /**
+     * Auto-fills the add-key row for a curated key: a log-level default selects the "log level"
+     * checkbox and pre-fills the level combo, any other default pre-fills the plain value field.
+     * A key outside the catalog is ignored (the user controls its value and type).
+     */
+    private void applyKeySelection(String key) {
+        LoggingKeyCatalog.KeySuggestion suggestion = findSuggestion(key);
+        if (suggestion == null) {
+            return;
+        }
+        boolean level = isLogLevel(suggestion.defaultValue());
+        isProgrammaticChange = true;
+        try {
+            keyLevelTypeBox.setSelected(level); // also shows the matching value editor
+            if (level) {
+                keyLevelInput.setSelectedItem(suggestion.defaultValue());
+            } else {
+                keyValueInput.setText(suggestion.defaultValue());
+            }
+        } finally {
+            isProgrammaticChange = false;
+        }
+    }
+
+    /**
+     * The add-key row's current key: the typed text (plain field) or the combo's editor text (the
+     * selected key or a typed one).
+     */
+    private String keyText() {
+        if (keyInput != null) {
+            return keyInput.getText().trim();
+        }
+        if (keyCombo != null) {
+            String text = editableComboText(keyCombo);
+            return text == null ? "" : text.trim();
+        }
+        return "";
+    }
+
+    /** Clears the add-key row's key input (the field or the combo's editor + selection). */
+    private void clearKeyInput() {
+        if (keyInput != null) {
+            keyInput.setText("");
+        } else if (keyCombo != null) {
+            keyCombo.setSelectedItem(null);
+            JComponent editor = (JComponent) keyCombo.getEditor().getEditorComponent();
+            if (editor instanceof JTextField textField) {
+                textField.setText("");
+            }
+        }
+    }
+
+    /**
+     * Rebuilds the key dropdown's options after a row was added or removed (the module's
+     * suggested keys minus the current rows). Guarded: setting the model fires the combo's own
+     * item events, which must not re-trigger the auto-fill.
+     */
+    private void refreshKeyComboModel() {
+        if (keyCombo == null) {
+            return;
+        }
+        isProgrammaticChange = true;
+        try {
+            keyCombo.setModel(new DefaultComboBoxModel<>(keyOptions().toArray(new String[0])));
+        } finally {
+            isProgrammaticChange = false;
+        }
+    }
+
+    /** The curated suggestion for a key, or {@code null} when the key is outside the catalog. */
+    private LoggingKeyCatalog.KeySuggestion findSuggestion(String key) {
+        for (LoggingKeyCatalog.KeySuggestion suggestion : keySuggestions) {
+            if (suggestion.key().equals(key)) {
+                return suggestion;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The row-end info icon (the flat {@code QUESTION_CIRCLE} in the palette's help-icon color,
+     * the same glyph the appearance "help" buttons use). Clicking it shows the key's description
+     * from {@link LoggingKeyCatalog} in the structured {@link HelpDialog}. {@code keySupplier}
+     * yields the key at click time — a data row passes its fixed key, the add-key row passes the
+     * currently typed/selected key ({@link #keyText}).
+     */
+    private JButton buildInfoButton(java.util.function.Supplier<String> keySupplier) {
+        FlatIconButton info = new FlatIconButton();
+        info.setIcon(IconFontCache.buildIcon(FontAwesome.QUESTION_CIRCLE,
+                GuiConstants.getHelpIconSize(), GuiColors.getHelpIcon()));
+        info.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        info.setToolTipText("What this key controls (click for details)");
+        info.addActionListener(e -> showKeyInfoDialog(keySupplier.get()));
+        return info;
+    }
+
+    /**
+     * Shows the "what does this key do" popup: the key as the title and its user-facing
+     * description (from {@link LoggingKeyCatalog}) as the body — the same structured
+     * {@link HelpDialog} family as the panel's help. A key outside the catalog (a user-typed one)
+     * gets a generic description instead.
+     */
+    private void showKeyInfoDialog(String key) {
+        if (key == null || key.isBlank()) {
+            return;
+        }
+        String description = LoggingKeyCatalog.descriptionFor(key);
+        JPanel content = HelpDialog.content();
+        content.add(HelpDialog.title(key));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.paragraph(description != null ? description
+                : "Custom logging key. Set its value (a log level such as INFO, or any text) and "
+                        + "press &quot;+&quot; to add it."));
+        HelpDialog.show(this, "Logging key", content);
+    }
+
+    /**
      * Adds the key from the add-key row: the initial value is the level
      * combo's selection while the "log level" checkbox is selected, the
      * typed plain text otherwise. The row's editor kind follows the value
@@ -1126,7 +1324,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * applies to the next add as well).
      */
     private void addKeyFromRow() {
-        String key = keyInput.getText().trim();
+        String key = keyText();
         if (key.isEmpty() || rowEditors.containsKey(key)) {
             return;
         }
@@ -1134,9 +1332,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 ? String.valueOf(keyLevelInput.getSelectedItem())
                 : keyValueInput.getText().trim();
         addRow(key, key, value);
-        keyInput.setText("");
+        clearKeyInput();
         keyValueInput.setText("");
         keyLevelInput.setSelectedItem("INFO");
+        refreshKeyComboModel();
         // A new key changes the profile's dirty state (a value absent from the
         // saved profile is unsaved) — recompute/re-render so the new row's star is
         // correct, then sync the profile combo's dirty star immediately.
@@ -1156,14 +1355,23 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
         JPanel keyInputCell = new JPanel(new BorderLayout());
         keyInputCell.setOpaque(false);
-        keyInputCell.add(keyInput, BorderLayout.NORTH);
+        keyInputCell.add(keyInput != null ? keyInput : keyCombo, BorderLayout.NORTH);
 
-        JPanel valueColumn = new JPanel(new MigLayout("insets 0, fillx, aligny top",
-                "[grow][" + actionColumnWidth() + "px, grow 0]", "[]2[]"));
+        boolean catalog = !keySuggestions.isEmpty();
+        // The value column: the initial-value cell and the "+" — and, for a curated module, the
+        // row's info icon at the very end (the same rightmost icon column as the logger rows).
+        String valueCols = catalog
+                ? "[grow][" + actionColumnWidth() + "px, grow 0][" + actionColumnWidth() + "px, grow 0]"
+                : "[grow][" + actionColumnWidth() + "px, grow 0]";
+        JPanel valueColumn = new JPanel(new MigLayout("insets 0, fillx, aligny top", valueCols, "[]2[]"));
         valueColumn.setOpaque(false);
         valueColumn.add(keyValueCell, "growx");
         valueColumn.add(addKeyButton, "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP
-                + ", w " + actionColumnWidth() + "!, growx, wrap");
+                + ", w " + actionColumnWidth() + "!, growx" + (catalog ? "" : ", wrap"));
+        if (catalog) {
+            valueColumn.add(buildInfoButton(this::keyText), "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP
+                    + ", w " + actionColumnWidth() + "!, growx, wrap");
+        }
         valueColumn.add(keyLevelTypeBox, "alignx right");
 
         addSection.add(keyInputCell);
@@ -1183,9 +1391,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
             JButton protoTrash = new FlatIconButton();
             protoTrash.setIcon(IconFontCache.buildIcon(FontAwesome.TRASH,
                     GuiConstants.getHelpIconSize(), GuiColors.getContrastRed()));
+            JButton protoInfo = new FlatIconButton();
+            protoInfo.setIcon(IconFontCache.buildIcon(FontAwesome.QUESTION_CIRCLE,
+                    GuiConstants.getHelpIconSize(), GuiColors.getHelpIcon()));
             FlatPlusButton protoPlus = new FlatPlusButton();
             actionColumnWidth = Math.max(protoTrash.getPreferredSize().width,
-                    protoPlus.getPreferredSize().width);
+                    Math.max(protoInfo.getPreferredSize().width, protoPlus.getPreferredSize().width));
         }
         return actionColumnWidth;
     }
@@ -1532,18 +1743,24 @@ public class ModuleLoggingProfilePanel extends JPanel {
     /**
      * @return true when the row's current editor value differs from the
      *         selected profile's saved content — i.e. it has a
-     *         pending (unsaved) change (the rows computed as
-     *         {@link RowState#UNSAVED}, {@link RowState#UNSAVED_APPLIED}, or
-     *         {@link RowState#UNSAVED_INIT} by {@link #recomputeRowStates()} —
-     *         all three states are dirty with
-     *         respect to the saved content). Such rows are shown with a
-     *         trailing {@code " *"} star on their label (the same convention
-     *         the node configuration panel uses for its unsaved values).
+     *         pending (unsaved) change. The comparison is made DIRECTLY
+     *         against the row's saved baseline ({@code rowSavedValues}), not
+     *         against the derived {@link RowState}: in the applied-axis
+     *         (virtual Default / no-profile) mode the derived state is the
+     *         applied two-state ("differs from the RUNNING configuration"),
+     *         which is a different axis from the "differs from the saved
+     *         default" meaning the trailing {@code *} star carries. In every
+     *         other mode the unsaved {@link RowState} values and this direct
+     *         saved comparison agree, so behavior there is unchanged. Such
+     *         rows are shown with a trailing {@code " *"} star on their label
+     *         (the same convention the node configuration panel uses for its
+     *         unsaved values).
      */
     protected boolean isRowUnsaved(String key) {
-        RowState state = rowStates.get(key);
-        return state == RowState.UNSAVED || state == RowState.UNSAVED_APPLIED
-                || state == RowState.UNSAVED_INIT;
+        String saved = rowSavedValues.get(key);
+        return saved != null
+                && !RowStateResolver.normalize(editorValueOf(key))
+                        .equals(RowStateResolver.normalize(saved));
     }
 
     /**
@@ -1896,7 +2113,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (helpButton != null) {
             updateProfileToolbarUI();
         }
-        if (keyInput != null && keyValueInput != null) {
+        if (keyValueInput != null && (keyInput != null || keyCombo != null)) {
             // The L&F walk visits the add-key inputs AFTER this panel, so
             // re-style them once the walk has passed (next EDT pump): their
             // padding was measured at construction, and after a font / theme
@@ -1905,7 +2122,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // height while the level combos grow, and the Initial value box
             // would no longer match the Key box's size.
             SwingUtilities.invokeLater(() -> {
-                ConfigurationUtils.styleInputComponent(keyInput);
+                if (keyInput != null) {
+                    ConfigurationUtils.styleInputComponent(keyInput);
+                } else {
+                    ConfigurationUtils.styleComboEditor(keyCombo);
+                }
                 ConfigurationUtils.styleInputComponent(keyValueInput);
             });
         }
@@ -2000,17 +2221,25 @@ public class ModuleLoggingProfilePanel extends JPanel {
             rowLabelComponents.put(key, lbl);
             editorGrid.add(lbl);
             // The value cell: the editor plus the per-row "Remove key" trash
-            // icon at the end of the row (the key-specific tooltip says what
-            // the icon does; built-in rows carry a disabled icon). The SAME
-            // 2-column grid as the add row (fixed-width icon column + the
-            // uniform gap), so every input field and icon lines up in
-            // columns from the add row down through the level rows.
-            JPanel valueCell = new JPanel(new MigLayout("insets 0, fillx",
-                    "[grow][" + actionColumnWidth() + "px, grow 0]", "[]"));
+            // icon (the key-specific tooltip says what the icon does; built-in
+            // rows carry a disabled icon) and, for a curated module, the row's
+            // info icon at the very end (the same rightmost icon column as the
+            // add row). The SAME fixed-width icon columns + uniform gap as the
+            // add row, so every input field and icon lines up in columns from
+            // the add row down through the level rows.
+            boolean catalog = !keySuggestions.isEmpty();
+            String rowCols = catalog
+                    ? "[grow][" + actionColumnWidth() + "px, grow 0][" + actionColumnWidth() + "px, grow 0]"
+                    : "[grow][" + actionColumnWidth() + "px, grow 0]";
+            JPanel valueCell = new JPanel(new MigLayout("insets 0, fillx", rowCols, "[]"));
             valueCell.setOpaque(false);
             valueCell.add(entry.getValue(), "growx");
             valueCell.add(buildRemoveKeyButton(key), "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP
                     + ", w " + actionColumnWidth() + "!, growx");
+            if (catalog) {
+                valueCell.add(buildInfoButton(() -> key), "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP
+                        + ", w " + actionColumnWidth() + "!, growx");
+            }
             editorGrid.add(valueCell);
         }
         editorGrid.revalidate();
@@ -2074,6 +2303,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (listener != null && field != null) {
             field.getDocument().removeDocumentListener(listener);
         }
+        refreshKeyComboModel();
         reevaluateRowStates();
         // Removing the only dirty row can make the profile clean — sync the
         // profile combo's dirty star immediately.
@@ -2670,8 +2900,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
         resetSavedBtn = new JButton();
         resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
                 "Reset to Saved<br><br>Restores the editor values from the selected profile's "
-                        + "saved (on-disk) content. Does not save or apply — only resets the "
-                        + "editor. Inactive while there is no profile to load from disk."));
+                        + "saved baseline. On the virtual (default) entry that baseline is the "
+                        + "built-in L0 default, so it resets the editor to the hardcoded "
+                        + "defaults. Does not save or apply — only resets the editor. Inactive "
+                        + "only while nothing is selected."));
         resetSavedBtn.addActionListener(e -> resetFromSaved());
         panel.add(resetSavedBtn);
 
@@ -2919,8 +3151,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
         Object selected = profileCombo.getSelectedItem();
         boolean hasSelection = selected != null;
         // The virtual (default) entry is the built-in baseline: it has no
-        // on-disk file, so Save / Rename / Delete / Reset to Saved are
-        // impossible for it (the appearance panel's (default) convention).
+        // on-disk file, so Save / Rename / Delete are impossible for it (the
+        // appearance panel's (default) convention). "Reset to Saved" is still
+        // meaningful there — its saved baseline is the built-in L0 default, so
+        // it simply resets the editor to the hardcoded defaults.
         boolean selectedIsDefault = !hasSelection || DEFAULT_PROFILE_ENTRY.equals(selected);
         saveButton.setEnabled(hasSelection && !selectedIsDefault && hasUnsavedRows());
         // Apply is meaningful when the selected profile is not the applied
@@ -2943,12 +3177,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         renameButton.setEnabled(hasSelection && !selectedIsDefault);
         deleteButton.setEnabled(hasSelection && !selectedIsDefault);
-        // The two baseline reset buttons (plan F7): Reset to Saved needs a
-        // file-backed profile on disk; Reset to Applied needs a non-applied
-        // row to restore from the running baseline. (Reset to Default stays
-        // enabled — it is always meaningful.)
+        // The two baseline reset buttons (plan F7): Reset to Saved restores
+        // from the selected profile's saved baseline — in the virtual (default)
+        // case that baseline is the built-in L0 default, so it is meaningful
+        // there too (it resets the editor to the hardcoded defaults). Reset to
+        // Applied needs a non-applied row to restore from the running baseline.
+        // (Reset to Default stays enabled — it is always meaningful.)
         if (resetSavedBtn != null) {
-            resetSavedBtn.setEnabled(hasSelection && !selectedIsDefault);
+            resetSavedBtn.setEnabled(hasSelection);
         }
         if (resetAppliedBtn != null) {
             resetAppliedBtn.setEnabled(hasNonAppliedRows());
@@ -3558,19 +3794,21 @@ public class ModuleLoggingProfilePanel extends JPanel {
             return;
         }
         boolean isDefault = DEFAULT_PROFILE_ENTRY.equals(name);
-        String message = applyConfirmationProvider != null
-                ? applyConfirmationProvider.message(name, isDefault)
-                : defaultApplyMessage(name, isDefault);
         boolean optionalRestart = appliedProfileNameSupplier == null && applyHook == null && context != null;
         JCheckBox restartOption = new JCheckBox("Restart application after applying", false);
-        Object confirmationContent = optionalRestart
-                ? createApplyConfirmationContent(message, restartOption)
-                : message;
-        int result = DialogUtils.confirm(this,
-                DialogUtils.actionIcon(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied()),
-                "Apply Profile", confirmationContent, JOptionPane.YES_NO_OPTION, null, null);
-        if (result != JOptionPane.YES_OPTION) {
-            return;
+        if (!applyConfirmationDisabled) {
+            String message = applyConfirmationProvider != null
+                    ? applyConfirmationProvider.message(name, isDefault)
+                    : defaultApplyMessage(name, isDefault);
+            Object confirmationContent = optionalRestart
+                    ? createApplyConfirmationContent(message, restartOption)
+                    : message;
+            int result = DialogUtils.confirm(this,
+                    DialogUtils.actionIcon(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied()),
+                    "Apply Profile", confirmationContent, JOptionPane.YES_NO_OPTION, null, null);
+            if (result != JOptionPane.YES_OPTION) {
+                return;
+            }
         }
         try {
             if (isDefault) {
@@ -3817,11 +4055,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
     /**
      * The "Reset to Saved" action (plan F7): restores every editor row to the
-     * selected profile's SAVED (on-disk) baseline value, then re-derives the
-     * row states / colors and the button enablement. It only touches the
-     * editor — it does NOT save, apply, or change the applied assignment.
-     * With no file-backed profile the button is disabled (there is nothing to
-     * load from disk), so this is reached only with a profile selected.
+     * selected profile's SAVED baseline value (in the virtual (default) case
+     * the built-in L0 default), then re-derives the row states / colors and
+     * the button enablement. It only touches the editor — it does NOT save,
+     * apply, or change the applied assignment.
      */
     private void resetFromSaved() {
         for (Map.Entry<String, JComponent> entry : rowEditors.entrySet()) {
@@ -3940,7 +4177,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private String stateDescription(JCheckBox box) {
         if (box == showUnsavedBox) {
             return appliedAxisFilterActive()
-                    ? "Differs from the running configuration. Marked with a trailing <b>*</b>."
+                    ? "Differs from the running configuration. (The trailing <b>*</b> separately marks values that differ from the saved default.)"
                     : "Edited but not saved to the selected profile. Marked with a trailing <b>*</b>.";
         }
         if (box == showUnsavedAppliedBox) {
@@ -4156,6 +4393,31 @@ public class ModuleLoggingProfilePanel extends JPanel {
     public ModuleLoggingProfilePanel setApplyConfirmationProvider(ApplyConfirmationProvider provider) {
         this.applyConfirmationProvider = provider;
         return this;
+    }
+
+    /**
+     * Disables the Apply confirmation dialog: the Apply action then applies the profile
+     * directly (the host's apply hook, or the restart handling) without first asking, and
+     * the optional-restart checkbox is suppressed. Intended for hosts whose Apply is a
+     * purely non-destructive, runtime-only push — no save, no assignment change, no
+     * restart decision — where the confirmation would be redundant because the Apply
+     * button tooltip already states exactly what it does (e.g. the system tab). The
+     * default is {@code false} (the confirmation is shown).
+     *
+     * @param disabled {@code true} to apply directly without confirmation
+     * @return {@code this} for fluent chaining
+     */
+    public ModuleLoggingProfilePanel setApplyConfirmationDisabled(boolean disabled) {
+        this.applyConfirmationDisabled = disabled;
+        return this;
+    }
+
+    /**
+     * @return {@code true} when the Apply confirmation dialog is disabled
+     *         (the Apply action applies directly). Package-private — for tests.
+     */
+    boolean isApplyConfirmationDisabled() {
+        return applyConfirmationDisabled;
     }
 
     /**

@@ -43,6 +43,8 @@ import java.awt.GraphicsEnvironment;
 import java.awt.KeyboardFocusManager;
 import java.awt.Rectangle;
 import java.awt.Window;
+import java.awt.event.ActionEvent;
+import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.nio.file.Files;
@@ -985,6 +987,10 @@ class ModuleLoggingProfilePanelTest {
         JTextField keyInput = findAddKeyInput(panel);
         JTextField valueInput = findKeyValueInput(panel);
         JCheckBox levelBox = findAddKeyLevelBox(panel);
+        SearchMatchLabel firstVisibleRowLabel = findFirst(panel, SearchMatchLabel.class);
+        assertNotNull(firstVisibleRowLabel, "the first logger row label is present");
+        assertEquals(horizontalPosition(titled, firstVisibleRowLabel), horizontalPosition(titled, keyInput),
+                "the add-key input must start at the same left edge as the logger row labels");
         assertTrue(horizontalPosition(titled, levelBox) > horizontalPosition(titled, keyInput),
                 "the log-level checkbox must be in the right column with the value input");
         assertTrue(verticalPosition(titled, levelBox) > verticalPosition(titled, valueInput),
@@ -1164,6 +1170,11 @@ class ModuleLoggingProfilePanelTest {
         try {
             final Rectangle[] before = new Rectangle[4];
             onEdt(() -> {
+                SearchMatchLabel firstVisibleRowLabel = findFirst(panel, SearchMatchLabel.class);
+                assertNotNull(firstVisibleRowLabel, "the first logger row label is present");
+                assertEquals(boundsIn(panel, firstVisibleRowLabel).x,
+                        boundsIn(panel, findAddKeyInput(panel)).x,
+                        "the add-key input must align with the logger row label in a display-backed layout");
                 Container keyInputColumn = findAddKeyInput(panel).getParent();
                 Container valueColumn = findKeyValueInput(panel).getParent().getParent();
                 before[0] = boundsIn(panel, keyInputColumn);
@@ -1369,6 +1380,10 @@ class ModuleLoggingProfilePanelTest {
                         "Show values and Search must stay the same height after an appearance switch");
                 JTextField keyInput = findAddKeyInput(panel);
                 JTextField valueInput = findKeyValueInput(panel);
+                SearchMatchLabel firstVisibleRowLabel = findFirst(panel, SearchMatchLabel.class);
+                assertNotNull(firstVisibleRowLabel, "the first logger row label is present");
+                assertEquals(pt(panel, firstVisibleRowLabel).x, pt(panel, keyInput).x,
+                        "the add-key field and logger row text share the same left edge after an appearance switch");
                 java.awt.Container keyValueCell = (java.awt.Container) valueInput.getParent();
                 java.awt.Container[] trashes = findTrashParents(panel);
                 JComboBox<?> firstCombo = null;
@@ -3040,6 +3055,132 @@ class ModuleLoggingProfilePanelTest {
                 // best-effort cleanup
             }
         }
+    }
+
+    /** A provider on a CURATED module id (system): the panel offers the key dropdown + info icons. */
+    static final class CuratedTestProvider extends ModuleLoggingProvider {
+        @Override
+        public ModuleLoggingProfile getProfile() {
+            return new ModuleLoggingProfile() {
+                @Override
+                public String getModuleId() {
+                    return "system";
+                }
+
+                @Override
+                public String getDisplayName() {
+                    return "System Test Module";
+                }
+
+                @Override
+                public String getDescription() {
+                    return "curated test provider";
+                }
+
+                @Override
+                public Map<String, String> getDefaults() {
+                    return Map.of("level", "WARN");
+                }
+            };
+        }
+    }
+
+    private static ModuleLoggingProfilePanel newCuratedPanel() {
+        final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
+        onEdt(() -> holder[0] = new ModuleLoggingProfilePanel(new CuratedTestProvider()));
+        return holder[0];
+    }
+
+    @SuppressWarnings("unchecked")
+    private static JComboBox<String> findKeyCombo(Container root) {
+        return findComboByTooltip(root,
+                "Pick a key from the list (or type your own), then press '+' to add it. "
+                        + "Picking a suggested key auto-fills its default value.");
+    }
+
+    private static int countInfoButtons(Container root) {
+        final int[] count = {0};
+        countInfoButtons(root, count);
+        return count[0];
+    }
+
+    private static void countInfoButtons(Container c, int[] count) {
+        for (Component child : c.getComponents()) {
+            if (child instanceof JButton button
+                    && "What this key controls (click for details)".equals(button.getToolTipText())) {
+                count[0]++;
+            }
+            if (child instanceof Container container) {
+                countInfoButtons(container, count);
+            }
+        }
+    }
+
+    /** Invokes the key dropdown's action listeners (what a real selection / Enter triggers). */
+    private static void fireKeyComboAction(JComboBox<String> combo) {
+        for (ActionListener listener : combo.getActionListeners()) {
+            listener.actionPerformed(new ActionEvent(combo, ActionEvent.ACTION_PERFORMED, ""));
+        }
+    }
+
+    @Test
+    @DisplayName("a curated module offers the key dropdown (not the plain field) and a row-end info icon")
+    void curatedModuleShowsKeyDropdownAndInfoIcons() {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        ModuleLoggingProfilePanel panel = newCuratedPanel();
+        onEdt(() -> {
+            assertNotNull(findKeyCombo(panel), "the key input is the suggested-key dropdown");
+            assertNull(findAddKeyInput(panel), "the plain text key field is absent for a curated module");
+            assertTrue(countInfoButtons(panel) > 0, "every row carries a row-end info icon");
+            // The dropdown lists the module's curated keys that are not already rows.
+            assertFalse(findKeyCombo(panel).getItemCount() == 0, "the dropdown has candidate keys");
+        });
+    }
+
+    @Test
+    @DisplayName("a module with no curated keys keeps the plain text key field and no info icons")
+    void nonCuratedModuleKeepsTextFieldAndNoInfoIcons() {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        ModuleLoggingProfilePanel panel = newPanel();
+        onEdt(() -> {
+            assertNotNull(findAddKeyInput(panel), "the plain text key field is present");
+            assertNull(findKeyCombo(panel), "no dropdown for a module without curated keys");
+            assertEquals(0, countInfoButtons(panel), "no info icons for a module without curated keys");
+        });
+    }
+
+    @Test
+    @DisplayName("selecting a log-level key auto-fills the 'log level' checkbox and the level value")
+    void selectingLevelKeyAutoFillsLevelValue() {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        ModuleLoggingProfilePanel panel = newCuratedPanel();
+        onEdt(() -> {
+            JComboBox<String> keyCombo = findKeyCombo(panel);
+            assertNotNull(keyCombo);
+            keyCombo.setSelectedItem("org.eclipse.jetty.level"); // default OFF (a log level)
+            fireKeyComboAction(keyCombo);
+            JCheckBox levelBox = findAddKeyLevelBox(panel);
+            assertTrue(levelBox.isSelected(), "the 'log level' checkbox is selected for a level default");
+            assertEquals("OFF", findAddKeyLevelCombo(panel).getSelectedItem(),
+                    "the level combo is pre-filled with the key's default");
+        });
+    }
+
+    @Test
+    @DisplayName("selecting a non-level key auto-fills the plain value field and leaves the checkbox clear")
+    void selectingTextKeyAutoFillsTextValue() {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        ModuleLoggingProfilePanel panel = newCuratedPanel();
+        onEdt(() -> {
+            JComboBox<String> keyCombo = findKeyCombo(panel);
+            assertNotNull(keyCombo);
+            keyCombo.setSelectedItem("console.maxLines"); // default 1500 (not a log level)
+            fireKeyComboAction(keyCombo);
+            JCheckBox levelBox = findAddKeyLevelBox(panel);
+            assertFalse(levelBox.isSelected(), "the 'log level' checkbox stays clear for a text default");
+            assertEquals("1500", findKeyValueInput(panel).getText(),
+                    "the plain value field is pre-filled with the key's default");
+        });
     }
 
     static final class TestProvider extends ModuleLoggingProvider {

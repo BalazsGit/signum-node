@@ -282,8 +282,10 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         // (no restart) WITHOUT saving and WITHOUT changing the system's logging
         // assignment, and set the applied baseline to the pushed values (the rows
         // re-color). The assignment itself is changed ONLY by the profile menu's
-        // check icon. (The core already showed the confirmation.)
-        setApplyConfirmationProvider((profileName, isDefault) -> systemApplyMessage(profileName, isDefault));
+        // check icon. The Apply is a purely non-destructive, runtime-only push and
+        // the button tooltip already states exactly what it does, so skip the
+        // redundant confirmation dialog and apply directly.
+        setApplyConfirmationDisabled(true);
         setApplyHook(this::applySystemLoggingProfile);
 
         // Enable the no-profile two-state model (plan §4.2): when no file-backed
@@ -359,23 +361,6 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
     /** The underlying core panel (this panel IS the core panel). */
     public ModuleLoggingProfilePanel getCorePanel() {
         return this;
-    }
-
-    /**
-     * The system-tab Apply confirmation message: it asks for confirmation naming the
-     * profile and the target (the global context) and states the apply outcome (the
-     * shared global context is reconfigured in place — no restart).
-     *
-     * @param profileName the profile name being applied
-     * @param isDefault   whether the default entry is applied; kept for
-     *                    {@link ModuleLoggingProfilePanel.ApplyConfirmationProvider}
-     *                    compatibility — the message does not special-case it
-     * @return the confirmation dialog message
-     */
-    String systemApplyMessage(String profileName, boolean isDefault) {
-        return "Apply the current values of logging profile '" + profileName + "' to the global (system) "
-                + "logging context (runtime only - not saved, assignment unchanged)?\n\n"
-                + "The shared global context is reconfigured in place — no restart is needed.";
     }
 
     /**

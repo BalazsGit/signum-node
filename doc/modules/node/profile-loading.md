@@ -309,10 +309,12 @@ The **Reset** toolbar buttons (`ModuleLoggingProfilePanel`, plan F7) restore
 the editor to a baseline: the UNDO glyph / neutral **"Reset to Default"**
 copies the module's built-in (L0) default values into the editor, the disk
 glyph / yellow **"Reset to Saved"** loads the selected profile's saved content
-(inactive with no profile), and the download glyph / green **"Reset to
-Applied"** restores the running applied baseline (in no-profile mode the
-built-in defaults or the last Apply's values; inactive while every row is
-already applied). None of them saves nor applies — they only reset the editor.
+(on the virtual (default) entry that content is the built-in L0 default, so it
+resets to the hardcoded defaults there), and the download glyph / green
+**"Reset to Applied"** restores the running applied baseline (in no-profile
+mode the built-in defaults or the last Apply's values; inactive while every
+row is already applied). None of them saves nor applies — they only reset the
+editor.
 
 ---
 
