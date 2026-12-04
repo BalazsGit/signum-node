@@ -257,8 +257,7 @@ public class MainFrame extends JFrame {
         }
         int result = JOptionPane.showConfirmDialog(
                 this,
-                "Are you sure you want to shut down the entire application?\n" +
-                "All running nodes will be stopped.",
+                "Are you sure you want to shut down the entire application?",
                 "Confirm Application Shutdown",
                 JOptionPane.YES_NO_OPTION,
                 JOptionPane.PLAIN_MESSAGE,
