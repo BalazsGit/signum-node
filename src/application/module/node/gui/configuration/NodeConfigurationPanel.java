@@ -3135,7 +3135,7 @@ public class NodeConfigurationPanel extends JPanel {
                         + "is edited here; Save writes changes to its configuration file, while Apply selects "
                         + "it for the node and restarts the node when required. Use the toolbar buttons to "
                         + "manage profiles and review their state."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Row colors"));
         content.add(HelpDialog.legendRow(GuiColors.getUnsaved(), "Unsaved",
                 "The value has been modified in the UI and matches neither the values loaded from "
@@ -3153,7 +3153,7 @@ public class NodeConfigurationPanel extends JPanel {
         content.add(HelpDialog.paragraph(
                 "The <b>\u201CShow values\u201D</b> boxes filter rows by these states, and the "
                         + "<b>Search</b> box filters rows by label, key or value."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
@@ -3198,7 +3198,7 @@ public class NodeConfigurationPanel extends JPanel {
                         + "database data) and its tab is closed."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
                 "Opens this guide to profile actions, value-state colors and profile assignments."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.paragraph(
                 "The <b>Unsaved</b> state means the editor value differs from both the saved file and the "
                         + "loaded profile baseline; <b>Saved</b> means the value is saved but differs from "

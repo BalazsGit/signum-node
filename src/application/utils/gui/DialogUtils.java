@@ -28,7 +28,8 @@ import java.awt.Dimension;
  * <li>The popup's message icon is the <b>same</b> FontAwesome glyph (and colour) as the
  *     toolbar button that opened it — build it with {@link #actionIcon} — instead of the
  *     Look-and-Feel default question / warning / information icon.</li>
- * <li>The message <b>wraps</b> (line breaks) within a uniform {@link #CONTENT_WIDTH}; the
+ * <li>The message area is <b>as wide as the text needs</b> (a short message hugs its
+ *     natural width), wrapping only when a line exceeds {@link #CONTENT_WIDTH}; the
  *     dialog height adapts to the text but never exceeds {@link #MAX_MESSAGE_HEIGHT},
  *     beyond which the message scrolls vertically.</li>
  * </ul>
@@ -47,9 +48,10 @@ import java.awt.Dimension;
 public final class DialogUtils {
 
     /**
-     * Uniform width (px) of the wrapping message area in every confirmation popup. A single
-     * central value so all of these popups share one width (together with the message icon
-     * this matches the {@link HelpDialog#CONTENT_WIDTH} total width the help popups use).
+     * Maximum width (px) of the wrapping message area in every confirmation popup. The
+     * area is only THIS wide when the text needs it: a shorter message keeps its natural
+     * (unwrapped) width, so short confirmations stay compact instead of stretching to a
+     * fixed 500px. A single central value so all of these popups share one wrap bound.
      */
     public static final int CONTENT_WIDTH = 500;
 
@@ -78,34 +80,41 @@ public final class DialogUtils {
     }
 
     /**
-     * Builds the uniform wrapping message area: the text wraps (line breaks) within
-     * {@link #CONTENT_WIDTH}; the area is as short as the wrapped text up to
-     * {@link #MAX_MESSAGE_HEIGHT}, beyond which it scrolls vertically. Horizontal
-     * scrolling is never shown (the text always wraps).
+     * Builds the wrapping message area: the area is as wide as the (longest) line of the
+     * message needs — a short message keeps its natural width so the dialog stays compact
+     * — and only when a line exceeds {@link #CONTENT_WIDTH} does the text wrap at that
+     * bound. The area is as short as the wrapped text up to {@link #MAX_MESSAGE_HEIGHT},
+     * beyond which it scrolls vertically. Horizontal scrolling is never shown.
      *
      * @param message the plain-text message (may contain {@code \n} line breaks)
-     * @return the scrollable, width-fixed message area
+     * @return the scrollable message area (width = natural width, capped at
+     *         {@link #CONTENT_WIDTH})
      */
     public static JScrollPane buildMessageArea(String message) {
         JTextArea area = new JTextArea(message);
         area.setEditable(false);
         area.setFocusable(false);
-        area.setLineWrap(true);
-        area.setWrapStyleWord(true);
         area.setOpaque(false);
         area.setBorder(null);
+
+        // Width = what the text needs (its longest line, measured UNwrapped), capped at
+        // CONTENT_WIDTH: short confirmations hug the text, long ones wrap at the bound.
+        int naturalWidth = area.getPreferredSize().width;
+        int width = Math.max(1, Math.min(naturalWidth, CONTENT_WIDTH));
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
 
         JScrollPane scroll = new JScrollPane(area);
         scroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
         scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setBorder(BorderFactory.createEmptyBorder());
 
-        // Fix the wrap width so the text reflows at CONTENT_WIDTH, then read the resulting
-        // height and cap it (short text -> short dialog, long text -> capped + scroll).
-        area.setSize(CONTENT_WIDTH, 1);
+        // Fix the wrap width so the text reflows at it, then read the resulting height and
+        // cap it (short text -> short dialog, long text -> capped + scroll).
+        area.setSize(width, 1);
         int wrappedHeight = area.getPreferredSize().height;
         int height = Math.min(wrappedHeight + 4, MAX_MESSAGE_HEIGHT);
-        scroll.setPreferredSize(new Dimension(CONTENT_WIDTH, height));
+        scroll.setPreferredSize(new Dimension(width, height));
         return scroll;
     }
 
@@ -134,10 +143,10 @@ public final class DialogUtils {
 
     /**
      * Shows a modal confirmation popup in the profile-action pattern (see the class
-     * javadoc). The message wraps within {@link #CONTENT_WIDTH}, the height adapts to the
-     * text up to {@link #MAX_MESSAGE_HEIGHT} (then scrolls), the message icon is the
-     * triggering button's glyph, and an optional {@code extra} component sits under the
-     * message.
+     * javadoc). The message area is as wide as the text needs (wrapping only at
+     * {@link #CONTENT_WIDTH}), the height adapts to the text up to {@link #MAX_MESSAGE_HEIGHT}
+     * (then scrolls), the message icon is the triggering button's glyph, and an optional
+     * {@code extra} component sits under the message.
      *
      * @param owner      the owner component (any component; its enclosing window is used)
      * @param icon       the message icon — build it with {@link #actionIcon}; may be null
@@ -208,8 +217,9 @@ public final class DialogUtils {
     /**
      * Shows a modal confirmation popup with two explicit button labels (e.g.
      * "Overwrite" / "Cancel") in the same profile-action pattern as {@link #confirm}:
-     * the message wraps within {@link #CONTENT_WIDTH} and the message icon is the
-     * triggering button's glyph (build it with {@link #actionIcon}).
+     * the message area is as wide as the text needs (wrapping only at
+     * {@link #CONTENT_WIDTH}) and the message icon is the triggering button's glyph
+     * (build it with {@link #actionIcon}).
      *
      * @param owner       the owner component (any component; its enclosing window is used)
      * @param icon        the message icon — build it with {@link #actionIcon}; may be null

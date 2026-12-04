@@ -3872,14 +3872,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 "This panel edits the logging profile of the current module. Each row is a "
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
                         + "are dropdowns, other rows accept text."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Row colors"));
         addStateLegend(content);
         content.add(Box.createVerticalStrut(8));
         content.add(HelpDialog.paragraph(
                 "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
                         + "<b>Search</b> box matches the row label, key or value."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
@@ -3974,14 +3974,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
                         + "are dropdowns, other rows accept text. A profile is a definition only: "
                         + "every value is compared against the selected profile's saved content."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Row colors"));
         addStateLegend(content);
         content.add(Box.createVerticalStrut(8));
         content.add(HelpDialog.paragraph(
                 "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
                         + "<b>Search</b> box matches the row label, key or value."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",

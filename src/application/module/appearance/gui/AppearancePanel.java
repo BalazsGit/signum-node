@@ -2168,25 +2168,36 @@ public class AppearancePanel extends JPanel {
      * at the initial size — the scrollbar remains as a fallback if the dialog is
      * shrunk or the content genuinely exceeds the screen height.
      * <p>
-     * The content's minimum size is pinned to its preferred size: the MigLayout
-     * content's natural minimum is far smaller, and without the pin a shrunk dialog
-     * squishes the content (the viewport lays the view out at the viewport's size)
-     * and the AS_NEEDED vertical scrollbar never appears.
+     * The content is WIDTH-resizable: its minimum HEIGHT is pinned to the (re-wrapped)
+     * preferred height — the natural minimum is far smaller, and without the pin a
+     * shrunk dialog squishes the content (the viewport lays the view out at the
+     * viewport's size) and the AS_NEEDED vertical scrollbar never appears — while its
+     * width is left free so the dialog can be narrowed:
+     * {@link HelpDialog#installWidthReflow(JScrollPane, JComponent)} re-wraps the HTML
+     * rows to the new width (a fixed-width body would be clipped, not re-wrapped).
      *
      * @return the packed, centered (but not yet visible) dialog
      */
     JDialog buildProfileHelpDialog() {
         JPanel help = buildProfileHelpContent();
-        help.setMinimumSize(help.getPreferredSize());
+        // The family-wide initial width: the content's NATURAL width is wider (an
+        // unwrapped description line's preferred beats the fixed body width), so pin
+        // it to HelpDialog.CONTENT_WIDTH — the initial rows already wrap at that width
+        // (their body widths are derived from it).
+        help.setPreferredSize(new Dimension(HelpDialog.CONTENT_WIDTH, help.getPreferredSize().height));
+        help.setMinimumSize(new Dimension(10, help.getPreferredSize().height));
+        help.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         JScrollPane scroll = new JScrollPane(help,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        sizeHelpScrollToContent(scroll, help);
+        HelpDialog.sizeScrollToContent(scroll, help);
         Window ownerWindow = SwingUtilities.getWindowAncestor(this);
         Frame ownerFrame = (ownerWindow instanceof Frame) ? (Frame) ownerWindow : null;
         JDialog dialog = new JDialog(ownerFrame, "About Look and Feel Profiles", true);
         dialog.setResizable(true);
         JPanel root = new JPanel(new BorderLayout(0, 10));
-        root.setBorder(BorderFactory.createEmptyBorder(14, 18, 12, 18));
+        // Left inset (28) is deliberately larger than the right (18): the text block reads
+        // as an indented block inside the dialog border.
+        root.setBorder(BorderFactory.createEmptyBorder(14, 28, 12, 18));
         root.add(scroll, BorderLayout.CENTER);
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
         JButton ok = new JButton("OK");
@@ -2205,11 +2216,12 @@ public class AppearancePanel extends JPanel {
         });
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
         dialog.pack();
-        // The dialog cannot shrink narrower than the (fixed-width) content — the
-        // horizontal scrollbar is NEVER, so any narrower would clip the text
-        // silently. Shrinking the HEIGHT stays free: that is what brings the
-        // vertical scrollbar out.
-        dialog.setMinimumSize(new Dimension(dialog.getWidth(), 200));
+        // The dialog can be narrowed: the rows re-wrap to the new width (no silent
+        // clipping — the horizontal scrollbar is NEVER), and the re-pinned content
+        // height brings the vertical scrollbar out when the re-wrapped rows no longer
+        // fit. The height floor stays at 200px.
+        dialog.setMinimumSize(new Dimension(260, 200));
+        HelpDialog.installWidthReflow(scroll, help);
         dialog.setLocationRelativeTo(this);
         return dialog;
     }
@@ -2217,10 +2229,10 @@ public class AppearancePanel extends JPanel {
     /**
      * Builds the content of the "About Look and Feel Profiles" dialog — the SAME
      * structured {@code HelpDialog} row family the logging profile help uses (title,
-     * short plain-text action rows with the real toolbar icons, section headings,
-     * separators), plus a "Reading the profile list" section that explains the five
-     * independent row cues (applied / unsaved / launch / default / assignment) so the
-     * user knows what each colour and style means.
+     * short plain-text action rows with the real toolbar icons, section headings —
+     * no horizontal separator lines), plus a "Reading the profile list" legend
+     * grouped into Color descriptions / Sign descriptions / Text types, so the
+     * user knows what each colour, icon and text style means.
      *
      * @return the (detached) content panel
      */
@@ -2230,7 +2242,7 @@ public class AppearancePanel extends JPanel {
         help.add(Box.createVerticalStrut(10));
         help.add(HelpDialog.paragraph(
                 "Appearance profiles save and load themes, fonts and color settings."));
-        help.add(HelpDialog.separator());
+        help.add(Box.createVerticalStrut(12));
         help.add(HelpDialog.actionRow(newProfileBtn.getIcon(), "New Profile",
                 "Creates a new profile from the application's default appearance."));
         help.add(HelpDialog.actionRow(saveAsBtn.getIcon(), "Save As",
@@ -2247,8 +2259,10 @@ public class AppearancePanel extends JPanel {
                 "Re-reads the profiles and the selected profile from disk."));
         help.add(HelpDialog.actionRow(deleteProfileBtn.getIcon(), "Delete Profile",
                 "Permanently deletes the selected profile."));
-        help.add(HelpDialog.separator());
+        help.add(Box.createVerticalStrut(12));
         addProfileHelpReadingCues(help);
+        // Blank line before the closing paragraph (visual separation from the legend).
+        help.add(Box.createVerticalStrut(12));
         // The .properties tokens and the path are bold (NOT <code>): the monospace
         // code font renders smaller than the surrounding text, so bold keeps them
         // visually distinct at the SAME size as the normal font.
@@ -2258,44 +2272,54 @@ public class AppearancePanel extends JPanel {
     }
 
     /**
-     * Adds the "Reading the profile list" section: each of the five independent
-     * row cues is shown in its own actual style (green for applied, a trailing * for
-     * unsaved changes, bold for launch, italic for the default, a green check for the
-     * startup assignment) so the legend is self-explanatory.
+     * Adds the "Reading the profile list" legend, grouped into three cue kinds —
+     * each cue rendered with its ACTUAL visual (the real color square, the real row
+     * icons, the real text style) so the legend is self-explanatory:
+     * <ul>
+     * <li><b>Color descriptions</b> — the applied (green) color square.</li>
+     * <li><b>Sign descriptions</b> — the profile rows' own leading icons: the gray
+     * circle (not assigned) and the green check-circle (assigned), the exact
+     * {@code ProfileCellRenderer} glyphs.</li>
+     * <li><b>Text types</b> — the bold (initially loaded) / italic ((default)) /
+     * trailing-asterisk (unsaved changes) samples.</li>
+     * </ul>
      */
     private void addProfileHelpReadingCues(JComponent help) {
-        String applied = toHexString(GuiColors.getApplied());
         help.add(HelpDialog.heading("Reading the profile list"));
-        help.add(HelpDialog.paragraph(
-                "<span style='color: " + applied + ";'>Applied</span> &mdash; the profile the app "
-                        + "currently shows; switching to it applies it live."));
-        help.add(HelpDialog.paragraph(
-                "<b>*</b> &mdash; a trailing <b>*</b> after the name marks unsaved changes."));
-        help.add(HelpDialog.paragraph(
-                "<b>Launch</b> &mdash; the profile the app started with is painted <b>bold</b>."));
-        help.add(HelpDialog.paragraph(
-                "<i>(default)</i> &mdash; the built-in baseline is painted <i>italic</i>."));
-        help.add(HelpDialog.paragraph(
-                "<span style='color: " + applied + ";'>&#10003;</span> <b>Assignment</b> &mdash; a "
-                        + "leading check marks the startup pointer: the profile the app will start "
-                        + "with next time."));
-    }
+        // 12px gaps BETWEEN the subsections (not between the rows of a subsection)
+        // keep the legend readable as three distinct blocks.
+        help.add(Box.createVerticalStrut(12));
 
-    /**
-     * Sizes the help dialog's scroll pane to the content's wrapped height so no
-     * vertical scrollbar appears at the initial dialog size, capped at the screen
-     * height (a scrollbar becomes the fallback only on a screen too small to hold
-     * the whole dialog). The content's HTML rows are width-bounded (see
-     * {@link HelpDialog#paragraph(String)}) so the preferred height reflects the
-     * wrapped layout rather than the unwrapped line width.
-     */
-    private static void sizeHelpScrollToContent(JScrollPane scroll, JComponent content) {
-        Dimension contentSize = content.getPreferredSize();
-        int width = Math.max(contentSize.width, 200);
-        int maxH = Math.max(200, (int) Toolkit.getDefaultToolkit().getScreenSize().height - 150);
-        // A few px of slack so an "exactly fits" size never trips the AS_NEEDED scrollbar
-        // on layout rounding (a scrollbar then appears only when the dialog is shrunk).
-        scroll.setPreferredSize(new Dimension(width, Math.min(contentSize.height + 6, maxH)));
+        help.add(HelpDialog.heading("Color descriptions"));
+        JLabel appliedSquare = new JLabel("\u25A0");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        help.add(HelpDialog.cueRow(appliedSquare, 24,
+                "&mdash; the selected, auto-applied profile."));
+
+        help.add(Box.createVerticalStrut(12));
+        // The SAME icons the profile-list rows use (ProfileCellRenderer): the gray
+        // circle = not assigned, the green check-circle = assigned.
+        help.add(HelpDialog.heading("Sign descriptions"));
+        help.add(HelpDialog.cueRow(new JLabel(IconFontSwing.buildIcon(FontAwesome.CIRCLE_O,
+                GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())),
+                24,
+                "&mdash; the L&F appearance profile is not assigned to the application."));
+        help.add(HelpDialog.cueRow(new JLabel(IconFontSwing.buildIcon(FontAwesome.CHECK_CIRCLE,
+                GuiConstants.getHelpIconSize(), GuiColors.getApplied())),
+                24,
+                "&mdash; the L&F appearance profile is assigned to the application."));
+
+        help.add(Box.createVerticalStrut(12));
+        help.add(HelpDialog.heading("Text types"));
+        // The samples are real <html> labels — the <html> prefix is what makes the
+        // <b>/<i> tag render (a plain label would show the raw tags); the fixed
+        // glyph column keeps every description left-aligned.
+        help.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), 40,
+                "&mdash; the initially loaded profile."));
+        help.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), 40,
+                "&mdash; the (default) profile."));
+        help.add(HelpDialog.cueRow(new JLabel("*"), 24,
+                "&mdash; a marker of unsaved changes."));
     }
 
     public void deleteProfile(String profileName) {

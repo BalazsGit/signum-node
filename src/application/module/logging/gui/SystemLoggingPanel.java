@@ -190,14 +190,14 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
                 "This panel edits the system (JVM-global) logging profile. Each row is a "
                         + "<b>key/value entry</b> of the single global logging context: level rows "
                         + "are dropdowns, other rows accept text (e.g. the system console buffer)."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Row colors"));
         addStateLegend(content);
         content.add(Box.createVerticalStrut(8));
         content.add(HelpDialog.paragraph(
                 "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
                         + "<b>Search</b> box matches the row label, key or value."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Reading the cues"));
         content.add(HelpDialog.paragraph(
                 "<i>Italic</i> &mdash; the built-in default value. "
@@ -205,14 +205,14 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
                         + "reads <b><i>bold-italic</i></b>."));
         content.add(HelpDialog.paragraph(
                 "The cues are independent of the row color, and each dropdown option is styled by its own value."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Assignment",
                 "In the profile menu, each profile carries a check icon: a green check is the system's "
                         + "logging profile, a gray circle is not. The profile the app started with is <b>bold</b>. "
                         + "Clicking the icon assigns or removes the assignment (without changing the selection) "
                         + "and does NOT apply the profile &mdash; use <b>Apply</b> for that. With no profile "
                         + "assigned, the system runs with the built-in default values."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",

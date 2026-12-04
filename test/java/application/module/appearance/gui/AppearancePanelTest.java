@@ -1198,17 +1198,79 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("the help dialog explains the four profile-row cues (applied / launch / default / assignment) and the storage location")
+    @DisplayName("the help dialog explains the profile-row cues in the Color / Sign / Text-type legend groups and the storage location")
     void profileHelpExplainsTheRowCuesAndStorage() {
         AppearancePanel panel = newAppearancePanel();
-        List<String> texts = onEdtGet(() -> labelTexts(panel.buildProfileHelpContent()));
+        JPanel content = onEdtGet(panel::buildProfileHelpContent);
+        List<String> texts = onEdtGet(() -> labelTexts(content));
         String all = String.join("\n", texts).toLowerCase();
-        assertTrue(all.contains("applied"), "the applied cue is explained: " + all);
-        assertTrue(all.contains("bold"), "the launch (bold) cue is explained: " + all);
+        assertTrue(all.contains("color descriptions"), "the Color descriptions group is present: " + all);
+        assertTrue(all.contains("sign descriptions"), "the Sign descriptions group is present: " + all);
+        assertTrue(all.contains("text types"), "the Text types group is present: " + all);
+        assertTrue(all.contains("applied"), "the applied (color) cue is explained: " + all);
+        assertTrue(all.contains("assigned"), "the assignment (sign) cue is explained: " + all);
+        assertTrue(all.contains("bold"), "the initially-loaded (bold) cue is explained: " + all);
         assertTrue(all.contains("italic"), "the (default) (italic) cue is explained: " + all);
-        assertTrue(all.contains("assignment"), "the assignment (check icon) cue is explained: " + all);
+        assertTrue(all.contains("unsaved changes"), "the trailing-asterisk cue is explained: " + all);
         assertTrue(all.contains(".properties") && all.contains("conf/appearance/profiles"),
                 "the storage location is documented: " + all);
+
+        // The style samples must be REAL <html> labels: a plain label paints its tags
+        // literally ("<b>Bold</b>" shows the angle brackets) — no text may START with a
+        // raw (un-rendered) <b>/<i> tag.
+        for (String t : texts) {
+            assertFalse(t != null && (t.startsWith("<b>") || t.startsWith("<i>")),
+                    "a label starts with a raw, un-rendered tag: " + t);
+        }
+
+        // The section headings use the L&F's NORMAL text color, not the gray help accent.
+        JLabel colorHeading = null;
+        for (Component c : content.getComponents()) {
+            if (c instanceof JLabel l && l.getText() != null && l.getText().contains("Color descriptions")) {
+                colorHeading = l;
+                break;
+            }
+        }
+        assertNotNull(colorHeading, "the 'Color descriptions' group heading is present");
+        assertNotEquals(GuiColors.getHelpIcon(), colorHeading.getForeground(),
+                "section headings are painted in the normal text color, not the gray help accent");
+        assertEquals(UIManager.getColor("Label.foreground"), colorHeading.getForeground(),
+                "section headings use the L&F's normal label foreground color");
+
+        // The subsections are separated by blank lines (12px struts): before each group
+        // heading, after the "Reading the profile list" heading, and before the closing
+        // storage paragraph — the rows WITHIN a group stay tight.
+        Component[] comps = content.getComponents();
+        for (String group : new String[] { "Color descriptions", "Sign descriptions", "Text types" }) {
+            int idx = labelIndex(comps, group);
+            assertTrue(idx > 0, "missing the '" + group + "' group heading");
+            assertTrue(isBlankLine(comps[idx - 1]),
+                    "a blank line separates the subsections before '" + group + "'");
+        }
+        int reading = labelIndex(comps, "Reading the profile list");
+        assertTrue(reading >= 0 && reading + 1 < comps.length && isBlankLine(comps[reading + 1]),
+                "a blank line follows the 'Reading the profile list' heading");
+        assertTrue(isBlankLine(comps[comps.length - 2]),
+                "a blank line separates the legend from the closing storage paragraph");
+    }
+
+    /** @return the index of the first top-level label whose text contains {@code text} (or -1). */
+    private static int labelIndex(Component[] comps, String text) {
+        for (int i = 0; i < comps.length; i++) {
+            if (comps[i] instanceof JLabel l && l.getText() != null && l.getText().contains(text)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * @return true if the component is a 12px vertical strut (the blank-line separator).
+     *         {@code Box.createVerticalStrut} produces a {@code Box.Filler} (NOT a
+     *         {@code Box}), so match on the strut's 0x12 preferred size instead.
+     */
+    private static boolean isBlankLine(Component c) {
+        return c.getPreferredSize().equals(new Dimension(0, 12));
     }
 
     @Test
@@ -1250,12 +1312,49 @@ class AppearancePanelTest {
             assertTrue(scroll.getVerticalScrollBar().isVisible(),
                     "a shrunk dialog must show the vertical scrollbar (the content is pinned at its "
                             + "preferred size, so the viewport scrolls instead of squishing the rows)");
-            // The root-cause guard: the view keeps its preferred height (no squish).
+            // The root-cause guard: the view is NOT squished below its preferred height
+            // (at most it sits a few px TALLER — the scroll pane carries a +6px "exactly
+            // fits" slack so the AS_NEEDED bar never trips on layout rounding).
             int viewHeight = onEdtGet(() -> scroll.getViewport().getView().getHeight());
             int preferredHeight = onEdtGet(() -> scroll.getViewport().getView().getPreferredSize().height);
-            assertEquals(preferredHeight, viewHeight,
-                    "the help content must keep its preferred height in a shrunk dialog "
+            assertTrue(viewHeight >= preferredHeight && viewHeight <= preferredHeight + 6,
+                    "the help content must keep (at least) its preferred height in a shrunk dialog "
                             + "(view=" + viewHeight + ", preferred=" + preferredHeight + ")");
+        } finally {
+            onEdt(dialog::dispose);
+        }
+    }
+
+    @Test
+    @DisplayName("narrowing the profile help dialog re-wraps the rows (the width is not locked to the packed size)")
+    void profileHelpDialogNarrowsAndRefows() {
+        AppearancePanel panel = newAppearancePanel();
+        JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
+        try {
+            int initialWidth = onEdtGet(dialog::getWidth);
+            assertTrue(dialog.getMinimumSize().width < initialWidth,
+                    "the dialog must be narrowable below its packed width (min="
+                            + dialog.getMinimumSize().width + ", packed=" + initialWidth + ")");
+            int narrow = Math.max(300, initialWidth - 200);
+            onEdt(() -> {
+                dialog.setSize(narrow, dialog.getHeight());
+                dialog.doLayout();
+            });
+            onEdt(() -> {
+            }); // pump the EDT: the reflow is deferred one pulse behind the viewport resize
+            // The dialog is never shown in this test, so revalidate() does not post a
+            // layout pass — drive the viewport's layout explicitly (a shown dialog gets
+            // it for free).
+            onEdt(() -> ((JScrollPane) dialog.getContentPane()
+                    .getComponent(0)).getViewport().doLayout());
+            int contentWidth = onEdtGet(() -> ((JScrollPane) dialog.getContentPane()
+                    .getComponent(0)).getViewport().getView().getWidth());
+            assertTrue(contentWidth <= narrow,
+                    "the help content follows the narrowed dialog instead of keeping its packed "
+                            + "width (content=" + contentWidth + ", dialog=" + narrow + ")");
+            assertTrue(contentWidth < initialWidth - 100,
+                    "the rows were re-wrapped to a narrower width (content=" + contentWidth
+                            + ", initial dialog=" + initialWidth + ")");
         } finally {
             onEdt(dialog::dispose);
         }

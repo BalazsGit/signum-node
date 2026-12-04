@@ -181,20 +181,20 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
                 "This panel edits the logging profile of the node. Each row is a "
                         + "<b>key/value entry</b> written to the node's JUL properties: level rows "
                         + "are dropdowns, other rows accept text (e.g. FileHandler limit/count)."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Row colors"));
         addStateLegend(content);
         content.add(Box.createVerticalStrut(8));
         content.add(HelpDialog.paragraph(
                 "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
                         + "<b>Search</b> box matches the row label, key or value."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Assignment",
                 "In the profile menu, each profile carries a check icon: a green check is this node "
                         + "profile's logging assignment, a gray circle is not. Clicking the icon assigns or "
                         + "removes the assignment (without changing the selection) and applies it: a running "
                         + "node is reconfigured at once, a stopped node picks it up at its next start."));
-        content.add(HelpDialog.separator());
+        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
