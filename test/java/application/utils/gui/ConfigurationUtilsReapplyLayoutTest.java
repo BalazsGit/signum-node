@@ -1,6 +1,7 @@
 package application.utils.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import application.module.appearance.AppearanceModule;
@@ -10,7 +11,6 @@ import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import org.junit.jupiter.api.AfterEach;
@@ -22,19 +22,16 @@ import org.junit.jupiter.api.Test;
  * Regression test for the "titled boxes render a few pixels short after a
  * default -> custom -> default appearance round trip" defect.
  * <p>
- * Root cause: {@link AppearanceModule#updateAllUIs()} revalidates all windows
- * ({@code revalidateAndRepaintAllFramesAndDialogs}) and only then fires the
- * appearance listeners. The titled-box re-unify
- * ({@link ConfigurationUtils#unifyTitledBoxHeights} via the reapply listener) runs
- * in that listener phase and therefore mutates the boxes' preferred heights
- * <b>after</b> the only revalidate, so the corrected heights never reach the actual
- * layout — the "Show levels"/"Show values"/"Search" boxes keep their pre-re-unify
- * bounds and render a few pixels short of a freshly built row. {@code reapplyUnifiedRows}
- * now revalidates the owning windows in a follow-up {@code invokeLater}, which this
- * test asserts: after the round trip the rendered height must equal a fresh build.
+ * Root cause: the titled-box re-unify
+ * ({@link ConfigurationUtils#unifyTitledBoxHeights} via the reapply listener)
+ * changes the inner border in place, which does not invalidate the box's cached
+ * layout. The box is now explicitly revalidated after re-unification, and
+ * {@link AppearanceModule#updateAllUIs()} runs its global validation after the
+ * appearance listeners. This test asserts that both the "Show levels" and
+ * "Search" boxes retain their fresh-build heights after the round trip.
  * <p>
- * A real, display-backed {@link JFrame} is required (the fix revalidates top-level
- * windows), so the test is skipped when headless.
+ * A real, display-backed {@link JFrame} is required to assert rendered heights,
+ * so the test is skipped when headless.
  */
 @DisplayName("titled boxes track a fresh build after an appearance round trip")
 class ConfigurationUtilsReapplyLayoutTest {
@@ -88,7 +85,7 @@ class ConfigurationUtilsReapplyLayoutTest {
         }
     }
 
-    /** Lets the follow-up {@code invokeLater} revalidate (and its layout) settle. */
+    /** Lets deferred Swing validation and layout settle. */
     private static void settle(long ms) throws Exception {
         long end = System.currentTimeMillis() + ms;
         while (System.currentTimeMillis() < end) {
@@ -98,12 +95,22 @@ class ConfigurationUtilsReapplyLayoutTest {
         }
     }
 
-    /** The "Show levels" titled box (the row's first box) rendered height in px. */
-    private static int showLevelsBoxHeight(ConsoleFilterHeader header) {
-        JScrollPane scroll = (JScrollPane) header.getComponent(0);
-        JPanel contentWrapper = (JPanel) scroll.getViewport().getView();
-        JPanel row = (JPanel) contentWrapper.getComponent(0);
-        return row.getComponent(0).getBounds().height;
+    /** Finds the rendered height of a titled box in the header. */
+    private static int titledBoxHeight(java.awt.Container root, String title) {
+        for (java.awt.Component child : root.getComponents()) {
+            if (child instanceof javax.swing.JComponent component
+                    && component.getBorder() instanceof javax.swing.border.TitledBorder border
+                    && title.equals(border.getTitle())) {
+                return component.getHeight();
+            }
+            if (child instanceof java.awt.Container container) {
+                int height = titledBoxHeight(container, title);
+                if (height >= 0) {
+                    return height;
+                }
+            }
+        }
+        return -1;
     }
 
     @Test
@@ -120,7 +127,10 @@ class ConfigurationUtilsReapplyLayoutTest {
         settle(400);
         final ConsoleFilterHeader[] headerRef = new ConsoleFilterHeader[1];
         onEdt(() -> headerRef[0] = (ConsoleFilterHeader) frame.getContentPane().getComponent(0));
-        final int fresh = showLevelsBoxHeight(headerRef[0]);
+        final int freshShow = titledBoxHeight(headerRef[0], "Show levels");
+        final int freshSearch = titledBoxHeight(headerRef[0], "Search");
+        assertTrue(freshShow > 0, "the Show levels box is laid out");
+        assertEquals(freshShow, freshSearch, "Show levels and Search start at the same rendered height");
 
         // default -> custom (larger font) -> default, through the real appearance flow.
         onEdt(() -> {
@@ -140,11 +150,17 @@ class ConfigurationUtilsReapplyLayoutTest {
             AppearanceModule.updateAllUIs();
         });
         settle(600);
-        final int after = showLevelsBoxHeight(headerRef[0]);
+        final int afterShow = titledBoxHeight(headerRef[0], "Show levels");
+        final int afterSearch = titledBoxHeight(headerRef[0], "Search");
 
-        assertEquals(fresh, after,
-                "the 'Show levels' box must render at the SAME height after a default -> custom -> default "
-                        + "round trip as on a fresh build (fresh=" + fresh + ", after=" + after
+        assertEquals(freshShow, afterShow,
+                "the Show levels box must render at the same height after an appearance round trip "
+                        + "as on a fresh build (fresh=" + freshShow + ", after=" + afterShow
                         + ") — the re-unified height must reach the actual layout");
+        assertEquals(freshSearch, afterSearch,
+                "the Search box must render at the same height after an appearance round trip "
+                        + "as on a fresh build (fresh=" + freshSearch + ", after=" + afterSearch + ")");
+        assertEquals(afterShow, afterSearch,
+                "Show levels and Search remain the same rendered height after the appearance round trip");
     }
 }

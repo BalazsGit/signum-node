@@ -311,13 +311,15 @@ public class AppearanceModule implements Module {
         // the semi-transparent ToolTip.background must be set again.
         application.utils.gui.GuiManager.getInstance().applyTranslucentToolTips();
 
-        FlatLaf.revalidateAndRepaintAllFramesAndDialogs();
-
         // 3. Értesítjük a feliratkozottakat (pl. SignumGUI), hogy végezzék el az egyedi
         // frissítéseket
         for (Runnable listener : appearanceListeners) {
             listener.run();
         }
+
+        // Listeners may update component borders, fonts, or preferred sizes.
+        // Validate only after those changes so Swing lays out the final metrics.
+        FlatLaf.revalidateAndRepaintAllFramesAndDialogs();
     }
 
     /**

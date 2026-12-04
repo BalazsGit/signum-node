@@ -92,7 +92,7 @@ import javax.swing.text.JTextComponent;
  * checkboxes plus the color-legend help button — the profile selector at its natural
  * width DIRECTLY TO THE LEFT of the live row search box, and the reserved host strip),
  * and the "Logging Levels" frame — the configured level rows followed by an
- * add-key section (key input on the left; initial-value input and a left-aligned
+ * add-key section (key input on the left; initial-value input and a right-aligned
  * "log level" checkbox below it in the right column, with the flat "+" — the
  * node configuration list editors' plus — beside the input).
  * The log-level rows use a CLASSIC — non-editable — combo over the
@@ -1145,17 +1145,18 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * The add-key section sits below the configured rows. The key input is on
-     * the left; the initial value and its value-type checkbox are on the right,
-     * with the checkbox left-aligned below the input and the add action beside it.
+     * The add-key section shares the configured rows' equal two-column split.
+     * The key input is on the left; the initial value and its value-type
+     * checkbox are on the right, with the checkbox right-aligned below the
+     * input and the add action beside it.
      */
     private JComponent buildAddKeyRowCell() {
         JPanel addSection = new JPanel(new GridLayout(1, 2, 6, 0));
         addSection.setOpaque(false);
 
-        JPanel keyColumn = new JPanel(new MigLayout("insets 0, fillx, aligny top", "[grow]", "[]"));
-        keyColumn.setOpaque(false);
-        keyColumn.add(keyInput, "growx");
+        JPanel keyInputCell = new JPanel(new BorderLayout());
+        keyInputCell.setOpaque(false);
+        keyInputCell.add(keyInput, BorderLayout.NORTH);
 
         JPanel valueColumn = new JPanel(new MigLayout("insets 0, fillx, aligny top",
                 "[grow][" + actionColumnWidth() + "px, grow 0]", "[]2[]"));
@@ -1163,10 +1164,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
         valueColumn.add(keyValueCell, "growx");
         valueColumn.add(addKeyButton, "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP
                 + ", w " + actionColumnWidth() + "!, growx, wrap");
-        valueColumn.add(keyLevelTypeBox, "span 2, alignx left");
+        valueColumn.add(keyLevelTypeBox, "alignx right");
 
-        addSection.add(keyColumn, "growx");
-        addSection.add(valueColumn, "growx");
+        addSection.add(keyInputCell);
+        addSection.add(valueColumn);
         return addSection;
     }
 
@@ -1925,8 +1926,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // row styling once the walk has passed the rows (next EDT pump).
             // The replaced editor fields also drop the rows' document
             // listeners: re-bind them in the same pump, BEFORE the
-            // re-evaluation, so typing refreshes the row state again.
+            // re-evaluation, so typing refreshes the row state again. Reinstall
+            // the editable-combo popup behavior on each fresh text field too.
             SwingUtilities.invokeLater(() -> {
+                for (JComponent editor : rowEditors.values()) {
+                    if (editor instanceof JComboBox<?> combo && combo.isEditable()) {
+                        ConfigurationUtils.installEditableComboPopupDismissal(combo);
+                    }
+                }
                 rebindRowDocumentListeners();
                 reevaluateRowStates();
             });

@@ -48,6 +48,9 @@ import java.util.stream.Stream;
 
 public class ConfigurationUtils {
 
+    private static final String COMBO_EDITOR_POPUP_DISMISS_LISTENER =
+            ConfigurationUtils.class.getName() + ".comboEditorPopupDismissListener";
+
     /**
      * THE single, uniformly adjustable gap between an input field and the
      * action icon sitting next to it — the list editors' "+" add button, the
@@ -369,6 +372,7 @@ public class ConfigurationUtils {
         if (textField == null) {
             return;
         }
+        installEditableComboPopupDismissal(combo, textField);
         textField.setFont(UIManager.getFont("Label.font"));
         // TARGET: where a plain (non-editable) combo of this L&F starts its
         // value text — the shared, single-place measurement (the text inputs
@@ -428,6 +432,38 @@ public class ConfigurationUtils {
         // measured at the (possibly empty) creation-time model — the panel
         // must compute the width from the live model at layout time.
         combo.setPreferredSize(null);
+    }
+
+    /**
+     * Makes clicking an editable combo's text area dismiss its open popup.
+     * Some look-and-feel popup implementations treat the editor as part of the
+     * combo and therefore do not close when the click moves from the popup list
+     * back into the text area. Call again after an L&F update that replaces the
+     * editor component.
+     */
+    public static void installEditableComboPopupDismissal(JComboBox<?> combo) {
+        if (!combo.isEditable()) {
+            return;
+        }
+        JTextField textField = findEditorTextField((Component) combo.getEditor().getEditorComponent());
+        if (textField != null) {
+            installEditableComboPopupDismissal(combo, textField);
+        }
+    }
+
+    private static void installEditableComboPopupDismissal(JComboBox<?> combo, JTextField textField) {
+        if (Boolean.TRUE.equals(textField.getClientProperty(COMBO_EDITOR_POPUP_DISMISS_LISTENER))) {
+            return;
+        }
+        textField.putClientProperty(COMBO_EDITOR_POPUP_DISMISS_LISTENER, Boolean.TRUE);
+        textField.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override
+            public void mousePressed(java.awt.event.MouseEvent event) {
+                if (combo.isPopupVisible()) {
+                    combo.hidePopup();
+                }
+            }
+        });
     }
 
     /**
@@ -603,6 +639,9 @@ public class ConfigurationUtils {
                     box.setBorder(capturedBase);
                 }
             }
+            // TitledBorder is mutated in place above, so invalidate the
+            // component before measuring its natural size for the new L&F.
+            box.revalidate();
         }
         // Remember the row so a runtime appearance / font change re-unifies it
         // (registered WEAKLY — see UNIFIED_ROWS; a strong row array would keep
@@ -641,6 +680,14 @@ public class ConfigurationUtils {
             } else {
                 boxes[i].setBorder(BorderFactory.createCompoundBorder(border, inner));
             }
+        }
+        // The titled border is updated in place, so setBorder() cannot
+        // invalidate the box's cached layout. Invalidate the changed
+        // components themselves so their nearest Swing validate root lays
+        // them out with the newly measured preferred height.
+        for (JComponent box : boxes) {
+            box.revalidate();
+            box.repaint();
         }
     }
 
@@ -720,17 +767,11 @@ public class ConfigurationUtils {
      * a panel rebuild. Runs on the EDT (hops to it otherwise).
      * <p>
      * The re-unify mutates each box's preferred height (its unification padding).
-     * That happens <b>after</b> {@link AppearanceModule#updateAllUIs()} has already
-     * run its revalidate ({@code revalidateAndRepaintAllFramesAndDialogs} fires the
-     * appearance listeners only <i>after</i> the refresh), so the corrected heights
-     * would otherwise never reach the actual layout: the boxes keep their
-     * pre-re-unify bounds and render a few pixels short of their new preferred
-     * height until some unrelated revalidate (a window resize) happens. To keep the
-     * rendered row exactly the height a freshly built row would have, the top-level
-     * windows that own the unified boxes are revalidated in a follow-up
-     * {@link SwingUtilities#invokeLater(Runnable)} (posted so it runs once the whole
-     * appearance pass — including any other listener that restyles the row — has
-     * settled).
+     * Since {@link TitledBorder#setBorder(Border)} changes the existing border in
+     * place, each box is explicitly revalidated after its new padding is applied.
+     * {@link AppearanceModule#updateAllUIs()} then performs its normal global
+     * revalidation after all appearance listeners have run, so the new preferred
+     * heights are used in that same appearance update.
      * <p>
      * Package-private so the unification tests can drive a re-unify without a
      * live appearance module.
@@ -742,7 +783,6 @@ public class ConfigurationUtils {
                 rows = new ArrayList<>(UNIFIED_ROWS.values());
             }
             Set<List<WeakReference<JComponent>>> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
-            Set<Window> windows = Collections.newSetFromMap(new IdentityHashMap<>());
             for (List<WeakReference<JComponent>> row : rows) {
                 if (!distinct.add(row)) {
                     continue;
@@ -767,22 +807,6 @@ public class ConfigurationUtils {
                     continue;
                 }
                 unifyTitledBoxHeights(live);
-                for (int i = 0; i < count; i++) {
-                    Window owner = SwingUtilities.getWindowAncestor(live[i]);
-                    if (owner != null) {
-                        windows.add(owner);
-                    }
-                }
-            }
-            if (!windows.isEmpty()) {
-                SwingUtilities.invokeLater(() -> {
-                    for (Window window : windows) {
-                        if (window.isDisplayable()) {
-                            window.revalidate();
-                            window.repaint();
-                        }
-                    }
-                });
             }
         };
         if (SwingUtilities.isEventDispatchThread()) {

@@ -2,6 +2,7 @@ package application.module.logging.gui;
 
 import application.api.ModuleContext;
 import application.module.appearance.AppearanceModule;
+import application.module.appearance.gui.laf.FlatLafPrefs;
 import application.module.logging.LoggingProfileRepository;
 import application.utils.gui.ComboSearchHighlightRenderer;
 import application.utils.gui.ConfigurationUtils;
@@ -40,7 +41,9 @@ import java.awt.Cursor;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.KeyboardFocusManager;
+import java.awt.Rectangle;
 import java.awt.Window;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -852,6 +855,72 @@ class ModuleLoggingProfilePanelTest {
         }
     }
 
+    @Test
+    @DisplayName("clicking an editable combo's editor closes its open popup after an L&F pass")
+    void editableComboPopupClosesWhenEditorIsClicked() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display (real popup interaction)");
+        final String[] originalLaf = new String[1];
+        onEdt(() -> {
+            originalLaf[0] = UIManager.getLookAndFeel().getClass().getName();
+            try {
+                UIManager.setLookAndFeel(new com.formdev.flatlaf.FlatDarkLaf());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        ModuleLoggingProfilePanel panel = newPanel();
+        final JFrame[] frame = new JFrame[1];
+        try {
+            onEdt(() -> {
+                frame[0] = new JFrame("editable-combo-popup");
+                frame[0].setLayout(new BorderLayout());
+                frame[0].add(panel, BorderLayout.CENTER);
+                frame[0].setSize(1000, 600);
+                frame[0].setLocation(0, 0);
+                frame[0].setVisible(true);
+                frame[0].toFront();
+                frame[0].requestFocus();
+            });
+
+            JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorAfterLabel(panel, "test.handler"));
+            onEdt(() -> {
+                panel.updateUI();
+                updateUiRecursively(panel);
+            });
+            onEdt(() -> { });
+            JTextField editor = editorTextFieldOf((JComponent) combo.getEditor().getEditorComponent());
+            assertNotNull(editor);
+            onEdt(() -> {
+                frame[0].validate();
+                editor.scrollRectToVisible(editor.getBounds());
+            });
+            assertTrue(editor.isShowing(), "the editable text component is visible before clicking");
+            assertTrue(editor.getWidth() > 10, "the editable text component has a clickable width");
+            onEdt(combo::showPopup);
+            AtomicReference<Boolean> popupVisible = new AtomicReference<>();
+            onEdt(() -> popupVisible.set(combo.isPopupVisible()));
+            assertTrue(popupVisible.get(), "the combo popup is open before the editor click");
+
+            onEdt(() -> editor.dispatchEvent(new java.awt.event.MouseEvent(editor,
+                    java.awt.event.MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(),
+                    InputEvent.BUTTON1_DOWN_MASK, editor.getWidth() / 2, editor.getHeight() / 2,
+                    1, false, java.awt.event.MouseEvent.BUTTON1)));
+            onEdt(() -> popupVisible.set(combo.isPopupVisible()));
+            assertFalse(popupVisible.get(), "clicking the editable text area must dismiss the open dropdown");
+        } finally {
+            if (frame[0] != null) {
+                onEdt(() -> frame[0].dispose());
+            }
+            onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(originalLaf[0]);
+                } catch (Exception e) {
+                    // Best effort: the next test sets up its own L&F state.
+                }
+            });
+        }
+    }
+
     /** Recursively applies the updateUI() pass an L&F change walks the tree with. */
     private static void updateUiRecursively(JComponent component) {
         component.updateUI();
@@ -920,8 +989,9 @@ class ModuleLoggingProfilePanelTest {
                 "the log-level checkbox must be in the right column with the value input");
         assertTrue(verticalPosition(titled, levelBox) > verticalPosition(titled, valueInput),
                 "the log-level checkbox must sit below the initial-value field");
-        assertTrue(horizontalPosition(titled, levelBox) <= horizontalPosition(titled, valueInput),
-                "the log-level checkbox must be left-aligned with the initial-value field");
+        assertEquals(horizontalPosition(titled, valueInput) + valueInput.getWidth(),
+                horizontalPosition(titled, levelBox) + levelBox.getWidth(),
+                "the log-level checkbox must be right-aligned with the initial-value field");
         assertTrue(horizontalPosition(titled, valueInput) > horizontalPosition(titled, keyInput),
                 "the initial-value field must sit in the right column beside the key column");
         assertEquals(verticalPosition(titled, keyInput), verticalPosition(titled, valueInput),
@@ -1069,6 +1139,93 @@ class ModuleLoggingProfilePanelTest {
         }
     }
 
+    @Test
+    @DisplayName("the add-key columns stay fixed when toggling the log-level checkbox")
+    void addKeyColumnsStayFixedWhenTogglingValueType() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display (real layout)");
+        final String[] originalLaf = new String[1];
+        onEdt(() -> {
+            originalLaf[0] = UIManager.getLookAndFeel().getClass().getName();
+            try {
+                UIManager.setLookAndFeel(new com.formdev.flatlaf.FlatDarkLaf());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        ModuleLoggingProfilePanel panel = newPanel();
+        final JFrame[] frame = new JFrame[1];
+        onEdt(() -> {
+            frame[0] = new JFrame("add-key-columns");
+            frame[0].setLayout(new BorderLayout());
+            frame[0].add(panel, BorderLayout.CENTER);
+            frame[0].setSize(1000, 600);
+            frame[0].setVisible(true);
+        });
+        try {
+            final Rectangle[] before = new Rectangle[4];
+            onEdt(() -> {
+                Container keyInputColumn = findAddKeyInput(panel).getParent();
+                Container valueColumn = findKeyValueInput(panel).getParent().getParent();
+                before[0] = boundsIn(panel, keyInputColumn);
+                before[1] = boundsIn(panel, valueColumn);
+                before[2] = boundsIn(panel, findAddKeyInput(panel));
+                before[3] = boundsIn(panel, findKeyValueInput(panel));
+                JCheckBox levelBox = findAddKeyLevelBox(panel);
+                assertEquals(before[3].x + before[3].width,
+                        boundsIn(panel, levelBox).x + levelBox.getWidth(),
+                        "the checkbox must align with the value input's right edge");
+                levelBox.doClick();
+                frame[0].validate();
+            });
+            onEdt(() -> { });
+
+            onEdt(() -> {
+                assertTrue(findAddKeyLevelCombo(panel).isVisible(),
+                        "checking log level displays the level editor");
+                Rectangle keyColumnAfter = boundsIn(panel, findAddKeyInput(panel).getParent());
+                Rectangle valueColumnAfter = boundsIn(panel, findKeyValueInput(panel).getParent().getParent());
+                Rectangle keyInputAfter = boundsIn(panel, findAddKeyInput(panel));
+                Rectangle valueInputAfter = boundsIn(panel, findAddKeyLevelCombo(panel));
+                Rectangle levelBoxAfter = boundsIn(panel, findAddKeyLevelBox(panel));
+
+                assertEquals(before[0].x, keyColumnAfter.x, "the left column does not shift horizontally");
+                assertEquals(before[0].width, keyColumnAfter.width, "the left column width stays fixed");
+                assertEquals(before[1].x, valueColumnAfter.x, "the right column does not shift horizontally");
+                assertEquals(before[1].width, valueColumnAfter.width, "the right column width stays fixed");
+                assertEquals(before[2].x, keyInputAfter.x, "the key input does not shift horizontally");
+                assertEquals(before[2].width, keyInputAfter.width, "the key input width stays fixed");
+                assertEquals(before[3].x, valueInputAfter.x, "the value editor does not shift horizontally");
+                assertEquals(before[3].width, valueInputAfter.width, "the value editor width stays fixed");
+                assertEquals(valueInputAfter.x + valueInputAfter.width,
+                        levelBoxAfter.x + levelBoxAfter.width,
+                        "the checkbox stays right-aligned under the visible value editor");
+
+                findAddKeyLevelBox(panel).doClick();
+                frame[0].validate();
+            });
+            onEdt(() -> { });
+            onEdt(() -> {
+                assertFalse(findAddKeyLevelCombo(panel).isVisible(),
+                        "unchecking log level restores the text editor");
+                Rectangle keyColumnAfter = boundsIn(panel, findAddKeyInput(panel).getParent());
+                Rectangle valueColumnAfter = boundsIn(panel, findKeyValueInput(panel).getParent().getParent());
+                assertEquals(before[0].x, keyColumnAfter.x, "the left column stays fixed after toggling back");
+                assertEquals(before[0].width, keyColumnAfter.width, "the left column width stays fixed after toggling back");
+                assertEquals(before[1].x, valueColumnAfter.x, "the right column stays fixed after toggling back");
+                assertEquals(before[1].width, valueColumnAfter.width, "the right column width stays fixed after toggling back");
+            });
+        } finally {
+            onEdt(() -> frame[0].dispose());
+            onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(originalLaf[0]);
+                } catch (Exception e) {
+                    // Best effort: the next test sets up its own L&F state.
+                }
+            });
+        }
+    }
+
     // TEMP-MEASURE2: app conditions (stock FlatDarkLaf, default font) with the
     // vertical scroll bar forced visible (small viewport) + baseline (large).
     @Test
@@ -1153,19 +1310,19 @@ class ModuleLoggingProfilePanelTest {
     }
 
     @Test
-    @DisplayName("DIAGNOSTIC: Cobalt 2 theme — measure add-key row vs level row alignment")
-    void cobaltThemeAlignmentDiagnostic() throws Exception {
+    @DisplayName("add-key inputs stay aligned after switching to Cobalt 2")
+    void addKeyInputsStayAlignedAfterAppearanceSwitch() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display (real layout)");
         final String[] originalLaf = new String[1];
         onEdt(() -> {
             originalLaf[0] = UIManager.getLookAndFeel().getClass().getName();
             try {
-                UIManager.setLookAndFeel(new com.formdev.flatlaf.intellijthemes.FlatCobalt2IJTheme());
+                UIManager.setLookAndFeel(new com.formdev.flatlaf.FlatDarkLaf());
             } catch (Exception e) {
-                throw new AssertionError("Failed to set Cobalt 2 theme", e);
+                throw new AssertionError("Failed to set the baseline theme", e);
             }
         });
-        System.out.println("=== Cobalt 2 theme applied ===");
+        System.out.println("=== baseline theme applied ===");
         System.out.println("Panel.margin = " + UIManager.get("Panel.margin"));
         ModuleLoggingProfilePanel panel = newPanel();
         final Object[] refs = new Object[2];
@@ -1189,7 +1346,27 @@ class ModuleLoggingProfilePanelTest {
             }
             assertNotNull(refs[1], "the add-key row was laid out");
             onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(new com.formdev.flatlaf.intellijthemes.FlatCobalt2IJTheme());
+                } catch (Exception e) {
+                    throw new AssertionError("Failed to switch to Cobalt 2 theme", e);
+                }
+                FlatLafPrefs.init();
+                AppearanceModule.updateAllUIs();
+            });
+            onEdt(() -> { }); // finish the panel's deferred editor restyling
+            System.out.println("=== Cobalt 2 theme applied at runtime ===");
+            onEdt(() -> {
+                ((JFrame) refs[0]).validate();
                 panel.validate();
+                Container statusBox = findTitledContainer(panel, "Show values");
+                Container searchBox = findTitledContainer(panel, "Search");
+                assertNotNull(statusBox, "the Show values box is present");
+                assertNotNull(searchBox, "the Search box is present");
+                assertEquals(statusBox.getPreferredSize().height, searchBox.getPreferredSize().height,
+                        "the preferred heights are unified before checking the rendered bounds");
+                assertEquals(statusBox.getHeight(), searchBox.getHeight(),
+                        "Show values and Search must stay the same height after an appearance switch");
                 JTextField keyInput = findAddKeyInput(panel);
                 JTextField valueInput = findKeyValueInput(panel);
                 java.awt.Container keyValueCell = (java.awt.Container) valueInput.getParent();
@@ -1214,6 +1391,10 @@ class ModuleLoggingProfilePanelTest {
                 java.awt.Point vp = pt(panel, valueInput);
                 String vl = "ValIn: x=" + vp.x + " y=" + vp.y + " w=" + valueInput.getWidth() + " h=" + valueInput.getHeight() + " right=" + (vp.x + valueInput.getWidth()) + " insets=" + valueInput.getInsets();
                 System.out.println(vl); sb.append(vl).append("\n");
+                assertEquals(kp.y, vp.y,
+                        "the key and initial-value fields must share the same top edge under Cobalt 2");
+                assertEquals(keyInput.getHeight(), valueInput.getHeight(),
+                        "the key and initial-value fields must have the same height under Cobalt 2");
                 java.awt.Point cellP = pt(panel, keyValueCell);
                 String cl = "Cell: x=" + cellP.x + " y=" + cellP.y + " w=" + keyValueCell.getWidth() + " h=" + keyValueCell.getHeight() + " right=" + (cellP.x + keyValueCell.getWidth()) + " ins=" + keyValueCell.getInsets();
                 System.out.println(cl); sb.append(cl).append("\n");
@@ -1298,6 +1479,11 @@ class ModuleLoggingProfilePanelTest {
 
     private static java.awt.Point pt(java.awt.Container root, java.awt.Component c) {
         return javax.swing.SwingUtilities.convertPoint(c, new java.awt.Point(0, 0), root);
+    }
+
+    private static Rectangle boundsIn(Container root, Component component) {
+        java.awt.Point location = pt(root, component);
+        return new Rectangle(location.x, location.y, component.getWidth(), component.getHeight());
     }
 
     private static void collectScrolls(java.awt.Container c, java.util.List<javax.swing.JScrollPane> out) {
