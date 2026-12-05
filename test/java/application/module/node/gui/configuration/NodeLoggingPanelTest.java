@@ -894,28 +894,43 @@ class NodeLoggingPanelTest {
 
 
     @Test
-    @DisplayName("the apply dialog message is the short form: profile + target node profile, then the restart outcome")
-    void applyMessageStatesPerNodeScope() {
-        final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
-        onEdt(() -> holder[0] = new NodeLoggingPanel("zz-msg-node", () -> { }));
-        NodeLoggingPanel panel = holder[0];
+    @DisplayName("the node tab applies directly without the redundant confirmation dialog")
+    void applyAppliesDirectlyWithoutConfirmation() throws Exception {
+        // The node-tab Apply is a purely non-destructive, runtime-only push (no
+        // save, no assignment change, no restart decision) and the button tooltip
+        // already states exactly what it does — so, like the system tab, the
+        // intermediate confirmation dialog is skipped. A headless run would blow
+        // up on a JOptionPane confirmation, so reaching applyCount == 1 proves the
+        // dialog was skipped and the runtime push happened.
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String target = "zz-apply-direct-target-" + System.nanoTime();
+        int[] applyCount = { 0 };
+        try {
+            repository.create(ModuleIds.NODE, target, new Properties());
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel("zz-apply-direct-node", () -> applyCount[0]++));
+            NodeLoggingPanel panel = holder[0];
 
-        String msg = panel.nodeApplyMessage("myprofile", false);
-        assertTrue(msg.startsWith("Apply the current values of logging profile 'myprofile' to node profile 'zz-msg-node'"),
-                "the message asks for confirmation naming the profile and the bound node profile");
-        assertTrue(msg.contains("runtime only"),
-                "the message states the apply is runtime-only");
-        assertTrue(msg.contains("assignment unchanged"),
-                "the message states Apply does not change the node's assignment");
-        assertTrue(msg.contains("The node is not running"),
-                "for a non-running node the message states that the node will not be started");
-        assertTrue(msg.contains("the change will not take effect until the node is started"),
-                "the message states when the change takes effect");
+            // An UNAPPLIED selection makes Apply meaningful (the enabled-state
+            // rule): the virtual (default) entry is the applied baseline while
+            // nothing is assigned, so select a real profile instead.
+            onEdt(() -> panel.getProfileCombo().setSelectedItem(target));
+            JButton apply = findButtonByTooltip(panel, "Apply<br>");
+            assertNotNull(apply, "the Apply button is present");
+            assertTrue(apply.isEnabled(), "Apply is enabled for an unapplied selection");
 
-        String defMsg = panel.nodeApplyMessage(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY, true);
-        assertTrue(defMsg.startsWith("Apply the current values of logging profile '"
-                        + ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY + "' to node profile 'zz-msg-node'"),
-                "the 'Default' message uses the same short form");
+            onEdt(apply::doClick);
+            assertEquals(1, applyCount[0], "Apply applied directly without an intermediate confirmation");
+            // A second Apply is likewise direct (no dialog accumulates).
+            onEdt(apply::doClick);
+            assertEquals(2, applyCount[0], "every Apply pushes the runtime state directly");
+        } finally {
+            try {
+                repository.delete(ModuleIds.NODE, target);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
     }
 
     @Test

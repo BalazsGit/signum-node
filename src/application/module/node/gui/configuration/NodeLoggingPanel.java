@@ -4,8 +4,6 @@ import application.module.appearance.AppearanceDefaults;
 import application.module.logging.gui.ModuleLoggingProfilePanel;
 import application.module.logging.LoggingAssignmentStore;
 import application.module.logging.LoggingProfileRepository;
-import application.module.node.NodeModule;
-import application.module.node.Signum;
 import application.module.node.logging.NodeLoggingProvider;
 import application.module.node.logging.NodeLoggingStateResolver;
 import application.utils.config.ModuleIds;
@@ -334,13 +332,12 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         // at runtime (no restart — the node context is reconfigured in place)
         // WITHOUT saving and WITHOUT changing the assignment, and set the applied
         // baseline to those pushed values (the rows re-color). The assignment itself
-        // is changed ONLY by the profile menu's check icon.
-        // (The core already showed the confirmation.)
+        // is changed ONLY by the profile menu's check icon. The Apply is a purely
+        // non-destructive, runtime-only push and the button tooltip already states
+        // exactly what it does, so skip the redundant confirmation dialog and apply
+        // directly (the system tab's convention).
         if (applyAction != null) {
-            // The confirmation dialog must name the NODE PROFILE (not the module) and state
-            // explicitly what pressing Yes will do — the core's module-centric default
-            // message is misleading on this tab.
-            setApplyConfirmationProvider((profileName, isDefault) -> nodeApplyMessage(profileName, isDefault));
+            setApplyConfirmationDisabled(true);
             setApplyHook(this::applyLoggingProfile);
         }
 
@@ -449,31 +446,6 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
     }
 
     /**
-     * The node-tab Apply confirmation message — the short form: it asks for confirmation
-     * naming the profile and the target node profile, then states the apply outcome
-     * (P2.4: a running node is reconfigured in place — no restart; a stopped node is NOT
-     * started and picks the change up on its next start). The per-node scope details (other
-     * node profiles untouched, the new-node default rule) live in the Apply button tooltip and
-     * the node help text instead of bloating the dialog.
-     *
-     * @param profileName the profile name being applied (the default entry included)
-     * @param isDefault   whether the default entry is applied; kept for
-     *                    {@link ModuleLoggingProfilePanel.ApplyConfirmationProvider}
-     *                    compatibility — the short message no longer special-cases it
-     * @return the confirmation dialog message
-     */
-    String nodeApplyMessage(String profileName, boolean isDefault) {
-        boolean bound = nodeProfileName != null && !nodeProfileName.isBlank();
-        String target = bound ? "node profile '" + nodeProfileName + "'" : "the node";
-        return "Apply the current values of logging profile '" + profileName + "' to " + target
-                + " (runtime only - not saved, assignment unchanged)?\n\n"
-                + (isBoundNodeRunning()
-                        ? "The running node applies the change immediately — no restart is needed."
-                        : "The node is not running, so it will not be started and the change will not "
-                        + "take effect until the node is started.");
-    }
-
-    /**
      * Records the just-applied profile as the <b>per-node</b> assignment for the bound node
      * profile in the SSOT ({@code conf/node/profiles.json}). The default entry (the reserved
      * on-disk {@code default} profile or the virtual "Default" string — see
@@ -499,36 +471,6 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             LOGGER.warn("Failed to record per-node logging assignment for node profile '{}': {}",
                     nodeProfileName, e.getMessage());
         }
-    }
-
-    /**
-     * The bound node profile's node, or {@code null} when not bound / unresolvable.
-     * Read live when Apply is confirmed so the dialog can state exactly what pressing Yes
-     * will do. Defensive: any failure (e.g. the node module is not initialized in tests)
-     * yields {@code null}.
-     */
-    private Signum boundNode() {
-        if (nodeProfileName == null || nodeProfileName.isBlank()) {
-            return null;
-        }
-        try {
-            return NodeModule.getInstance().get(nodeProfileName);
-        } catch (Exception e) {
-            LOGGER.debug("Could not resolve node profile '{}': {}", nodeProfileName, e.getMessage());
-            return null;
-        }
-    }
-
-    /** Whether the bound node is currently RUNNING. */
-    private boolean isBoundNodeRunning() {
-        Signum node = boundNode();
-        return node != null && node.getState() == Signum.State.RUNNING;
-    }
-
-    /** Whether the bound node is currently paused by the user. */
-    private boolean isBoundNodePaused() {
-        Signum node = boundNode();
-        return node != null && node.getOperatingState() == Signum.OperatingState.PAUSED_USER;
     }
 
     /**
