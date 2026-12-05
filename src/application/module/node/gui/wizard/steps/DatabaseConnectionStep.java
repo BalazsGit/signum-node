@@ -112,6 +112,8 @@ public class DatabaseConnectionStep implements WizardStep {
      * only while a SQLite profile is selected (linked mode with an entry).
      */
     private JButton sqliteConfigBtn;
+    /** The vertical separation between the step's sections — identical for every gap. */
+    private static final int SECTION_GAP = 8;
 
     public DatabaseConnectionStep() {
         // Top-anchored root: the dialog stretches every step to the full height — a
@@ -209,6 +211,9 @@ public class DatabaseConnectionStep implements WizardStep {
         linkedC.fill = GridBagConstraints.HORIZONTAL;
         linkedRow.add(Box.createHorizontalGlue(), linkedC);
         content.add(linkedRow);
+        // The equal section gap: separates the radio selector block from the
+        // input fields (and matches the gap above the settings gear).
+        content.add(Box.createVerticalStrut(SECTION_GAP));
 
         jdbcPanel = new JdbcConfigurationPanel(null, this::updateSqliteConfigBtnVisibility, this::syncLinkedCheck);
         jdbcPanel.setAlignmentX(0f);
@@ -232,6 +237,9 @@ public class DatabaseConnectionStep implements WizardStep {
         testRow.add(testButton);
         testRow.add(statusLabel);
         content.add(testRow);
+        // The equal section gap above the settings gear (same size as the gap
+        // between the radio selector block and the input fields).
+        content.add(Box.createVerticalStrut(SECTION_GAP));
 
         // The settings / configurations gear at the bottom of the step — the same
         // icon button the node configuration page uses (FontAwesome cogs, the
