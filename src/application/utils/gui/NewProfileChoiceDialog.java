@@ -16,16 +16,14 @@ import java.awt.FlowLayout;
 import java.awt.Window;
 
 /**
- * The shared modal <b>New Profile</b> choice dialog: a single "New Profile"
- * entry point offering the creation paths as selectable options plus the
- * accept / cancel buttons for the selected one.
+ * The shared modal <b>New Profile</b> choice dialog for hosts that offer both
+ * the setup wizard and empty-profile creation.
  *
  * <p>The dialog shows a large New Profile icon in the corner (the same glyph
- * the profile toolbars use, at double the toolbar icon size) and the offered
- * options as radio entries — <b>Launch Setup Wizard</b> (the guided node
- * setup flow, offered by hosts that own one, e.g. the node profile window and
- * the node panel's "+" button) and <b>New Empty Profile</b> (a profile
- * pre-filled with the application default values). Confirming with
+ * the profile toolbars use, at double the toolbar icon size) and the two
+ * creation options as radio entries — <b>Launch Setup Wizard</b> (the guided
+ * node setup flow) and <b>New Empty Profile</b> (a profile pre-filled with
+ * the application default values). Confirming with
  * {@code OK} returns the selected {@link Choice}; {@code Cancel} (or closing
  * the window) returns {@code null}.</p>
  */
@@ -35,7 +33,7 @@ public final class NewProfileChoiceDialog {
     public enum Choice {
         /** The guided setup wizard (step by step: database, connection, node settings). */
         WIZARD,
-        /** A new empty profile pre-filled with the application default values (zero overrides). */
+        /** A new empty profile pre-filled with the application default values. */
         EMPTY
     }
 
@@ -49,36 +47,28 @@ public final class NewProfileChoiceDialog {
     /**
      * Shows the modal New Profile choice dialog owned by the given parent.
      *
-     * @param parent       the parent component (its owner window is used for modality;
-     *                     may be {@code null} for a root-level dialog)
-     * @param offerWizard  {@code true} to offer the <b>Launch Setup Wizard</b> option
-     *                     (hosts that own a setup wizard); {@code false} to offer the
-     *                     <b>New Empty Profile</b> option only
-     * @return the selected {@link Choice} when the user accepted, or {@code null}
-     *         when the user cancelled (or closed the window)
+     * @param parent the parent component (may be {@code null})
+     * @return the selected {@link Choice} when accepted, or {@code null} when cancelled
      */
-    public static Choice show(Component parent, boolean offerWizard) {
-        return show(parent, offerWizard,
-                "Launch Setup Wizard",
+    public static Choice show(Component parent) {
+        return show(parent, "Launch Setup Wizard",
                 "Guided step-by-step setup: choose the database, the connection and the node settings.");
     }
 
     /**
      * Shows the shared choice dialog with host-specific wizard copy.
      *
-     * @param parent        the parent component
-     * @param offerWizard   whether to include a wizard creation option
-     * @param wizardLabel   the wizard radio-option label
-     * @param wizardDetail  the wizard radio-option description
+     * @param parent       the parent component
+     * @param wizardLabel  the wizard radio-option label
+     * @param wizardDetail the wizard radio-option description
      * @return the selected choice, or {@code null} if cancelled
      */
-    public static Choice show(Component parent, boolean offerWizard,
-            String wizardLabel, String wizardDetail) {
+    public static Choice show(Component parent, String wizardLabel, String wizardDetail) {
         final Choice[] result = { null };
         JDialog dialog = new JDialog(ownerOf(parent), TITLE, java.awt.Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setResizable(false);
         dialog.getContentPane().setLayout(new BoxLayout(dialog.getContentPane(), BoxLayout.Y_AXIS));
-        dialog.getContentPane().add(buildContent(offerWizard, wizardLabel, wizardDetail, result));
+        dialog.getContentPane().add(buildContent(wizardLabel, wizardDetail, result));
         dialog.pack();
         dialog.setLocationRelativeTo(parent);
         dialog.setVisible(true);
@@ -93,12 +83,12 @@ public final class NewProfileChoiceDialog {
      * OK records the selected {@link Choice} into {@code result[0]} and
      * closes the dialog; Cancel (or the window close) leaves it null.
      */
-    static Component buildContent(boolean offerWizard, Choice[] result) {
-        return buildContent(offerWizard, "Launch Setup Wizard",
+    static Component buildContent(Choice[] result) {
+        return buildContent("Launch Setup Wizard",
                 "Guided step-by-step setup: choose the database, the connection and the node settings.", result);
     }
 
-    static Component buildContent(boolean offerWizard, String wizardLabel, String wizardDetail, Choice[] result) {
+    static Component buildContent(String wizardLabel, String wizardDetail, Choice[] result) {
         JPanel content = new JPanel();
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
         content.setOpaque(false);
@@ -128,16 +118,13 @@ public final class NewProfileChoiceDialog {
 
         final Choice[] selectedChoice = { null };
         javax.swing.ButtonGroup group = new javax.swing.ButtonGroup();
-        JRadioButton first = null;
-        if (offerWizard) {
-            first = addOption(content, group, Choice.WIZARD, selectedChoice,
-                    wizardLabel, wizardDetail);
-        }
-        JRadioButton empty = addOption(content, group, Choice.EMPTY, selectedChoice,
+        JRadioButton first = addOption(content, group, Choice.WIZARD, selectedChoice,
+                wizardLabel, wizardDetail);
+        addOption(content, group, Choice.EMPTY, selectedChoice,
                 "New Empty Profile",
-                "Create a profile pre-filled with the application default values (zero overrides).");
-        (first != null ? first : empty).setSelected(true);
-        selectedChoice[0] = (Choice) (first != null ? first : empty).getClientProperty("choice");
+                "Create a profile pre-filled with the application default values.");
+        first.setSelected(true);
+        selectedChoice[0] = (Choice) first.getClientProperty("choice");
 
         content.add(Box.createVerticalStrut(8));
 

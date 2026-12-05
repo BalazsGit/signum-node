@@ -18,7 +18,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.IconFontCache;
-import application.utils.gui.NewProfileChoiceDialog;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.ProfileCopyDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
@@ -3748,18 +3748,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
     // ── CRUD actions ───────────────────────────────────────────────────
 
     private void createNewProfile() {
-        // The shared New Profile choice dialog (no setup wizard here — module
-        // logging profiles are created as empty, default-initialized profiles).
-        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this, false);
-        if (choice != NewProfileChoiceDialog.Choice.EMPTY) {
-            return;
-        }
-        Object input = JOptionPane.showInputDialog(this, "New profile name:", "New Empty Profile",
-                JOptionPane.PLAIN_MESSAGE, null, null, "my-profile");
+        String input = NewProfileNameDialog.show(this, "my-profile");
         if (input == null) {
             return;
         }
-        String name = input.toString().trim();
+        String name = input.trim();
         if (name.isEmpty() || LoggingProfileRepository.RESERVED_PROFILE_NAME.equals(name)) {
             return;
         }

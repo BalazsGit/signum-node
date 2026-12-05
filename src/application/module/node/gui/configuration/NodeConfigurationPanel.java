@@ -2403,7 +2403,7 @@ public class NodeConfigurationPanel extends JPanel {
                     "New Profile", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this, true);
+        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this);
         if (choice != null) {
             newProfileHandler.accept(choice);
         }
@@ -2472,11 +2472,16 @@ public class NodeConfigurationPanel extends JPanel {
         int choice = DialogUtils.confirm(this,
                 DialogUtils.actionIcon(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied()),
                 "Apply Configuration",
-                "Apply the saved configuration of profile '" + name + "'? It will restart the node.",
+                applyConfirmationMessage(name),
                 JOptionPane.YES_NO_OPTION, null, null);
         if (choice == JOptionPane.YES_OPTION) {
             applySavedChanges();
         }
+    }
+
+    static String applyConfirmationMessage(String profileName) {
+        return "Apply the saved configuration for profile '" + profileName + "'?\n\n"
+                + "The node will restart to apply the changes.";
     }
 
     /**
@@ -3356,14 +3361,11 @@ public class NodeConfigurationPanel extends JPanel {
     }
 
     /**
-     * Whether the loaded profile is a read-only system template (the {@code node}
-     * or {@code node-default} profile) — the one that cannot be saved, renamed,
-     * deleted or reset.
+     * Whether the loaded profile is the read-only {@code node-default} reference
+     * template. File-backed profiles, including one named {@code node}, are editable.
      */
     private boolean isReadOnlyProfile() {
-        String selected = loadedProfileName;
-        return Signum.NODE_SUBFOLDER.equals(selected)
-                || (Signum.NODE_SUBFOLDER + "-default").equals(selected);
+        return Signum.DEFAULT_PROPERTIES_NAME.equals(loadedProfileName);
     }
 
     /**

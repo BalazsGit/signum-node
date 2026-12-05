@@ -16,6 +16,7 @@ import application.utils.gui.GuiFontManager;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ProfileCopyDialog;
 import application.utils.io.PathUtils;
 
@@ -694,8 +695,7 @@ public class AppearancePanel extends JPanel {
 
     private void createNewProfile() {
         checkUnsavedChangesAndProceed(false, () -> { // allowKeepUnsaved = false
-            String name = (String) JOptionPane.showInputDialog(this, "Enter new profile name:", "New Profile",
-                    JOptionPane.PLAIN_MESSAGE, null, null, "");
+            String name = NewProfileNameDialog.show(this, "");
             if (name == null || name.trim().isEmpty())
                 return;
             String profileName = name.trim();

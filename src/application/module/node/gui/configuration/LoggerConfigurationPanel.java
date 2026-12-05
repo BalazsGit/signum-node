@@ -31,6 +31,7 @@ import application.utils.gui.GuiFontManager;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.io.PathUtils;
 
@@ -928,8 +929,7 @@ public class LoggerConfigurationPanel extends JPanel {
 
     private void createNewProfile() {
         checkUnsavedChangesAndProceed(() -> {
-            String name = (String) JOptionPane.showInputDialog(this, "Enter new profile name:", "New Profile",
-                    JOptionPane.PLAIN_MESSAGE, null, null, "");
+            String name = NewProfileNameDialog.show(this, "");
             if (name == null || name.trim().isEmpty()
                     || ReservedNames.isLoggingReservedName(name.trim().toLowerCase()))
                 return;

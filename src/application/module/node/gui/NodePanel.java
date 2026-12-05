@@ -15,6 +15,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.NewProfileChoiceDialog;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.TabUtils;
 import org.slf4j.Logger;
@@ -634,7 +635,7 @@ public class NodePanel extends JPanel  {
      * path), with the accept / cancel buttons for the selected one.
      */
     private void showNewProfileMenu() {
-        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this, true);
+        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this);
         if (choice == NewProfileChoiceDialog.Choice.WIZARD) {
             openSetupWizard();
         } else if (choice == NewProfileChoiceDialog.Choice.EMPTY) {
@@ -652,9 +653,7 @@ public class NodePanel extends JPanel  {
         java.awt.Window parent = SwingUtilities.windowForComponent(this);
         java.util.Set<String> taken = new java.util.HashSet<>(NodeProfileRepository.listProfiles());
         String suggested = ProfileNameSuggester.nextAvailableName("node", taken);
-        String input = (String) javax.swing.JOptionPane.showInputDialog(parent,
-                "Enter the new profile name:", "New Empty Default Profile",
-                javax.swing.JOptionPane.PLAIN_MESSAGE, null, null, suggested);
+        String input = NewProfileNameDialog.show(parent, suggested);
         String name = input == null ? "" : input.trim();
         if (name.isEmpty()) {
             return; // cancelled

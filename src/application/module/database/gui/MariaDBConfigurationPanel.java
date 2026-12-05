@@ -14,6 +14,7 @@ import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
@@ -343,16 +344,9 @@ public class MariaDBConfigurationPanel extends JPanel implements DatabaseEngineP
     }
 
     private String promptForNewProfileName(String suggestedName) {
-        JTextField nameField = new JTextField(suggestedName != null ? suggestedName : "");
-        JPanel panel = new JPanel(new MigLayout("wrap 1, fillx, insets 0", "[grow]", "[]5[]"));
-        panel.add(new JLabel("Enter a name for the new profile:"));
-        panel.add(nameField, "growx");
-
-        int result = JOptionPane.showConfirmDialog(this, panel, "Create New Profile",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-
-        if (result == JOptionPane.OK_OPTION) {
-            String enteredName = nameField.getText().trim();
+        String input = NewProfileNameDialog.show(this, suggestedName != null ? suggestedName : "");
+        if (input != null) {
+            String enteredName = input.trim();
             if (enteredName.isEmpty()) {
                 JOptionPane.showMessageDialog(this, "Profile name cannot be empty.", "Error",
                         JOptionPane.ERROR_MESSAGE);

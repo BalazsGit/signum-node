@@ -24,6 +24,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -1179,7 +1180,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     }
 
     private void createNewProfile() {
-        String n = JOptionPane.showInputDialog(this, "Profile Name:", "New Profile", JOptionPane.QUESTION_MESSAGE);
+        String n = NewProfileNameDialog.show(this, "");
         if (n != null && !n.isEmpty()) {
             try {
                 Path p = getProfilePath(n);
