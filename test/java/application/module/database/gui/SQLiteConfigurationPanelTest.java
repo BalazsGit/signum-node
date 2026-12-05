@@ -6,12 +6,15 @@ import application.module.node.props.Props;
 import application.utils.config.ModuleIds;
 import application.utils.config.PropertiesProfileLoader;
 import application.utils.gui.GuiColors;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.TableUtils;
+import org.mockito.MockedStatic;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.SwingUtilities;
+import javax.swing.JButton;
 import javax.swing.JTabbedPane;
 import javax.swing.JComponent;
 import javax.swing.JTable;
@@ -47,7 +50,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 
 @DisplayName("SQLite profile configuration")
 class SQLiteConfigurationPanelTest {
@@ -1796,6 +1802,148 @@ class SQLiteConfigurationPanelTest {
             }
         }
         return rows;
+    }
+
+    @Test
+    @DisplayName("the profile toolbar carries the row-end help info button")
+    void toolbarCarriesTheHelpInfoButton() throws Exception {
+        IconFontSwing.register(FontAwesome.getIconFont());
+        AtomicReference<SQLiteConfigurationPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new SQLiteConfigurationPanel()));
+        Field helpField = SQLiteConfigurationPanel.class.getDeclaredField("helpButton");
+        helpField.setAccessible(true);
+        JButton helpButton = (JButton) helpField.get(panel.get());
+        assertNotNull(helpButton, "the profile toolbar must carry the row-end help button");
+        assertTrue(helpButton.isEnabled());
+        assertNotNull(helpButton.getIcon(), "the help button must carry the QUESTION_CIRCLE icon");
+        assertNotNull(helpButton.getToolTipText());
+    }
+
+    @Test
+    @DisplayName("the profile selector colours the applied and loaded profile states")
+    void selectedProfileComboColorFollowsAppliedAndLoadedState() throws Exception {
+        IconFontSwing.register(FontAwesome.getIconFont());
+        AtomicReference<SQLiteConfigurationPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new SQLiteConfigurationPanel()));
+        SQLiteConfigurationPanel p = panel.get();
+        JComboBox<String> combo = comboField(p);
+        // The real conf folder may leak a pre-selected profile into the combo;
+        // start from a deterministic empty selection.
+        SwingUtilities.invokeAndWait(combo::removeAllItems);
+        // No selection yet: the collapsed value keeps the L&F default colour.
+        invokeColorMethod(p);
+        assertEquals(UIManager.getColor("ComboBox.foreground"), combo.getForeground());
+
+        Field runningField = SQLiteConfigurationPanel.class.getDeclaredField("runningProfileName");
+        runningField.setAccessible(true);
+        Field loadedField = SQLiteConfigurationPanel.class.getDeclaredField("loadedProfileName");
+        loadedField.setAccessible(true);
+        runningField.set(p, "running");
+        loadedField.set(p, "loaded");
+
+        SwingUtilities.invokeAndWait(() -> {
+            combo.addItem("running");
+            combo.addItem("loaded");
+            combo.addItem("other");
+            combo.setSelectedItem("running");
+        });
+        assertEquals(GuiColors.getApplied(), combo.getForeground(),
+                "the applied profile must colour the collapsed selector");
+        SwingUtilities.invokeAndWait(() -> combo.setSelectedItem("loaded"));
+        assertEquals(GuiColors.getSelected(), combo.getForeground(),
+                "the loaded (non-running) profile must colour the collapsed selector");
+        // A selection that is neither running nor loaded falls back to the L&F default.
+        runningField.set(p, "running");
+        loadedField.set(p, "somewhere-else");
+        invokeColorMethod(p);
+        assertEquals(UIManager.getColor("ComboBox.foreground"), combo.getForeground());
+    }
+
+    @Test
+    @DisplayName("Save As writes the editor settings to a new profile and selects it")
+    void saveAsWritesEditorSettingsToANewProfile() throws Exception {
+        IconFontSwing.register(FontAwesome.getIconFont());
+        String name = "test_sqlite_saveas_" + System.nanoTime();
+        AtomicReference<SQLiteConfigurationPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new SQLiteConfigurationPanel()));
+        // A selected (loaded) profile is the precondition of Save As.
+        String created = panel.get().createEmptyProfile(name);
+        createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", created)
+                .toAbsolutePath().normalize();
+        JComboBox<String> combo = comboField(panel.get());
+        SwingUtilities.invokeAndWait(() -> combo.setSelectedItem(name));
+
+        String saveAsName = created + "_copy";
+        Path saveAsProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", saveAsName)
+                .toAbsolutePath().normalize();
+        // The static mock is thread-local: create, use and close it on the EDT
+        // thread that runs saveAsProfile.
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<NewProfileNameDialog> dialog = mockStatic(NewProfileNameDialog.class)) {
+                dialog.when(() -> NewProfileNameDialog.show(any(), anyString())).thenReturn(saveAsName);
+                Method saveAs = SQLiteConfigurationPanel.class.getDeclaredMethod("saveAsProfile");
+                saveAs.setAccessible(true);
+                saveAs.invoke(panel.get());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        assertTrue(Files.isRegularFile(saveAsProfile.resolve("profile.json")),
+                "Save As must persist the new profile");
+        assertEquals(saveAsName, combo.getSelectedItem(),
+                "Save As must select the new profile");
+    }
+
+    @Test
+    @DisplayName("Reset to Saved restores the on-disk editor values")
+    void resetSavedRestoresTheOnDiskEditorValues() throws Exception {
+        IconFontSwing.register(FontAwesome.getIconFont());
+        String name = "test_sqlite_reset_saved_" + System.nanoTime();
+        AtomicReference<SQLiteConfigurationPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new SQLiteConfigurationPanel()));
+        String created = panel.get().createEmptyProfile(name);
+        createdProfile = Path.of(DatabaseConfigurationUtils.DATABASE_BASE_DIR, "SQLite", created)
+                .toAbsolutePath().normalize();
+        JComboBox<String> combo = comboField(panel.get());
+        SwingUtilities.invokeAndWait(() -> combo.setSelectedItem(name));
+
+        // Edit the journal-mode select in the editor (unsaved), then reset.
+        JComboBox<?> editorCombo = (JComboBox<?>) editorComponents(panel.get())
+                .get(SQLiteProfile.CFG_JOURNAL_MODE);
+        SwingUtilities.invokeAndWait(() -> editorCombo.setSelectedItem("DELETE"));
+        Method resetSaved = SQLiteConfigurationPanel.class.getDeclaredMethod("resetFromSaved");
+        resetSaved.setAccessible(true);
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                resetSaved.invoke(panel.get());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        JComboBox<?> reloaded = (JComboBox<?>) editorComponents(panel.get())
+                .get(SQLiteProfile.CFG_JOURNAL_MODE);
+        assertEquals(SQLiteProfile.DEFAULTS.get(SQLiteProfile.CFG_JOURNAL_MODE),
+                reloaded.getSelectedItem(),
+                "Reset to Saved must restore the saved on-disk value");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, JComponent> editorComponents(SQLiteConfigurationPanel panel) throws Exception {
+        Field f = SQLiteConfigurationPanel.class.getDeclaredField("propertyComponents");
+        f.setAccessible(true);
+        return (Map<String, JComponent>) f.get(panel);
+    }
+
+    private static JComboBox<String> comboField(SQLiteConfigurationPanel panel) throws Exception {
+        Field f = SQLiteConfigurationPanel.class.getDeclaredField("profileComboBox");
+        f.setAccessible(true);
+        return (JComboBox<String>) f.get(panel);
+    }
+
+    private static void invokeColorMethod(SQLiteConfigurationPanel panel) throws Exception {
+        Method m = SQLiteConfigurationPanel.class.getDeclaredMethod("updateProfileComboBoxColor");
+        m.setAccessible(true);
+        m.invoke(panel);
     }
 
     private static void deleteRecursively(Path root) throws IOException {

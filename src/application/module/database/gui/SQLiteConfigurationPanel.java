@@ -13,12 +13,15 @@ import application.module.node.gui.wizard.SqliteDatabaseProfileWizard;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ComboSearchHighlightRenderer;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.DialogUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.LeftFlowLayout;
 import application.utils.gui.NewProfileChoiceDialog;
+import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
@@ -92,6 +95,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private JComboBox<String> profileComboBox;
     private JButton newProfileBtn, renameProfileBtn, deleteProfileBtn, refreshProfilesBtn;
     private JButton saveProfileBtn, resetToDefaultBtn;
+    private JButton saveAsBtn, resetSavedBtn;
+    private JButton helpButton;
     private JLabel pathLabel;
     private JPanel searchResultsPanel;
     private JPanel settingsContentPanel;
@@ -156,6 +161,24 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         newProfileBtn.addActionListener(e -> createNewProfile());
         toolbarRow.add(newProfileBtn);
 
+        // The baseline reset buttons sit right after the "New" one (the
+        // appearance / module logging toolbar order): each restores the editor
+        // from one specific baseline (hardcoded defaults / saved on-disk). The
+        // disk glyph in the saved state color is styled below.
+        resetToDefaultBtn = new JButton();
+        resetToDefaultBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Defaults<br><br>Copies the hardcoded default values into the current editor "
+                        + "(unsaved). Press Save to persist."));
+        resetToDefaultBtn.addActionListener(e -> resetToDefaults());
+        toolbarRow.add(resetToDefaultBtn);
+
+        resetSavedBtn = new JButton();
+        resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Restores the editor from the selected profile's saved (on-disk) "
+                        + "content, discarding unsaved changes. Does not save — only resets the editor."));
+        resetSavedBtn.addActionListener(e -> resetFromSaved());
+        toolbarRow.add(resetSavedBtn);
+
         renameProfileBtn = new JButton();
         renameProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip("Rename Profile"));
         renameProfileBtn.addActionListener(e -> renameProfile((String) profileComboBox.getSelectedItem()));
@@ -167,12 +190,14 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         saveProfileBtn.addActionListener(e -> saveConfigurationToProfile());
         toolbarRow.add(saveProfileBtn);
 
-        resetToDefaultBtn = new JButton();
-        resetToDefaultBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Reset to Defaults<br><br>Copies the hardcoded default values into the current editor "
-                        + "(unsaved). Press Save to persist."));
-        resetToDefaultBtn.addActionListener(e -> resetToDefaults());
-        toolbarRow.add(resetToDefaultBtn);
+        // Save As (the appearance module's pattern): saves the current editor
+        // settings to a NEW profile and selects it. Grouped immediately after
+        // Save (both are save-family actions; Save is the primary).
+        saveAsBtn = new JButton();
+        saveAsBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Save As<br><br>Saves the current editor settings to a NEW profile, and selects the new profile."));
+        saveAsBtn.addActionListener(e -> saveAsProfile());
+        toolbarRow.add(saveAsBtn);
 
         refreshProfilesBtn = new JButton();
         refreshProfilesBtn.setToolTipText(ConfigurationUtils.profileTooltip(
@@ -184,6 +209,15 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         deleteProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip("Delete Profile"));
         deleteProfileBtn.addActionListener(e -> deleteProfile((String) profileComboBox.getSelectedItem()));
         toolbarRow.add(deleteProfileBtn);
+
+        // The row-end info icon: the shared QUESTION_CIRCLE help template the
+        // module logging / node profile toolbars use (plain button, styled with
+        // the profile-action icon catalog, opening the structured help dialog).
+        helpButton = new JButton();
+        helpButton.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Help<br><br>Explains SQLite database profiles, the profile-list cues, and the toolbar actions."));
+        helpButton.addActionListener(e -> showProfileHelp());
+        toolbarRow.add(helpButton);
 
         // The profile selector at the row's RIGHT end (after the buttons).
         profileComboBox = new JComboBox<>();
@@ -200,7 +234,16 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         // One glyph per action, sized / spaced / wrapped exactly like the module
         // logging panel's profile toolbar (the shared profile-action icon catalog).
         ConfigurationUtils.configureProfileToolbar(newProfileBtn, saveProfileBtn, null,
-                renameProfileBtn, deleteProfileBtn, null, refreshProfilesBtn, resetToDefaultBtn, null, null);
+                renameProfileBtn, deleteProfileBtn, null, refreshProfilesBtn, resetToDefaultBtn, null,
+                saveAsBtn);
+        // The row-end "?" carries the same flat glyph / size as the module
+        // logging toolbar's help button (the shared template).
+        ConfigurationUtils.styleProfileIconButton(helpButton, FontAwesome.QUESTION_CIRCLE,
+                GuiColors.getButtonIcon(), GuiConstants.getToolBarIconSize());
+        // The "Reset to Saved" baseline reset carries the saved state color with
+        // the disk glyph (the appearance / module logging pattern).
+        ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
 
         JScrollPane profileScroll = ConfigurationUtils.wrapProfileToolbarRow(toolbarRow);
 
@@ -218,6 +261,12 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         showValuesPanel.setChangeListener(button -> filterProperties(searchField.getText(), false));
         showUnsavedBox = showValuesPanel.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         showSavedBox = showValuesPanel.addCheckbox("Saved", GuiColors.getSaved(), true);
+        // Keep the value-state explanations in the Show values help, not the
+        // general profile help (the logging module's pattern).
+        JButton colorHelpBtn = new HelpButton();
+        colorHelpBtn.setToolTipText("Show values information");
+        colorHelpBtn.addActionListener(e -> showColorLegendHelp());
+        showValuesPanel.add(colorHelpBtn);
 
         // The same responsive toolbar scroll wrapper the node/logging panels use:
         // a left-flow strip of height-unified boxes, 10px left / 5px right margin,
@@ -310,6 +359,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         refreshSettingsUI();
         updateUIFromData();
         updateProfileButtonsUI();
+        updateProfileComboBoxColor();
     }
 
     private void refreshSettingsUI() {
@@ -972,11 +1022,10 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     }
 
     private void createNewProfile() {
-        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this, true,
+        NewProfileChoiceDialog.Choice choice = NewProfileChoiceDialog.show(this,
                 "Launch SQLite Database Wizard",
                 "Create a new SQLite database, or add a new database file to an existing one, or create "
-                        + "an empty profile. To add a file to an existing profile you can also use the + button "
-                        + "below its Database File field.");
+                        + "an empty profile.");
         if (choice == null) {
             return;
         }
@@ -989,9 +1038,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
             return;
         }
 
-        String name = (String) JOptionPane.showInputDialog(this,
-                "Enter the new SQLite database profile name:", "New Empty Profile",
-                JOptionPane.PLAIN_MESSAGE, null, null, "my-profile");
+        String name = NewProfileNameDialog.show(this, "my-profile");
         if (name == null) {
             return;
         }
@@ -1045,6 +1092,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         this.runningProfileName = sel;
         this.activeProfileName = sel;
         profileComboBox.repaint();
+        updateProfileComboBoxColor();
     }
 
     private void renameProfile(String old) {
@@ -1224,6 +1272,98 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
             loadProfileInternal(loadedProfileName);
         }
         updateProfileButtonsUI();
+        updateProfileComboBoxColor();
+    }
+
+    /**
+     * Colours the collapsed profile selector by state, the same way the other
+     * database engine tabs do: the applied colour while the selection is the
+     * applied (running) profile, the selected colour while it is the loaded
+     * editor profile, and the Look-and-Feel default otherwise.
+     */
+    private void updateProfileComboBoxColor() {
+        ConfigurationUtils.updateProfileComboBoxColor(profileComboBox, runningProfileName, loadedProfileName);
+    }
+
+    private void showProfileHelp() {
+        JPanel content = HelpDialog.profileContent("SQLite Profiles",
+                "Use the profile toolbar to create, rename, delete, reload, or refresh SQLite profiles.");
+        // Keep this list in the same order as the icon toolbar, and use each
+        // button's installed glyph so the help cannot drift from the UI (the
+        // appearance module's pattern).
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
+                        "Creates a new SQLite database profile (setup wizard or empty)."),
+                new HelpDialog.ActionItem(resetToDefaultBtn.getIcon(), "Reset to Defaults",
+                        "Restores the editor to the hardcoded defaults (unsaved)."),
+                new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
+                        "Restores the editor from the selected profile's saved on-disk content."),
+                new HelpDialog.ActionItem(renameProfileBtn.getIcon(), "Rename Profile",
+                        "Renames the selected profile."),
+                new HelpDialog.ActionItem(saveProfileBtn.getIcon(), "Save Profile",
+                        "Saves the current editor settings to the selected profile."),
+                new HelpDialog.ActionItem(saveAsBtn.getIcon(), "Save As",
+                        "Saves the current editor settings to a NEW profile."),
+                new HelpDialog.ActionItem(refreshProfilesBtn.getIcon(), "Refresh",
+                        "Re-scans profiles on disk and reloads the selected profile."),
+                new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
+                        "Permanently deletes the selected profile."));
+        addProfileHelpReadingCues(content);
+        HelpDialog.addGap(content, 12);
+        content.add(HelpDialog.paragraph(
+                "SQLite profiles are stored as <b>profile.json</b> files, one folder per profile."));
+        HelpDialog.show(this, "SQLite Profile Help", content);
+    }
+
+    /**
+     * Adds the "Reading the profile list" legend to the SQLite profile help — the
+     * same structured {@link HelpDialog} cue family the appearance module's help
+     * uses: the applied / editor-selected colour squares and the unsaved-changes
+     * asterisk, each rendered with its ACTUAL visual so the legend is
+     * self-explanatory.
+     */
+    private void addProfileHelpReadingCues(JComponent content) {
+        HelpDialog.addSection(content, "Reading the profile list");
+        HelpDialog.addSubsection(content, "Color descriptions");
+        JLabel selectedSquare = new JLabel("■");
+        selectedSquare.setForeground(GuiColors.getSelected());
+        content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile selected in the editor (loaded), but not currently applied."));
+        HelpDialog.addRowGap(content);
+        JLabel appliedSquare = new JLabel("■");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile currently applied (in use) by the node."));
+        HelpDialog.addSubsection(content, "Text types");
+        content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; a marker of unsaved changes."));
+    }
+
+    /**
+     * The "Show values" box's value-state legend help — the same structured
+     * {@link HelpDialog} family as the main help (the logging module's pattern):
+     * one legend row per visible state box, driven by the filter's own boxes so
+     * names and colors always match what the filter shows.
+     */
+    private void showColorLegendHelp() {
+        List<HelpDialog.LegendItem> items = new ArrayList<>();
+        for (JCheckBox box : new JCheckBox[]{showUnsavedBox, showSavedBox}) {
+            if (box != null && box.isVisible()) {
+                items.add(new HelpDialog.LegendItem(box.getForeground(), box.getText(),
+                        showValuesStateDescription(box.getText())));
+            }
+        }
+        HelpDialog.showValues(this,
+                "Choose which value states to show. Each value row carries one state; the legend "
+                        + "explains what that state means.",
+                items);
+    }
+
+    /** The one-line legend explanation of a value-state checkbox. */
+    private static String showValuesStateDescription(String text) {
+        return "Unsaved".equals(text)
+                ? "Value differs from the saved profile — in memory only until Save persists it."
+                : "Matches the saved profile on disk.";
     }
 
     private void updateProfileButtonsUI() {
@@ -1231,6 +1371,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         renameProfileBtn.setEnabled(hasSel);
         deleteProfileBtn.setEnabled(hasSel);
         saveProfileBtn.setEnabled(hasSel);
+        saveAsBtn.setEnabled(hasSel);
+        resetSavedBtn.setEnabled(hasSel);
     }
 
     /**
@@ -1914,6 +2056,68 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
                     "Failed to save SQLite profile '" + loadedProfileName + "': " + e.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
         }
+    }
+
+    /**
+     * The "Save As" action (the appearance module's pattern): saves the current
+     * editor settings to a NEW profile and selects it. An existing name is
+     * overwritten only after an explicit confirmation.
+     */
+    private void saveAsProfile() {
+        if (currentProfile == null || loadedProfileName == null) {
+            return;
+        }
+        String name = NewProfileNameDialog.show(this, "my-profile");
+        if (name == null) {
+            return;
+        }
+        name = name.trim();
+        if (!DatabaseConfigurationUtils.isValidProfileName(name)) {
+            JOptionPane.showMessageDialog(this,
+                    "Profile names must start with a letter or underscore and contain only letters, numbers, "
+                            + "underscores or hyphens (up to 64 characters).",
+                    "Invalid Profile Name", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        // An existing name is overwritten only after an explicit confirmation
+        // (the save-as icon, Overwrite/Cancel) — the appearance module's pattern.
+        if (Files.exists(getProfilePath(name)) && !DialogUtils.confirmTwoButtons(this,
+                DialogUtils.actionIcon(FontAwesome.FILE_O, GuiColors.getSaved()),
+                "Save As",
+                "Profile '" + name + "' already exists. Do you want to overwrite it?",
+                "Overwrite", "Cancel")) {
+            return;
+        }
+        try {
+            syncControlsToProfile();
+            SQLiteProfile target = new SQLiteProfile(name);
+            target.getConfiguration().putAll(currentProfile.getConfiguration());
+            target.getConfiguration().remove(SQLiteProfile.CFG_URL);
+            target.saveToProfileJson();
+            target.ensureDatabaseDirectory();
+            refreshProfileList();
+            profileComboBox.setSelectedItem(name);
+        } catch (IOException e) {
+            logger.error("Failed to save SQLite profile '{}' as a new profile", name, e);
+            JOptionPane.showMessageDialog(this,
+                    "Failed to create SQLite profile '" + name + "': " + e.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    /**
+     * The "Reset to Saved" action (the appearance module's pattern): discards
+     * the selected profile's in-memory unsaved state and reloads the editor
+     * from disk. Does NOT save — it only resets the live editor.
+     */
+    private void resetFromSaved() {
+        if (loadedProfileName == null) {
+            return;
+        }
+        // Drop the in-memory unsaved mark: the reload below then reads the disk
+        // content (the profile becomes clean).
+        unsavedProfiles.remove(loadedProfileName);
+        loadProfileInternal(loadedProfileName);
     }
 
     /**
