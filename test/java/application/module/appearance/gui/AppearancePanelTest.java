@@ -1,6 +1,8 @@
 package application.module.appearance.gui;
 
+import application.module.appearance.AppearanceModule;
 import application.module.appearance.gui.laf.FlatLafPrefs;
+import application.module.appearance.gui.laf.FlatLafPanel;
 import application.module.logging.gui.ModuleLoggingProfilePanel;
 import application.module.logging.gui.SystemLoggingPanel;
 import application.utils.gui.ConfigurationUtils;
@@ -28,6 +30,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JList;
 import javax.swing.JScrollPane;
+import javax.swing.JTabbedPane;
 import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -35,8 +38,10 @@ import javax.swing.UIManager;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.Window;
+import java.lang.reflect.Method;
 import java.io.BufferedReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -711,6 +716,176 @@ class AppearancePanelTest {
     }
 
     @Test
+    @DisplayName("the virtual (default) profile keeps dirty edits in memory and shows its star")
+    void defaultProfileUnsavedChangesSurviveProfileSwitches() throws Exception {
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        String target = "zz-appearance-default-workspace-" + System.nanoTime();
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        JFrame[] frameHolder = new JFrame[1];
+        try {
+            writeProfileFixture(target);
+            writeSettingsFixture(AppearancePanel.DEFAULT_PROFILE_NAME);
+
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            onEdt(() -> {
+                frameHolder[0] = new JFrame("appearance-default-workspace-test");
+                frameHolder[0].add(panel);
+                frameHolder[0].setSize(900, 600);
+                frameHolder[0].setVisible(true);
+            });
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, onEdtGet(combo::getSelectedItem));
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME,
+                    renderedProfileText(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "the untouched default baseline has no dirty marker");
+            assertEquals(java.awt.Font.BOLD | java.awt.Font.ITALIC,
+                    onEdtGet(() -> combo.getFont().getStyle()),
+                    "the launch and default cues are both visible before edits");
+
+            Font initialFont = onEdtGet(() -> UIManager.getFont("Label.font"));
+            changeGlobalFont(panel, "Dialog".equals(initialFont.getFamily()) ? "Serif" : "Dialog");
+            assertNotEquals(initialFont, onEdtGet(() -> UIManager.getFont("Label.font")),
+                    "the font action changes the live global font");
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME + " *",
+                    renderedProfileText(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "a font-only change stars the virtual default profile");
+            JTabbedPane tabs = findTabbedPane(panel);
+            assertNotNull(tabs);
+            assertEquals("Themes & Fonts *", onEdtGet(() -> tabs.getTitleAt(0)),
+                    "a font-only change stars its appearance tab");
+            assertEquals(java.awt.Font.BOLD | java.awt.Font.ITALIC,
+                    onEdtGet(() -> combo.getFont().getStyle()),
+                    "the collapsed selection keeps both text-style cues after a font change");
+            assertEquals(java.awt.Font.BOLD | java.awt.Font.ITALIC,
+                    renderedProfileFontStyle(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "the dropdown selection keeps both text-style cues after a font change");
+
+            onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(FlatLightLaf.class.getName());
+                } catch (Exception e) {
+                    throw new AssertionError("Failed to switch to the FlatLight theme", e);
+                }
+            });
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME + " *",
+                    renderedProfileText(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "the active virtual default is starred when its live values differ from L0");
+            assertEquals("Themes & Fonts *", onEdtGet(() -> tabs.getTitleAt(0)),
+                    "the edited appearance section also carries its dirty marker");
+
+            onEdt(() -> combo.setSelectedItem(target));
+            onEdt(() -> assertEquals(FlatDarkLaf.class.getName(),
+                    UIManager.getLookAndFeel().getClass().getName()));
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME + " *",
+                    renderedProfileText(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "switching away keeps the default's unsaved values and star in memory");
+            assertEquals("Themes & Fonts", onEdtGet(() -> tabs.getTitleAt(0)),
+                    "the active target's clean tab title replaces the previous profile's dirty marker");
+
+            onEdt(() -> combo.setSelectedItem(AppearancePanel.DEFAULT_PROFILE_NAME));
+            onEdt(() -> {
+                assertEquals(FlatLightLaf.class.getName(), UIManager.getLookAndFeel().getClass().getName(),
+                        "switching back restores the default's unsaved theme");
+                assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, combo.getSelectedItem());
+            });
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME + " *",
+                    renderedProfileText(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "the restored default remains visibly dirty");
+            assertEquals("Themes & Fonts *", onEdtGet(() -> tabs.getTitleAt(0)),
+                    "the restored default's edited section is marked dirty too");
+
+            JButton resetToDefault = findButtonByTooltip(panel, "Reset to Default");
+            assertNotNull(resetToDefault);
+            onEdt(resetToDefault::doClick);
+            onEdt(() -> assertEquals(FlatDarkLaf.class.getName(), UIManager.getLookAndFeel().getClass().getName()));
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME,
+                    renderedProfileText(panel, AppearancePanel.DEFAULT_PROFILE_NAME),
+                    "resetting the active default clears its dirty marker");
+            assertEquals(java.awt.Font.BOLD | java.awt.Font.ITALIC,
+                    onEdtGet(() -> combo.getFont().getStyle()),
+                    "resetting does not change the fixed launch/default text cues");
+            assertEquals("Themes & Fonts", onEdtGet(() -> tabs.getTitleAt(0)),
+                    "resetting the default clears its section dirty marker");
+
+            onEdt(() -> combo.setSelectedItem(target));
+            onEdt(() -> combo.setSelectedItem(AppearancePanel.DEFAULT_PROFILE_NAME));
+            onEdt(() -> assertEquals(FlatDarkLaf.class.getName(), UIManager.getLookAndFeel().getClass().getName(),
+                    "the reset default, not stale workspace data, is restored"));
+        } finally {
+            if (frameHolder[0] != null) {
+                onEdt(() -> frameHolder[0].dispose());
+            }
+            onEdt(() -> {
+                AppearanceModule.updateCommonFontKeys(null);
+                AppearanceModule.updateCommonConsoleFontKeys(null);
+            });
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
+            deleteProfileFixture(target);
+        }
+    }
+
+    private static String renderedProfileText(AppearancePanel panel, String profileName) {
+        JComboBox<String> combo = panel.getProfileComboBox();
+        ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
+        return onEdtGet(() -> ((JLabel) renderer.getListCellRendererComponent(
+                new JList<>(new String[] { profileName }), profileName, 0, false, false)).getText());
+    }
+
+    private static int renderedProfileFontStyle(AppearancePanel panel, String profileName) {
+        JComboBox<String> combo = panel.getProfileComboBox();
+        ListCellRenderer<? super String> renderer = onEdtGet(combo::getRenderer);
+        return onEdtGet(() -> ((JLabel) renderer.getListCellRendererComponent(
+                new JList<>(new String[] { profileName }), profileName, 0, false, false)).getFont().getStyle());
+    }
+
+    private static void changeGlobalFont(AppearancePanel panel, String family) throws Exception {
+        FlatLafPanel themePanel = findFlatLafPanel(panel);
+        assertNotNull(themePanel, "the appearance editor contains the theme/font panel");
+        Method applyFont = FlatLafPanel.class.getDeclaredMethod("applyFont", String.class, Component.class,
+                boolean.class);
+        applyFont.setAccessible(true);
+        onEdt(() -> {
+            try {
+                applyFont.invoke(themePanel, family, null, false);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("Failed to apply the test font", e);
+            }
+        });
+    }
+
+    private static FlatLafPanel findFlatLafPanel(Container root) {
+        for (Component component : root.getComponents()) {
+            if (component instanceof FlatLafPanel panel) {
+                return panel;
+            }
+            if (component instanceof Container container) {
+                FlatLafPanel found = findFlatLafPanel(container);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JTabbedPane findTabbedPane(Container root) {
+        for (Component component : root.getComponents()) {
+            if (component instanceof JTabbedPane tabs) {
+                return tabs;
+            }
+            if (component instanceof Container container) {
+                JTabbedPane found = findTabbedPane(container);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Test
     @DisplayName("the copy dialog offers the virtual (default) entry as a copy source")
     void copySourceListIncludesDefaultEntry() {
         AppearancePanel panel = newAppearancePanel();
@@ -720,7 +895,7 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("the 'Reset to Saved' button is present with its icon, enabled on a file-backed profile and disabled on (default)")
+    @DisplayName("the 'Reset to Saved' button is present with its icon, enabled on a file-backed profile and on (default)")
     void resetSavedButtonPresentStyledAndEnabledCorrectly() throws Exception {
         String target = "zz-appearance-reset-saved-" + System.nanoTime();
         byte[] originalSettings = backupSettings();
@@ -738,10 +913,11 @@ class AppearancePanelTest {
             assertTrue(onEdtGet(resetSaved::isEnabled),
                     "'Reset to Saved' is enabled on a file-backed profile");
 
-            // Switch to the (default) baseline: the button is disabled (no on-disk file).
+            // Switch to the (default) baseline: the button stays ENABLED — on it
+            // Reset to Saved plays the role of Reset to Default (no on-disk file).
             onEdt(() -> combo.setSelectedItem(AppearancePanel.DEFAULT_PROFILE_NAME));
-            assertFalse(onEdtGet(resetSaved::isEnabled),
-                    "'Reset to Saved' is disabled on the (default) baseline");
+            assertTrue(onEdtGet(resetSaved::isEnabled),
+                    "'Reset to Saved' is enabled on the (default) baseline");
         } finally {
             restoreSettings(originalSettings);
             deleteProfileFixture(target);
@@ -754,6 +930,11 @@ class AppearancePanelTest {
         Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
         String target = "zz-appearance-reset-discard-" + System.nanoTime();
         byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        onEdt(() -> {
+            AppearanceModule.updateCommonFontKeys(null);
+            AppearanceModule.updateCommonConsoleFontKeys(null);
+        });
         try {
             // The target profile's DISK state is FlatDark.
             writeProfileFixture(target);
@@ -787,14 +968,59 @@ class AppearancePanelTest {
                         UIManager.getLookAndFeel().getClass().getName(),
                         "Reset to Saved reloads the disk state (FlatDark)");
             });
+            ListCellRenderer<? super String> cleanRenderer = onEdtGet(combo::getRenderer);
             @SuppressWarnings("unchecked")
-            JLabel cleanCell = onEdtGet(() -> (JLabel) renderer.getListCellRendererComponent(
+            JLabel cleanCell = onEdtGet(() -> (JLabel) cleanRenderer.getListCellRendererComponent(
                     new JList<>(new String[] { target }), target, 0, false, false));
             assertEquals(target, cleanCell.getText(),
                     "the profile is clean (no star) after Reset to Saved");
         } finally {
+            restoreLaf(previousLaf);
             restoreSettings(originalSettings);
             deleteProfileFixture(target);
+        }
+    }
+
+    @Test
+    @DisplayName("'Reset to Saved' on the (default) baseline plays the role of 'Reset to Default'")
+    void resetSavedOnDefaultBaselinePlaysTheRoleOfResetToDefault() throws Exception {
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        byte[] originalSettings = backupSettings();
+        javax.swing.LookAndFeel previousLaf = withFlatLaf();
+        onEdt(() -> {
+            AppearanceModule.updateCommonFontKeys(null);
+            AppearanceModule.updateCommonConsoleFontKeys(null);
+        });
+        try {
+            writeSettingsFixture(AppearancePanel.DEFAULT_PROFILE_NAME);
+            AppearancePanel panel = newAppearancePanel();
+            JComboBox<String> combo = panel.getProfileComboBox();
+            assertEquals(AppearancePanel.DEFAULT_PROFILE_NAME, onEdtGet(combo::getSelectedItem),
+                    "the combo starts on the (default) baseline");
+
+            JButton resetSaved = findButtonByTooltip(panel, "Reset to Saved");
+            assertNotNull(resetSaved, "the toolbar carries the 'Reset to Saved' button");
+            assertTrue(onEdtGet(resetSaved::isEnabled),
+                    "'Reset to Saved' is enabled on the (default) baseline");
+
+            // An unsaved theme change on the (default) baseline.
+            onEdt(() -> {
+                try {
+                    UIManager.setLookAndFeel(FlatLightLaf.class.getName());
+                } catch (Exception e) {
+                    throw new AssertionError("Failed to switch to the FlatLight theme", e);
+                }
+            });
+
+            // Reset to Saved on (default): the same role as Reset to Default — the
+            // editor falls back to the built-in L0 baseline (FlatDark theme).
+            onEdt(resetSaved::doClick);
+            onEdt(() -> assertEquals(FlatDarkLaf.class.getName(),
+                    UIManager.getLookAndFeel().getClass().getName(),
+                    "Reset to Saved on (default) restores the built-in default theme"));
+        } finally {
+            restoreLaf(previousLaf);
+            restoreSettings(originalSettings);
         }
     }
 
@@ -1209,9 +1435,14 @@ class AppearancePanelTest {
         assertTrue(all.contains("sign descriptions"), "the Sign descriptions group is present: " + all);
         assertTrue(all.contains("text types"), "the Text types group is present: " + all);
         assertTrue(all.contains("applied"), "the applied (color) cue is explained: " + all);
+        assertTrue(all.contains("selected") && all.contains("not currently applied"),
+                "the selected-but-not-applied color cue is explained: " + all);
+        assertFalse(all.contains("auto-applied"), "the applied cue is not described as auto-applied: " + all);
         assertTrue(all.contains("assigned"), "the assignment (sign) cue is explained: " + all);
         assertTrue(all.contains("bold"), "the initially-loaded (bold) cue is explained: " + all);
         assertTrue(all.contains("italic"), "the (default) (italic) cue is explained: " + all);
+        assertTrue(all.contains("<i>(default)</i>"),
+                "the (default) profile NAME is painted italic in the popup: " + all);
         assertTrue(all.contains("unsaved changes"), "the trailing-asterisk cue is explained: " + all);
         assertTrue(all.contains(".properties") && all.contains("conf/appearance/profiles"),
                 "the storage location is documented: " + all);
@@ -1253,6 +1484,44 @@ class AppearancePanelTest {
                 "a blank line follows the 'Reading the profile list' heading");
         assertTrue(isBlankLine(comps[comps.length - 2]),
                 "a blank line separates the legend from the closing storage paragraph");
+    }
+
+    @Test
+    @DisplayName("the cue legend's glyph columns are uniform: every '—' description starts at the same x")
+    void cueLegendGlyphColumnsAreUniform() {
+        AppearancePanel panel = newAppearancePanel();
+        JPanel content = onEdtGet(panel::buildProfileHelpContent);
+        List<Integer> widths = onEdtGet(() -> cueGlyphColumnWidths(content));
+        assertFalse(widths.isEmpty(), "the legend carries cue rows");
+        int first = widths.get(0);
+        for (int w : widths) {
+            assertEquals(first, w, "every cue row's glyph column shares one width: " + widths);
+        }
+    }
+
+    /**
+     * @return the glyph-column width of every cue row in the given content (a cue
+     *         row is a BorderLayout row whose glyph cell is a JPanel and whose
+     *         description is a JLabel — the action rows carry a Box there).
+     */
+    private static List<Integer> cueGlyphColumnWidths(Component root) {
+        List<Integer> widths = new ArrayList<>();
+        collectCueGlyphColumnWidths(root, widths);
+        return widths;
+    }
+
+    private static void collectCueGlyphColumnWidths(Component c, List<Integer> widths) {
+        if (c instanceof JPanel row && row.getLayout() instanceof java.awt.BorderLayout
+                && row.getComponentCount() == 2
+                && row.getComponent(0) instanceof JPanel
+                && row.getComponent(1) instanceof JLabel) {
+            widths.add(((JPanel) row.getComponent(0)).getPreferredSize().width);
+        }
+        if (c instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                collectCueGlyphColumnWidths(child, widths);
+            }
+        }
     }
 
     /** @return the index of the first top-level label whose text contains {@code text} (or -1). */
@@ -1329,7 +1598,7 @@ class AppearancePanelTest {
     }
 
     @Test
-    @DisplayName("the profile help dialog has no content frame, symmetric margins, a screen max, and a single scrollbar when narrowed")
+    @DisplayName("the profile help dialog has no content frame, symmetric margins, a screen max, and one scrollbar when narrowed")
     void profileHelpDialogFrameMarginsAndHorizontalScroll() {
         AppearancePanel panel = newAppearancePanel();
         JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
@@ -1344,9 +1613,6 @@ class AppearancePanelTest {
             assertEquals(insets.left, insets.right,
                     "the dialog's left and right margins are identical (left=" + insets.left
                             + ", right=" + insets.right + ")");
-            // The horizontal scrollbar is the width fallback (never shown at the packed size).
-            assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED, scroll.getHorizontalScrollBarPolicy(),
-                    "narrowing below the content width must scroll, not squeeze");
             // No scrollbar of either kind at the initial (text-defined) size.
             assertFalse(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
                     "no horizontal scrollbar at the dialog's initial (packed) size");
@@ -1368,60 +1634,82 @@ class AppearancePanelTest {
                 dialog.doLayout();
             });
             onEdt(() -> {
-            }); // pump the EDT: the reflow is deferred one pulse behind the viewport resize
+            }); // pump the EDT so the viewport resize completes
             // The dialog is never shown in this test, so revalidate() does not post a
-            // layout pass — drive the viewport's layout explicitly (a shown dialog gets
-            // it for free).
-            onEdt(scroll.getViewport()::doLayout);
-            // The content keeps its CONTENT_WIDTH floor: narrowing below it does NOT
-            // re-wrap the rows (a re-wrap to a narrower width would make the content
-            // narrower than CONTENT_WIDTH and taller by a full line) — the horizontal
-            // scrollbar takes over instead.
-            // The content keeps its CONTENT_WIDTH floor: narrowing below it does NOT
-            // re-wrap the rows — a re-wrap to a narrower width would make the content
-            // narrower than CONTENT_WIDTH. (The view's height legitimately drops by the
-            // horizontal bar's thickness, because the view stretches to fill the viewport
-            // the bar is carved out of; the width is the re-wrap signal, not the height.)
+            // layout pass — drive the scroll pane and viewport explicitly (a shown dialog
+            // gets these passes for free).
+            onEdt(() -> {
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            onEdt(() -> {
+            }); // settle the viewport's updated extent
+            onEdt(() -> {
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            // Narrowing below the initial content width keeps the rows at their original
+            // width and uses the horizontal scrollbar as the width fallback.
             int contentWidth = onEdtGet(scroll.getViewport().getView()::getWidth);
-            assertEquals(HelpDialog.CONTENT_WIDTH, contentWidth,
-                    "the content stays at CONTENT_WIDTH (no re-wrap) when the dialog is narrower "
+            int minimumContentWidth = onEdtGet(
+                    () -> scroll.getViewport().getView().getMinimumSize().width);
+            assertEquals(minimumContentWidth, contentWidth,
+                    "the content stays at its natural width when the dialog is narrower "
                             + "(content=" + contentWidth + ", dialog=" + narrow + ")");
-            // Only the horizontal bar appears: the initial height reserved the bar's
-            // thickness, so it must NOT also force a vertical scrollbar on top of it.
             assertTrue(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
                     "a horizontal scrollbar appears when the dialog is narrower than the content");
             assertFalse(onEdtGet(() -> scroll.getVerticalScrollBar().isVisible()),
-                    "narrowing must not ALSO bring out a vertical scrollbar (no double scrollbar)");
+                    "narrowing must not also bring out a vertical scrollbar");
         } finally {
             onEdt(dialog::dispose);
         }
     }
 
     @Test
-    @DisplayName("widening the profile help dialog re-wraps the rows to the new width")
-    void profileHelpDialogWideningRefows() {
+    @DisplayName("resizing the profile help dialog never changes the text wrap width")
+    void profileHelpDialogResizingKeepsTextWrapWidth() {
         AppearancePanel panel = newAppearancePanel();
         JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
         try {
             JScrollPane scroll = onEdtGet(() -> (JScrollPane) dialog.getContentPane().getComponent(0));
+            List<String> initialLabels = onEdtGet(() -> labelTexts(scroll.getViewport().getView()));
             int initialWidth = onEdtGet(dialog::getWidth);
-            int initialContentHeight = onEdtGet(scroll.getViewport().getView()::getHeight);
             onEdt(() -> {
                 dialog.setSize(initialWidth + 200, dialog.getHeight());
                 dialog.doLayout();
             });
             onEdt(() -> {
-            }); // pump the EDT: the reflow is deferred one pulse behind the viewport resize
-            onEdt(scroll.getViewport()::doLayout);
-            int contentWidth = onEdtGet(scroll.getViewport().getView()::getWidth);
-            assertTrue(contentWidth > HelpDialog.CONTENT_WIDTH + 100,
-                    "the content follows the WIDENED dialog (content=" + contentWidth
-                            + ", initial dialog=" + initialWidth + ")");
+            }); // allow the viewport resize to settle
+            onEdt(() -> {
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            assertEquals(initialLabels, onEdtGet(() -> labelTexts(scroll.getViewport().getView())),
+                    "widening the dialog must not change any help label's wrap width");
             assertFalse(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
                     "no horizontal scrollbar when the dialog is wider than the content");
-            // Widening never grows the content height (the rows only re-wrap WIDER).
-            assertTrue(onEdtGet(scroll.getViewport().getView()::getHeight) <= initialContentHeight,
-                    "widening must not make the content taller (rows re-wrap to fewer lines)");
+
+            onEdt(() -> {
+                dialog.setSize(initialWidth, dialog.getHeight());
+                dialog.doLayout();
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            onEdt(() -> {
+            });
+            assertFalse(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
+                    "returning to the initial width must not retain an expanded content width");
+
+            onEdt(() -> {
+                dialog.setSize(Math.max(300, initialWidth - 200), dialog.getHeight());
+                dialog.doLayout();
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            onEdt(() -> {
+            });
+            assertTrue(onEdtGet(() -> scroll.getHorizontalScrollBar().isVisible()),
+                    "the horizontal scrollbar appears only when the viewport is narrower than the fixed content");
         } finally {
             onEdt(dialog::dispose);
         }

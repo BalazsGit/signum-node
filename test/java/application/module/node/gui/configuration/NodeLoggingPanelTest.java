@@ -3,6 +3,7 @@ package application.module.node.gui.configuration;
 import application.module.logging.LoggingAssignmentStore;
 import application.module.logging.LoggingProfileRepository;
 import application.module.logging.gui.ModuleLoggingProfilePanel;
+import application.module.node.logging.NodeLoggingProvider;
 import application.utils.config.ModuleIds;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
@@ -23,6 +24,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.border.TitledBorder;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Font;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -360,7 +362,7 @@ class NodeLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("profile menu: the selected profile is saved (yellow) — also while highlighted; assigned stays green while highlighted")
+    @DisplayName("profile menu: selected and applied text colors stay visible; assignment icons remain independent")
     void profileMenuKeepsStatusColorsWhileHighlighted() throws Exception {
         LoggingProfileRepository repository = new LoggingProfileRepository();
         String node = "zz-menu-color-node-" + System.nanoTime();
@@ -374,7 +376,18 @@ class NodeLoggingPanelTest {
             onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
             NodeLoggingPanel panel = holder[0];
             JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> {
+                assertEquals(GuiColors.getApplied(), combo.getForeground(),
+                        "the initially assigned profile uses the same applied color as its dropdown row");
+                int style = combo.getFont().getStyle();
+                assertTrue((style & Font.BOLD) != 0, "the initially used profile is bold");
+                assertTrue((style & Font.ITALIC) != 0, "the default profile is italic");
+            });
             onEdt(() -> combo.setSelectedItem(other));
+            onEdt(() -> {
+                assertEquals(GuiColors.getSelected(), combo.getForeground(),
+                        "an unassigned selected profile uses the same selected color as its dropdown row");
+            });
 
             @SuppressWarnings("unchecked")
             ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
@@ -382,11 +395,11 @@ class NodeLoggingPanelTest {
             JList<String> options = new JList<>();
 
             JLabel selectedUnhighlighted = (JLabel) renderer.getListCellRendererComponent(list, other, -1, false, false);
-            assertEquals(GuiColors.getSaved(), selectedUnhighlighted.getForeground(),
-                    "the selected (loaded) profile is painted saved (yellow)");
+            assertEquals(GuiColors.getSelected(), selectedUnhighlighted.getForeground(),
+                    "the selected (loaded) profile uses the selected color");
             JLabel selectedHighlighted = (JLabel) renderer.getListCellRendererComponent(options, other, -1, true, false);
-            assertEquals(GuiColors.getSaved(), selectedHighlighted.getForeground(),
-                    "the selected profile keeps its saved (yellow) color while highlighted");
+            assertEquals(GuiColors.getSelected(), selectedHighlighted.getForeground(),
+                    "the selected profile keeps the selected color while highlighted");
             assertEquals(options.getSelectionBackground(), selectedHighlighted.getBackground(),
                     "the highlighted selected profile keeps the normal selection background");
 
@@ -396,7 +409,14 @@ class NodeLoggingPanelTest {
             String reserved = LoggingProfileRepository.RESERVED_PROFILE_NAME;
             JLabel assignedHighlighted = (JLabel) renderer.getListCellRendererComponent(options, reserved, -1, true, false);
             assertEquals(GuiColors.getApplied(), assignedHighlighted.getForeground(),
-                    "the assigned profile keeps its applied (green) color while highlighted");
+                    "the initially assigned and applied profile keeps its applied (green) text while highlighted");
+
+            onEdt(() -> editorText(editorForLabel(panel, "node.fileLog.max")).setText("6"));
+            onEdt(() -> { });
+            JLabel dirtySelection = (JLabel) renderer.getListCellRendererComponent(
+                    list, other, -1, false, false);
+            assertTrue(dirtySelection.getText().endsWith(" *"),
+                    "the selected profile's collapsed value carries a star when its editor has unsaved changes");
         } finally {
             try {
                 repository.delete(ModuleIds.NODE, target);
@@ -415,6 +435,50 @@ class NodeLoggingPanelTest {
             }
         }
     }
+
+    @Test
+    @DisplayName("the node startup profile and logging values combine bold and italic cues")
+    void startupProfileAndValuesUseInitializationCues() throws Exception {
+            LoggingProfileRepository repository = new LoggingProfileRepository();
+            LoggingAssignmentStore assignments = new LoggingAssignmentStore();
+            String node = "zz-style-node-" + System.nanoTime();
+            String profile = "zz-style-logging-" + System.nanoTime();
+            String defaultLevel = new NodeLoggingProvider().getProfile().getDefaults().get("node.level");
+            Properties values = new Properties();
+            values.setProperty("node.level", "TRACE");
+            repository.create(ModuleIds.NODE, profile, values);
+            assignments.setAssignmentForModule(node, ModuleIds.NODE, profile);
+            try {
+                final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+                onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
+                NodeLoggingPanel panel = holder[0];
+                JComboBox<String> profiles = panel.getProfileCombo();
+                JComboBox<?> level = assertInstanceOf(JComboBox.class, editorForLabel(panel, "node.level"));
+
+                onEdt(() -> {
+                    assertEquals(profile, profiles.getSelectedItem());
+                    assertTrue((profiles.getFont().getStyle() & Font.BOLD) != 0,
+                            "the profile used at initialization is bold");
+                    assertFalse((profiles.getFont().getStyle() & Font.ITALIC) != 0,
+                            "a non-default profile is not italic");
+                    assertTrue((level.getFont().getStyle() & Font.BOLD) != 0,
+                            "the initialization logging value is bold");
+                    assertFalse((level.getFont().getStyle() & Font.ITALIC) != 0,
+                            "a non-default logging value is not italic");
+                });
+
+                onEdt(() -> level.setSelectedItem(defaultLevel));
+                onEdt(() -> { });
+                int defaultStyle = level.getFont().getStyle();
+                assertTrue((defaultStyle & Font.ITALIC) != 0,
+                        "the built-in logging default is italic");
+                assertFalse((defaultStyle & Font.BOLD) != 0,
+                        "a value different from the startup value is not bold");
+            } finally {
+                assignments.clearAssignment(node);
+                repository.delete(ModuleIds.NODE, profile);
+            }
+        }
 
     @Test
     @DisplayName("the profile menu's icon zone toggles the assignment without changing the selection (auto-apply + tooltip)")
@@ -463,8 +527,8 @@ class NodeLoggingPanelTest {
             JLabel cell = (JLabel) renderer.getListCellRendererComponent(rawList, target, targetRow, false, false);
             assertTrue(cell.getToolTipText().contains("assign this logging profile to this node profile"),
                     "an unassigned profile offers 'Assign' in the icon tooltip");
-            assertTrue(cell.getToolTipText().contains("built-in default logging levels are applied"),
-                    "the unassigned icon tooltip states that with no assignment the default logging levels are applied");
+            assertTrue(cell.getToolTipText().contains("updated effective logging settings immediately"),
+                    "the unassigned icon tooltip states the effect of changing the assignment");
 
             int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
             java.awt.Rectangle targetBounds = list.getCellBounds(targetRow, targetRow);
@@ -481,8 +545,8 @@ class NodeLoggingPanelTest {
             assertNotEquals(targetRow, list.getSelectedIndex(),
                     "an icon click does NOT select the row (the press is consumed before the basic list UI selects it)");
             cell = (JLabel) renderer.getListCellRendererComponent(rawList, target, targetRow, false, false);
-            assertTrue(cell.getToolTipText().contains("Assigned to this node profile (applied)"),
-                    "the assigned profile states it is applied in the icon tooltip");
+            assertTrue(cell.getToolTipText().contains("Assigned to this node profile."),
+                    "the assigned profile is described independently of runtime-applied state");
             assertTrue(cell.getToolTipText().contains("remove the assignment"),
                     "the assigned profile offers 'Remove' in the icon tooltip");
 
@@ -855,6 +919,61 @@ class NodeLoggingPanelTest {
     }
 
     @Test
+    @DisplayName("runtime-applied profile color is independent of the node profile assignment")
+    void runtimeAppliedProfileColorIsIndependentOfAssignment() throws Exception {
+        LoggingAssignmentStore store = new LoggingAssignmentStore();
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-applied-color-node-" + System.nanoTime();
+        String assigned = "zz-applied-color-assigned-" + System.nanoTime();
+        String applied = "zz-applied-color-runtime-" + System.nanoTime();
+        try {
+            repository.create(ModuleIds.NODE, assigned, new Properties());
+            repository.create(ModuleIds.NODE, applied, new Properties());
+            store.setAssignmentForModule(node, ModuleIds.NODE, assigned);
+
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> { }));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> {
+                combo.setSelectedItem(applied);
+                panel.applyLoggingProfile(applied);
+                assertEquals(GuiColors.getApplied(), combo.getForeground(),
+                        "the selected profile becomes green after runtime Apply");
+            });
+            assertEquals(assigned, new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "runtime Apply leaves the node profile's assignment unchanged");
+
+            @SuppressWarnings("unchecked")
+            ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
+            onEdt(() -> {
+                JList<String> list = new JList<>();
+                JLabel assignedCell = (JLabel) renderer.getListCellRendererComponent(
+                        list, assigned, -1, false, false);
+                javax.swing.Icon assignmentIcon = assignedCell.getIcon();
+                JLabel appliedCell = (JLabel) renderer.getListCellRendererComponent(
+                        list, applied, -1, false, false);
+                assertEquals(GuiColors.getApplied(), appliedCell.getForeground(),
+                        "the runtime-applied profile name is green even when it is not assigned");
+                assertNotEquals(assignmentIcon, appliedCell.getIcon(),
+                        "the assignment check remains on the assigned profile, not the applied profile");
+            });
+        } finally {
+            try {
+                store.clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, assigned);
+                repository.delete(ModuleIds.NODE, applied);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
     @DisplayName("bound panel: an editable combo's status tooltip survives an L&F (updateUI) pass")
     void editableComboStatusTooltipSurvivesLafPass() {
         final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
@@ -987,6 +1106,7 @@ class NodeLoggingPanelTest {
             editorText(editor).setText("6");
             holder[0] = p;
         });
+        onEdt(() -> { });
         JLabel label = findLabel(holder[0], "node.fileLog.max");
         assertEquals(GuiColors.getUnsaved(), label.getForeground(), "an edited row is colored unsaved");
     }
@@ -1014,6 +1134,27 @@ class NodeLoggingPanelTest {
         onEdt(box::doClick); // check again → show them
         assertTrue(hasLabel(panelHolder[0], "node.fileLog.max"),
                 "the row reappears when the filter is switched back on");
+    }
+
+    @Test
+    @DisplayName("typing updates the node row state and Show values visibility on the next EDT turn")
+    void showValuesStateRefreshesAfterTyping() {
+        final NodeLoggingPanel[] panelHolder = new NodeLoggingPanel[1];
+        final JCheckBox[] unsavedFilter = new JCheckBox[1];
+        onEdt(() -> {
+            NodeLoggingPanel panel = new NodeLoggingPanel(() -> { });
+            panelHolder[0] = panel;
+            unsavedFilter[0] = findCheckBox(panel, "Unsaved");
+            unsavedFilter[0].doClick();
+            editorText(editorForLabel(panel, "node.fileLog.max")).setText("6");
+        });
+        onEdt(() -> { });
+
+        assertFalse(hasLabel(panelHolder[0], "node.fileLog.max"),
+                "the row becomes hidden as soon as typing makes it UNSAVED while that state is filtered out");
+        onEdt(unsavedFilter[0]::doClick);
+        assertTrue(hasLabel(panelHolder[0], "node.fileLog.max"),
+                "re-enabling the state filter immediately reveals the updated row");
     }
 
     private static boolean hasLabel(Container root, String text) {

@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import application.module.node.profile.NodeProfile;
 import application.module.node.props.Props;
+import application.utils.gui.GuiColors;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Window;
@@ -307,6 +308,59 @@ class NodeConfigurationPanelWizardModeTest {
     }
 
     @Test
+    @DisplayName("API port typing refreshes value state after a Look & Feel update")
+    void apiPortTypingRefreshesStateAfterLookAndFeelUpdate() throws Exception {
+        Properties appliedBaseline = new Properties();
+        appliedBaseline.setProperty(Props.API_PORT.getName(),
+                String.valueOf(Props.API_PORT.getDefaultValue()));
+        NodeConfigurationPanel panel = buildPanel(true, appliedBaseline);
+        Object apiRow = ((List<?>) readDeclaredField(panel, "allPropertyRows")).stream()
+                .filter(row -> {
+                    try {
+                        Object prop = readDeclaredField(row, "prop");
+                        return Props.API_PORT.getName().equals(
+                                prop.getClass().getMethod("getName").invoke(prop));
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                })
+                .findFirst().orElseThrow();
+
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, JComponent> components =
+                        (Map<String, JComponent>) readDeclaredField(panel, "propertyComponents");
+                JComboBox<?> apiPort = (JComboBox<?>) components.get(Props.API_PORT.getName());
+                SwingUtilities.updateComponentTreeUI(panel);
+                apiPort.setEditor(new javax.swing.plaf.basic.BasicComboBoxEditor());
+                JTextField editor = findTextField(apiPort.getEditor().getEditorComponent());
+                assertNotNull(editor, "the editable API port combo exposes its text field");
+                editor.setText("8127");
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                assertEquals("UNSAVED", invokeRowStatus(panel, apiRow).toString());
+                JLabel label = (JLabel) readDeclaredField(apiRow, "label");
+                assertTrue(label.getText().endsWith("*"),
+                        "typing marks the API port row as unsaved");
+                @SuppressWarnings("unchecked")
+                Map<String, JComponent> components =
+                        (Map<String, JComponent>) readDeclaredField(panel, "propertyComponents");
+                JComboBox<?> apiPort = (JComboBox<?>) components.get(Props.API_PORT.getName());
+                JTextField editor = findTextField(apiPort.getEditor().getEditorComponent());
+                assertEquals(GuiColors.getUnsaved(), editor.getForeground(),
+                        "typing updates the actual editor text color");
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    @Test
     @DisplayName("normal (console) mode keeps UNSAVED_APPLIED and its box (4-state model)")
     void normalModeFourState() throws Exception {
         NodeConfigurationPanel panel = buildPanel(false);
@@ -485,6 +539,21 @@ class NodeConfigurationPanelWizardModeTest {
             // no-op — yields the EDT to run the pending initUI
         });
         return panelRef.get();
+    }
+
+    private static JTextField findTextField(Component component) {
+        if (component instanceof JTextField textField) {
+            return textField;
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                JTextField textField = findTextField(child);
+                if (textField != null) {
+                    return textField;
+                }
+            }
+        }
+        return null;
     }
 
     private static void disposeWindow() {

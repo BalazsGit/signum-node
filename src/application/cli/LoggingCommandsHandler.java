@@ -90,7 +90,7 @@ public final class LoggingCommandsHandler implements CommandHandler {
         out.add("owner    : " + owner);
         out.add("module   : " + owner.module());
         out.add("assigned : " + (assigned != null ? assigned : "(none)"));
-        out.add("effective: " + (effective != null ? effective : "(default)"));
+        out.add("effective: " + (effective != null ? effective : LoggingProfileRepository.RESERVED_PROFILE_NAME));
         return CommandResult.ok(out);
     }
 

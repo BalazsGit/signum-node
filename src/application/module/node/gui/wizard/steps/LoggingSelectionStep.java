@@ -30,7 +30,7 @@ import java.util.function.Supplier;
  * <p>
  * The user picks the logging profile the new node will use: an <b>existing</b> profile
  * (combo) or a <b>new</b> one created through the {@link NodeLoggingProfileWizard}
- * (the "New Node Logging Profile" button). "(Default)" leaves the node on the built-in
+ * (the "New Node Logging Profile" button). "(default)" leaves the node on the built-in
  * logging defaults (the finish step then seeds the assignment the same way as every
  * other creation path — SSOT {@code ProfileRuntimeService.seedDefaultLoggingAssignment}).
  * </p>
@@ -51,10 +51,7 @@ import java.util.function.Supplier;
 public class LoggingSelectionStep implements WizardStep {
 
     /** The combo entry that means "no explicit profile — the built-in defaults apply". */
-    public static final String DEFAULT_ENTRY = "(Default)";
-
-    /** The reserved canonical logging profile name (the L1 user-editable default). */
-    private static final String DEFAULT_PROFILE_NAME = LoggingProfileRepository.RESERVED_PROFILE_NAME;
+    public static final String DEFAULT_ENTRY = LoggingProfileRepository.RESERVED_PROFILE_NAME;
 
     /** The root logger level key compared in the default-against summary. */
     private static final String ROOT_LEVEL_KEY = "rootLogger.level";
@@ -154,7 +151,7 @@ public class LoggingSelectionStep implements WizardStep {
         notifyChange();
     }
 
-    /** @return the selected logging-profile name, or {@code null} for "(Default)". */
+    /** @return the selected logging-profile name, or {@code null} for "(default)". */
     String selectedLoggingProfileName() {
         int i = profileCombo.getSelectedIndex();
         return i <= 0 ? null : (String) profileCombo.getSelectedItem();
@@ -198,7 +195,7 @@ public class LoggingSelectionStep implements WizardStep {
             return;
         }
         String selectedRoot = rootLevel(profileProperties.apply(name));
-        String defaultRoot = rootLevel(profileProperties.apply(DEFAULT_PROFILE_NAME));
+        String defaultRoot = rootLevel(profileProperties.apply(DEFAULT_ENTRY));
         if (selectedRoot.equalsIgnoreCase(defaultRoot)) {
             summary.setText(WizardTexts.wrap(
                     "Logging: <b>" + WizardTexts.escape(name) + "</b> (no differences from the default)."));

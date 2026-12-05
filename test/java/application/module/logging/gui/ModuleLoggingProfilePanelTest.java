@@ -6,11 +6,13 @@ import application.module.appearance.gui.laf.FlatLafPrefs;
 import application.module.logging.LoggingProfileRepository;
 import application.utils.gui.ComboSearchHighlightRenderer;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.FilteredComboBoxModel;
 import application.utils.gui.GuiColors;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
 import application.module.node.gui.ConsoleFilterHeader;
+import application.module.node.logging.NodeLoggingProvider;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
 import org.junit.jupiter.api.DisplayName;
@@ -586,13 +588,11 @@ class ModuleLoggingProfilePanelTest {
             assertEquals(checkBoxBaseStyle, plain.getFont().getStyle(),
                     "the non-init boxes keep the L&F checkbox font (no cue added): " + plain.getText());
         }
-        // The SAME "Detailed Color Legend" help button the node configuration
-        // panel's "Show values" box carries (its legend follows the shared
-        // four-state model).
+        // The dedicated Show values help button carries state details.
         List<JButton> buttons = findAll(box, JButton.class);
         assertEquals(1, buttons.size(), "the 'Show values' box carries the color-legend help button");
-        assertEquals("Detailed Color Legend", buttons.get(0).getToolTipText(),
-                "the help button opens the detailed color legend");
+        assertEquals("Show values information", buttons.get(0).getToolTipText(),
+                "the help button opens the Show values information");
     }
 
     @Test
@@ -618,6 +618,7 @@ class ModuleLoggingProfilePanelTest {
             assertEquals("Status: Saved Init", editor.getToolTipText(),
                     "the current editor value exposes its state on hover");
             onEdt(() -> editor.setText("edited.handler"));
+            onEdt(() -> { });
             SearchMatchLabel editedLabel = labelWithText(panel, "test.handler");
             assertEquals(GuiColors.getUnsaved(), editedLabel.getForeground(),
                     "editing the value makes the row unsaved");
@@ -658,6 +659,7 @@ class ModuleLoggingProfilePanelTest {
                     "saving updates the editor's status tooltip");
 
             onEdt(() -> editor.setText("initial.handler"));
+            onEdt(() -> { });
             SearchMatchLabel restoredLabel = labelWithText(panel, "test.handler");
             assertEquals(GuiColors.getUnsaved(), restoredLabel.getForeground(),
                     "restoring the init value while saved and applied differ yields Unsaved Init (the unsaved color)");
@@ -709,6 +711,7 @@ class ModuleLoggingProfilePanelTest {
         // Editing the value diverges from the running baseline -> Not applied (yellow).
         JTextField editor = rowEditorText(panel, "test.handler");
         onEdt(() -> editor.setText("not-applied-handler"));
+        onEdt(() -> { });
         assertEquals(GuiColors.getUnsaved(), labelWithText(panel, "test.handler").getForeground(),
                 "editing the value diverges from the running baseline -> Not applied (yellow)");
         assertEquals("Status: Not applied", editor.getToolTipText(),
@@ -738,6 +741,7 @@ class ModuleLoggingProfilePanelTest {
             // "Reset to Applied" becomes enabled.
             JTextField editor = rowEditorText(panel, "test.handler");
             onEdt(() -> editor.setText("refresh-baseline-drift"));
+            onEdt(() -> { });
             assertTrue(findButtonByTooltip(panel, "Reset to Applied<br>").isEnabled(),
                     "Reset to Applied is enabled while a row is not applied");
 
@@ -751,6 +755,7 @@ class ModuleLoggingProfilePanelTest {
             // Reset to Saved reloads the editor from the saved (on-disk) baseline:
             // the edited value is reverted to the profile's content.
             onEdt(() -> editor.setText("refresh-baseline-drift"));
+            onEdt(() -> { });
             onEdt(findButtonByTooltip(panel, "Reset to Saved<br>")::doClick);
             assertEquals("java.util.logging.ConsoleHandler", String.valueOf(editor.getText()),
                     "Reset to Saved reverts the editor to the saved (on-disk) value");
@@ -1983,7 +1988,7 @@ class ModuleLoggingProfilePanelTest {
     }
 
     @Test
-    @DisplayName("combo renderer: the selected profile is saved (yellow) — also while highlighted; applied stays green while highlighted")
+    @DisplayName("combo renderer: the selected profile uses the selected color — also while highlighted; applied stays green")
     void comboRendererPaintsSelectedProfileSavedEvenWhileHighlighted() throws Exception {
         LoggingProfileRepository repo = new LoggingProfileRepository();
         String name = "selected-saved-color-" + System.nanoTime();
@@ -1995,18 +2000,20 @@ class ModuleLoggingProfilePanelTest {
             ModuleLoggingProfilePanel panel = newPanel();
             JComboBox<String> combo = panel.getProfileCombo();
             onEdt(() -> combo.setSelectedItem(name));
+            assertEquals(GuiColors.getSelected(), combo.getForeground(),
+                    "the collapsed selection uses the same selected color as its popup row");
 
             @SuppressWarnings("unchecked")
             ListCellRenderer<String> renderer = (ListCellRenderer<String>) combo.getRenderer();
             JList<String> list = new JList<>();
             JLabel unselected = (JLabel) renderer.getListCellRendererComponent(list, name, -1, false, false);
-            assertEquals(GuiColors.getSaved(), unselected.getForeground(),
-                    "the selected (loaded) profile is painted saved (yellow)");
+            assertEquals(GuiColors.getSelected(), unselected.getForeground(),
+                    "the selected (loaded) profile uses the selected color");
 
             JList<String> options = new JList<>();
             JLabel highlighted = (JLabel) renderer.getListCellRendererComponent(options, name, -1, true, false);
-            assertEquals(GuiColors.getSaved(), highlighted.getForeground(),
-                    "the selected profile keeps its saved (yellow) color while highlighted");
+            assertEquals(GuiColors.getSelected(), highlighted.getForeground(),
+                    "the selected profile keeps the selected color while highlighted");
             assertEquals(options.getSelectionBackground(), highlighted.getBackground(),
                     "the highlighted selected profile keeps the normal selection background");
 
@@ -2348,17 +2355,22 @@ class ModuleLoggingProfilePanelTest {
         AtomicReference<String> captured = new AtomicReference<>();
         AtomicInteger capturedWidth = new AtomicInteger(-1);
         AtomicReference<JDialog> dialogRef = new AtomicReference<>();
+        Rectangle[] dialogBounds = new Rectangle[1];
+        Rectangle[] ownerBounds = new Rectangle[1];
+        boolean[] scrollbarsVisible = new boolean[2];
         CountDownLatch shown = new CountDownLatch(1);
         onEdt(() -> {
             JFrame owner = new JFrame("help-test-owner");
             ModuleLoggingProfilePanel panel = new ModuleLoggingProfilePanel(new TestProvider());
             owner.add(panel);
             owner.setSize(900, 700);
+            owner.setLocationRelativeTo(null);
             owner.setVisible(true);
             // Auto-close the modal help dialog as soon as it appears.
             Timer closer = new Timer(300, e -> {
                 for (Window w : Window.getWindows()) {
-                    if (w instanceof JDialog dialog && dialog.isShowing()) {
+                    if (w instanceof JDialog dialog && dialog.isShowing()
+                            && "Logging Profile Help".equals(dialog.getTitle())) {
                         dialogRef.set(dialog);
                         // Capture: dialog title + every label text of the structured content
                         // + the Close button text.
@@ -2367,6 +2379,11 @@ class ModuleLoggingProfilePanelTest {
                         text = text + " | " + String.join(" ", allLabels(dialog));
                         captured.set(text);
                         capturedWidth.set(dialog.getWidth());
+                        JScrollPane scroll = findFirst(dialog, JScrollPane.class);
+                        scrollbarsVisible[0] = scroll.getHorizontalScrollBar().isVisible();
+                        scrollbarsVisible[1] = scroll.getVerticalScrollBar().isVisible();
+                        dialogBounds[0] = new Rectangle(dialog.getLocationOnScreen(), dialog.getSize());
+                        ownerBounds[0] = new Rectangle(owner.getLocationOnScreen(), owner.getSize());
                         dialog.dispose();
                         shown.countDown();
                         ((Timer) e.getSource()).stop();
@@ -2382,25 +2399,83 @@ class ModuleLoggingProfilePanelTest {
         String text = captured.get();
         assertNotNull(text, "the Help dialog was captured");
         assertTrue(text.contains("Logging Profile Help"), "the dialog title (got: " + text + ")");
-        assertTrue(text.contains("Row colors"), "the default help explains the row colors");
-        assertTrue(text.contains("Unsaved Applied"),
-                "the default help explains all four row states, including unsaved changes matching the applied baseline");
+        assertFalse(text.contains("Row colors"), "Show values state details stay in their dedicated popup");
+        assertFalse(text.contains("Unsaved Applied"), "the general help does not repeat Show values state details");
+        assertFalse(text.contains("Show values"), "the general help does not explain the Show values filter");
         assertTrue(text.contains("Toolbar actions"), "the default help lists the toolbar actions");
         assertTrue(text.contains("Apply"), "the default help explains Apply");
         assertTrue(text.contains("Delete"), "the default help explains Delete");
         assertTrue(text.contains("Close"), "the dialog has a Close button");
-        assertTrue(capturedWidth.get() <= HelpDialog.CONTENT_WIDTH + 120,
-                "the dialog stays compact instead of a full-width banner (width=" + capturedWidth.get() + ")");
-        // The legend names are painted with the palette's real state colors (GuiColors SSOT).
+        assertTrue(capturedWidth.get() <= java.awt.Toolkit.getDefaultToolkit().getScreenSize().width,
+                "the dialog fits within the screen (width=" + capturedWidth.get() + ")");
+        assertFalse(scrollbarsVisible[0], "the initial dialog width fits without a horizontal scrollbar");
+        assertFalse(scrollbarsVisible[1], "the initial dialog height fits without a vertical scrollbar");
+        assertNotNull(dialogBounds[0], "dialog bounds were captured");
+        assertNotNull(ownerBounds[0], "owner bounds were captured");
+        assertEquals(ownerBounds[0].getCenterX(), dialogBounds[0].getCenterX(), 2.0,
+                "the popup is centered horizontally over its owning window");
+        assertEquals(ownerBounds[0].getCenterY(), dialogBounds[0].getCenterY(), 2.0,
+                "the popup is centered vertically over its owning window");
         JDialog dialog = dialogRef.get();
         assertNotNull(dialog, "the help dialog reference was captured");
-        JLabel appliedLabel = findLabel(dialog, "Saved Applied");
-        assertNotNull(appliedLabel, "the legend has a 'Saved Applied' row");
-        assertEquals(GuiColors.getApplied(), appliedLabel.getForeground(),
-                "the 'Saved Applied' legend name uses the palette's applied color");
         onEdt(() -> {
             for (Window w : Window.getWindows()) {
                 if (w instanceof JFrame f && "help-test-owner".equals(f.getTitle())) {
+                    f.dispose();
+                }
+            }
+        });
+    }
+
+    @Test
+    @DisplayName("the Show values popup contains the visible state legend and fits without default scrollbars")
+    void showValuesPopupContainsStateLegend() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display (modal dialog)");
+        AtomicReference<String> captured = new AtomicReference<>();
+        boolean[] scrollbarsVisible = new boolean[2];
+        CountDownLatch shown = new CountDownLatch(1);
+        onEdt(() -> {
+            JFrame owner = new JFrame("show-values-test-owner");
+            ModuleLoggingProfilePanel panel = new ModuleLoggingProfilePanel(new TestProvider());
+            owner.add(panel);
+            owner.setSize(900, 700);
+            owner.setLocationRelativeTo(null);
+            owner.setVisible(true);
+            Timer closer = new Timer(300, e -> {
+                for (Window w : Window.getWindows()) {
+                    if (w instanceof JDialog dialog && dialog.isShowing()
+                            && "Show values".equals(dialog.getTitle())) {
+                        String text = String.join(" ", allLabels(dialog));
+                        captured.set(text);
+                        JScrollPane scroll = findFirst(dialog, JScrollPane.class);
+                        scrollbarsVisible[0] = scroll.getHorizontalScrollBar().isVisible();
+                        scrollbarsVisible[1] = scroll.getVerticalScrollBar().isVisible();
+                        dialog.dispose();
+                        shown.countDown();
+                        ((Timer) e.getSource()).stop();
+                        return;
+                    }
+                }
+            });
+            closer.setRepeats(true);
+            closer.start();
+            findButtonByTooltip(panel, "Show values information").doClick();
+        });
+        assertTrue(shown.await(10, TimeUnit.SECONDS), "the Show values popup appeared");
+        String text = captured.get();
+        assertNotNull(text, "the Show values popup was captured");
+        for (String state : List.of("Unsaved", "Unsaved Applied", "Unsaved Init",
+                "Saved", "Saved Init", "Saved Applied")) {
+            assertTrue(text.contains(state), "the popup explains visible state '" + state + "': " + text);
+        }
+        assertTrue(text.contains("Choose which row states to show"),
+                "the popup explains the Show values checkboxes");
+        assertFalse(text.contains("Toolbar actions"), "toolbar details stay in the general help");
+        assertFalse(scrollbarsVisible[0], "the default Show values popup has no horizontal scrollbar");
+        assertFalse(scrollbarsVisible[1], "the default Show values popup has no vertical scrollbar");
+        onEdt(() -> {
+            for (Window w : Window.getWindows()) {
+                if (w instanceof JFrame f && "show-values-test-owner".equals(f.getTitle())) {
                     f.dispose();
                 }
             }
@@ -2706,6 +2781,7 @@ class ModuleLoggingProfilePanelTest {
             onEdt(() -> panel.createProfileFromDefaults(a));
             // Make the handler row dirty: the label + editor get the unsaved color.
             onEdt(() -> rowEditorText(panel, "test.handler").setText("custom.handler.a"));
+            onEdt(() -> { });
             SearchMatchLabel dirtyLabel = labelWithText(panel, "test.handler *");
             assertNotNull(dirtyLabel, "the dirty row label carries the unsaved star");
             assertEquals(GuiColors.getUnsaved(), dirtyLabel.getForeground(),
@@ -2802,6 +2878,7 @@ class ModuleLoggingProfilePanelTest {
             // An unsaved editor change must activate Apply — it then acts as
             // Save and Apply (persist the edit to the profile, then apply it).
             onEdt(() -> rowEditorText(fresh, "test.handler").setText("custom.handler.unsaved"));
+            onEdt(() -> { });
             assertTrue(findButtonByTooltip(fresh, "Apply<br>").isEnabled(),
                     "Apply is enabled while the applied profile has unsaved editor changes (Save and Apply)");
         } catch (Exception e) {
@@ -2973,15 +3050,32 @@ class ModuleLoggingProfilePanelTest {
     }
 
     @Test
-    @DisplayName("editing against the virtual 'Default' profile is starred too (it cannot be saved)")
+    @DisplayName("editing the virtual 'Default' profile immediately updates its profile and row stars")
     void unsavedRowIsStarredUnderDefaultProfile() {
         ModuleLoggingProfilePanel panel = newPanel();
-        // The Default entry is selected on construction; any change is unsaved.
+        JComboBox<String> profileCombo = panel.getProfileCombo();
+        assertEquals(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY, profileCombo.getSelectedItem());
+        assertEquals(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY,
+                profileCellText(panel, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY),
+                "the clean virtual default starts without a star");
+
         JComboBox<?> level = assertInstanceOf(JComboBox.class, editorAfterLabel(panel, "test.level"));
-        onEdt(() -> level.setSelectedItem("DEBUG"));
+        final String[] saved = new String[1];
+        onEdt(() -> saved[0] = (String) level.getSelectedItem());
+        String changed = "OFF".equals(saved[0]) ? "INFO" : "OFF";
+        onEdt(() -> level.setSelectedItem(changed));
+
         List<String> labels = allLabels(panel);
         assertTrue(labels.stream().anyMatch(l -> l != null && l.startsWith("test.level") && l.endsWith("*")),
                 "the changed row carries the trailing star; labels=" + labels);
+        assertEquals(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY + " *",
+                profileCellText(panel, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY),
+                "the collapsed selection's renderer immediately marks the dirty virtual default");
+
+        onEdt(() -> level.setSelectedItem(saved[0]));
+        assertEquals(ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY,
+                profileCellText(panel, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY),
+                "reverting to the saved value immediately removes the virtual-default star");
     }
 
     /**
@@ -3160,8 +3254,12 @@ class ModuleLoggingProfilePanelTest {
             keyCombo.setSelectedItem("org.eclipse.jetty.level"); // default OFF (a log level)
             fireKeyComboAction(keyCombo);
             JCheckBox levelBox = findAddKeyLevelBox(panel);
+            JComboBox<String> levelInput = findAddKeyLevelCombo(panel);
+            JTextField textInput = findKeyValueInput(panel);
             assertTrue(levelBox.isSelected(), "the 'log level' checkbox is selected for a level default");
-            assertEquals("OFF", findAddKeyLevelCombo(panel).getSelectedItem(),
+            assertTrue(levelInput.isVisible(), "selecting a level key shows the level selector");
+            assertFalse(textInput.isVisible(), "selecting a level key hides the plain text field");
+            assertEquals("OFF", levelInput.getSelectedItem(),
                     "the level combo is pre-filled with the key's default");
         });
     }
@@ -3178,8 +3276,86 @@ class ModuleLoggingProfilePanelTest {
             fireKeyComboAction(keyCombo);
             JCheckBox levelBox = findAddKeyLevelBox(panel);
             assertFalse(levelBox.isSelected(), "the 'log level' checkbox stays clear for a text default");
+            assertTrue(findKeyValueInput(panel).isVisible(), "selecting a text key shows the plain text field");
+            assertFalse(findAddKeyLevelCombo(panel).isVisible(), "selecting a text key hides the level selector");
             assertEquals("1500", findKeyValueInput(panel).getText(),
                     "the plain value field is pre-filled with the key's default");
+        });
+    }
+
+    @Test
+    @DisplayName("typing filters suggested keys and an exact match selects the correct value editor")
+    void typingFiltersKeysAndAutoSelectsValueType() {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        ModuleLoggingProfilePanel panel = newCuratedPanel();
+        JComboBox<String> keyCombo = findKeyCombo(panel);
+        JTextField editor = (JTextField) keyCombo.getEditor().getEditorComponent();
+        Object model = keyCombo.getModel();
+        int allSuggestionCount = keyCombo.getItemCount();
+        assertTrue(allSuggestionCount > 1, "the curated list has multiple suggestions");
+        assertEquals(Math.min(10, allSuggestionCount), keyCombo.getMaximumRowCount(),
+                "the popup displays up to ten rows and scrolls for larger result sets");
+
+        onEdt(() -> editor.setText("mariadb"));
+        onEdt(() -> {
+            assertSame(model, keyCombo.getModel(), "filtering updates the existing model without replacing the open popup");
+            assertEquals("mariadb", ((FilteredComboBoxModel<?>) model).getFilter(),
+                    "the editor document updates the model filter");
+            assertEquals(1, keyCombo.getItemCount());
+            assertEquals("org.mariadb.jdbc.level", keyCombo.getItemAt(0));
+            assertEquals(1, keyCombo.getMaximumRowCount(),
+                    "the popup height contracts to the number of matching suggestions");
+        });
+
+        onEdt(() -> editor.setText("org.post"));
+        onEdt(() -> {
+            assertSame(model, keyCombo.getModel(), "the model stays stable across successive keystrokes");
+            assertEquals(1, keyCombo.getItemCount(), "only matching suggestions remain in the dropdown");
+            assertEquals("org.postgresql.level", keyCombo.getItemAt(0));
+        });
+
+        onEdt(() -> editor.setText("org.eclipse.jetty.level"));
+        onEdt(() -> {
+            assertTrue(findAddKeyLevelBox(panel).isSelected(),
+                    "typing an exact log-level key switches the initial value to the level editor");
+            assertTrue(findAddKeyLevelCombo(panel).isVisible(),
+                    "typing an exact log-level key shows the level selector");
+            assertFalse(findKeyValueInput(panel).isVisible(),
+                    "typing an exact log-level key hides the plain text field");
+            assertEquals("OFF", findAddKeyLevelCombo(panel).getSelectedItem(),
+                    "the matching suggestion supplies its default log level");
+            assertEquals("org.eclipse.jetty.level", editor.getText(),
+                    "filtering preserves the user's key text");
+        });
+
+        onEdt(() -> editor.setText("no-such-logging-key"));
+        onEdt(() -> assertEquals(0, keyCombo.getItemCount(), "non-matching text has no suggestions"));
+
+        onEdt(() -> editor.setText(""));
+        onEdt(() -> {
+            assertEquals(allSuggestionCount, keyCombo.getItemCount(),
+                    "deleting back to an empty query restores the full suggestion list");
+            assertEquals(Math.min(10, allSuggestionCount), keyCombo.getMaximumRowCount(),
+                    "the popup height grows again and retains its scroll limit");
+            assertEquals("", editor.getText(), "the cleared query stays empty");
+        });
+    }
+
+    @Test
+    @DisplayName("the node key filter finds OCL logger suggestions while typing")
+    void nodeKeyFilterFindsOclLogger() {
+        assumeFalse(GraphicsEnvironment.isHeadless());
+        final ModuleLoggingProfilePanel[] holder = new ModuleLoggingProfilePanel[1];
+        onEdt(() -> holder[0] = new ModuleLoggingProfilePanel(new NodeLoggingProvider()));
+        JComboBox<String> keyCombo = findKeyCombo(holder[0]);
+        JTextField editor = (JTextField) keyCombo.getEditor().getEditorComponent();
+        Object model = keyCombo.getModel();
+
+        onEdt(() -> editor.setText("ocl"));
+        onEdt(() -> {
+            assertSame(model, keyCombo.getModel(), "typing does not replace the live popup model");
+            assertEquals(1, keyCombo.getItemCount());
+            assertEquals("application.module.node.OCLPoC.level", keyCombo.getItemAt(0));
         });
     }
 

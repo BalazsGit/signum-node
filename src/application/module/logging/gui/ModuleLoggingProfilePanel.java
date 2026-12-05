@@ -1,5 +1,6 @@
 package application.module.logging.gui;
 
+import application.module.appearance.AppearanceDefaults;
 import application.api.ModuleContext;
 import application.module.logging.GlobalLoggingApplier;
 import application.module.logging.LoggingProfileRepository;
@@ -9,6 +10,7 @@ import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.DialogUtils;
 import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.ComboSearchHighlightRenderer;
+import application.utils.gui.FilteredComboBoxModel;
 import application.utils.gui.FlatIconButton;
 import application.utils.gui.FlatPlusButton;
 import application.utils.gui.GuiColors;
@@ -156,6 +158,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
     private static final String[] LOG_LEVELS =
             {"ERROR", "WARN", "INFO", "DEBUG", "TRACE", "OFF"};
+    private static final int KEY_COMBO_MAX_VISIBLE_ROWS = 10;
 
     /**
      * The virtual {@code (default)} profile entry shown at the top of the
@@ -164,7 +167,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * on-disk profile file: nothing is written to disk for it, and the legacy
      * reserved on-disk names are not listed at all.
      */
-    public static final String DEFAULT_PROFILE_ENTRY = "(default)";
+    public static final String DEFAULT_PROFILE_ENTRY = AppearanceDefaults.DEFAULT_PROFILE_NAME;
 
     /**
      * The ONE uniform gap used between every element of a row (the toolbar
@@ -234,6 +237,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
      *  REPLACES an editable combo's editor text field, leaving the previous binding on a
      *  detached field — the maps let {@link #rebindRowDocumentListeners()} re-attach it. */
     private final Map<String, JTextField> rowListenerBindings = new LinkedHashMap<>();
+    /** Row changes are processed after document updates finish, avoiding transient empty values. */
+    private final Set<String> pendingEditorUpdates = new HashSet<>();
     /** key → the application default value of the row (also the value shown for the virtual "Default" profile). */
     private final Map<String, String> rowDefaults = new LinkedHashMap<>();
     /** key → the SAVED (on-disk) baseline value of the row (kept for the value combos' per-item dropdown coloring). */
@@ -271,6 +276,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private int actionColumnWidth;
     /** The "Add key" row's key dropdown (built only when {@link #keySuggestions} is non-empty). */
     private JComboBox<String> keyCombo;
+    /** Kept stable while filtering so the open popup does not close/reopen on every keystroke. */
+    private FilteredComboBoxModel<String> keyComboModel;
+    private JTextField keyComboEditorBinding;
+    private DocumentListener keyComboDocumentListener;
+    private boolean keyComboFilterPending;
+    private boolean keyComboFiltering;
     /**
      * The suggested logging keys for this module's "Add key" row, resolved from
      * {@link LoggingKeyCatalog} by the provider's module id. When non-empty, the key input is an
@@ -683,10 +694,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
             showSavedInitBox.setVisible(false);
             showAppliedBox.setVisible(false);
         }
-        // The color-legend help button — its legend covers the shared states
-        // and both logging-profile init states.
+        // Keep row-state explanations in the Show values help, not the general profile help.
         JButton colorHelpBtn = new HelpButton();
-        colorHelpBtn.setToolTipText("Detailed Color Legend");
+        colorHelpBtn.setToolTipText("Show values information");
         colorHelpBtn.addActionListener(e -> showColorLegendHelp());
         statusPanel.add(colorHelpBtn);
         filterBox.add(statusPanel);
@@ -793,14 +803,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
      */
     private void showColorLegendHelp() {
         JComponent content = HelpDialog.content();
-        content.add(HelpDialog.title("Color Legend"));
+        content.add(HelpDialog.title("Show values"));
         content.add(Box.createVerticalStrut(10));
         content.add(HelpDialog.paragraph(
-                "The row color shows how the value relates to the selected profile and "
-                        + "the running configuration."));
+                "Choose which row states to show. Each row has one state; the legend explains what "
+                        + "that state means and how its color relates to the profile and running configuration."));
         content.add(Box.createVerticalStrut(8));
         addStateLegend(content);
-        HelpDialog.show(this, "Color Legend", content);
+        HelpDialog.show(this, "Show values", content);
     }
 
     /**
@@ -868,6 +878,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         int style = profileEntryStyle(selected);
         profileCombo.setFont(style == Font.PLAIN ? baseFont : baseFont.deriveFont(style));
+        Color foreground = isAppliedProfile(selected)
+                ? GuiColors.getApplied()
+                : (selected.equals(currentProfileName)
+                        ? GuiColors.getSelected()
+                        : UIManager.getColor("ComboBox.foreground"));
+        profileCombo.setForeground(foreground != null ? foreground : GuiColors.getUnsaved());
     }
 
     /**
@@ -910,10 +926,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * with a leading check icon (the two-state module mode has no applied
      * profile — {@link #isAppliedProfile(String)} is always false there), and
      * the profile currently <b>loaded</b> into the editor (the combo's
-     * selection) is painted in the saved (yellow) color, so both are
+     * selection) is painted in the selected color, so both are
      * recognizable at a glance. The virtual "Default" entry counts as applied
      * when no explicit profile (or the reserved sample config) is the applied
-     * marker. The status colors (applied green / saved yellow) stay visible
+     * marker. The status colors (applied green / selected blue) stay visible
      * even while the item is highlighted by the mouse in the open dropdown —
      * the database/Sqlite profile combo convention (see
      * {@link ConfigurationUtils#createProfileComboBoxRenderer}): only the
@@ -938,7 +954,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             setText(name);
             // A profile with unsaved (workspace) edits carries the trailing
             // star — the node configuration panel's convention.
-            if (name != null && dirtyProfiles.contains(name)) {
+            if (hasDirtyProfileEdits(name)) {
                 setText(name + " *");
             }
             // The font style of the entry (the appearance-module cue): the
@@ -958,11 +974,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 // background follows the selection state).
                 setForeground(GuiColors.getApplied());
             } else if (name != null && name.equals(currentProfileName)) {
-                // The profile loaded into the editor (the combo's selection) is
-                // the saved (yellow) one — also while highlighted.
-                setForeground(GuiColors.getSaved());
+                // The profile loaded into the editor is selected, not saved-state.
+                setForeground(GuiColors.getSelected());
             } else {
-                setForeground(isSelected ? list.getSelectionForeground() : list.getForeground());
+                Color listForeground = UIManager.getColor("List.foreground");
+                setForeground(isSelected ? list.getSelectionForeground()
+                        : (listForeground != null ? listForeground : GuiColors.getUnsaved()));
             }
             setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             return this;
@@ -975,7 +992,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      *         applied concept at all (the profile is a definition only), so
      *         this is always false.
      */
-    private boolean isAppliedProfile(String name) {
+    protected boolean isAppliedProfile(String name) {
         if (twoStateModuleMode || name == null) {
             return false;
         }
@@ -1065,7 +1082,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      */
     private void buildAddKeyControls() {
         // The module's suggested logging keys (see LoggingKeyCatalog) decide the key input's
-        // kind: a curated module (system / node / database / browser) gets an editable dropdown
+        // kind: a curated scope (system / node / database) gets an editable dropdown
         // of its keys (selecting one auto-fills its default value + type); a module with no
         // curated keys (e.g. a test module) keeps the plain text field and no info icons.
         keySuggestions = LoggingKeyCatalog.suggestionsForModule(provider.getModuleId());
@@ -1073,6 +1090,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             keyInput = buildKeyTextField();
         } else {
             keyCombo = buildKeyCombo();
+            bindKeyComboSearchListener();
         }
 
         // The key's INITIAL VALUE: two editors share one cell — the plain
@@ -1138,6 +1156,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             keyValueInput.setVisible(!level);
             keyLevelInput.setVisible(level);
             keyValueCell.revalidate();
+            keyValueCell.repaint();
         }
     }
 
@@ -1163,8 +1182,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * leaves the value for the user to set.
      */
     private JComboBox<String> buildKeyCombo() {
-        JComboBox<String> combo = new ConfigurationUtils.StandardHeightComboBox<>(keyOptions().toArray(new String[0]));
+        keyComboModel = new FilteredComboBoxModel<>(
+                keyOptions(), FilteredComboBoxModel.MatchMode.CONTAINS);
+        JComboBox<String> combo = new ConfigurationUtils.StandardHeightComboBox<>();
+        combo.setModel(keyComboModel);
         combo.setEditable(true);
+        combo.setMaximumRowCount(Math.min(KEY_COMBO_MAX_VISIBLE_ROWS, Math.max(1, keyComboModel.getSize())));
         ConfigurationUtils.styleComboEditor(combo);
         // Start empty (like the plain field): the constructor selects the first option, but the
         // "Add key" row should begin blank — the user picks a key (or types one).
@@ -1185,6 +1208,110 @@ public class ModuleLoggingProfilePanel extends JPanel {
             }
         });
         return combo;
+    }
+
+    /** Rebinds the key-search listener after construction or an L&F editor replacement. */
+    private void bindKeyComboSearchListener() {
+        if (keyComboEditorBinding != null && keyComboDocumentListener != null) {
+            keyComboEditorBinding.getDocument().removeDocumentListener(keyComboDocumentListener);
+        }
+        keyComboEditorBinding = null;
+        keyComboDocumentListener = null;
+        if (keyCombo == null || !keyCombo.isEditable()) {
+            return;
+        }
+        JComponent editorComponent = (JComponent) keyCombo.getEditor().getEditorComponent();
+        JTextField field = editorTextField(editorComponent);
+        if (field == null) {
+            return;
+        }
+        DocumentListener listener = new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                scheduleKeyComboFiltering();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                scheduleKeyComboFiltering();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                scheduleKeyComboFiltering();
+            }
+        };
+        field.getDocument().addDocumentListener(listener);
+        keyComboEditorBinding = field;
+        keyComboDocumentListener = listener;
+    }
+
+    /** Debounces model changes until the current key-document update has completed. */
+    private void scheduleKeyComboFiltering() {
+        if (keyComboFiltering) {
+            return;
+        }
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::scheduleKeyComboFiltering);
+            return;
+        }
+        if (keyComboFilterPending) {
+            return;
+        }
+        keyComboFilterPending = true;
+        SwingUtilities.invokeLater(() -> {
+            keyComboFilterPending = false;
+            refreshFilteredKeyComboModel();
+        });
+    }
+
+    /** Filters the suggested keys by the current text while preserving the editor text and caret. */
+    private void refreshFilteredKeyComboModel() {
+        if (keyCombo == null) {
+            return;
+        }
+        JComponent editorComponent = (JComponent) keyCombo.getEditor().getEditorComponent();
+        JTextField field = editorTextField(editorComponent);
+        String query = field == null ? "" : field.getText();
+        int caret = field == null ? 0 : field.getCaretPosition();
+        boolean popupWasVisible = keyCombo.isPopupVisible();
+        boolean clearingFilter = !keyComboModel.getFilter().isEmpty() && query.isEmpty();
+        String normalizedQuery = query.toLowerCase(Locale.ROOT);
+        boolean previousProgrammaticChange = isProgrammaticChange;
+        keyComboFiltering = true;
+        isProgrammaticChange = true;
+        try {
+            keyComboModel.setFilter(normalizedQuery);
+            keyCombo.setSelectedItem(query.isEmpty() ? null : query);
+            keyCombo.setMaximumRowCount(
+                    Math.min(KEY_COMBO_MAX_VISIBLE_ROWS, Math.max(1, keyComboModel.getSize())));
+
+            editorComponent = (JComponent) keyCombo.getEditor().getEditorComponent();
+            field = editorTextField(editorComponent);
+            if (field != null) {
+                if (!query.equals(field.getText())) {
+                    field.setText(query);
+                }
+                field.setCaretPosition(Math.min(caret, query.length()));
+            }
+        } finally {
+            isProgrammaticChange = previousProgrammaticChange;
+            keyComboFiltering = false;
+        }
+
+        LoggingKeyCatalog.KeySuggestion exactMatch = findSuggestion(query);
+        if (exactMatch != null) {
+            applyKeySelection(exactMatch.key());
+        }
+        if (keyComboModel.getSize() == 0) {
+            if (keyCombo.isPopupVisible()) {
+                keyCombo.hidePopup();
+            }
+        } else if (keyCombo.isShowing()
+                && (popupWasVisible || ((clearingFilter || !query.isEmpty()) && field != null && field.hasFocus()))
+                && !keyCombo.isPopupVisible()) {
+            keyCombo.showPopup();
+        }
     }
 
     /** The module's suggested keys that are not already editor rows (the dropdown options). */
@@ -1211,7 +1338,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         boolean level = isLogLevel(suggestion.defaultValue());
         isProgrammaticChange = true;
         try {
-            keyLevelTypeBox.setSelected(level); // also shows the matching value editor
+            keyLevelTypeBox.setSelected(level);
+            showKeyValueEditor(level);
             if (level) {
                 keyLevelInput.setSelectedItem(suggestion.defaultValue());
             } else {
@@ -1259,12 +1387,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         if (keyCombo == null) {
             return;
         }
-        isProgrammaticChange = true;
-        try {
-            keyCombo.setModel(new DefaultComboBoxModel<>(keyOptions().toArray(new String[0])));
-        } finally {
-            isProgrammaticChange = false;
-        }
+        keyComboModel.setItems(keyOptions());
+        refreshFilteredKeyComboModel();
     }
 
     /** The curated suggestion for a key, or {@code null} when the key is outside the catalog. */
@@ -1455,14 +1579,14 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 @Override
                 public void insertUpdate(DocumentEvent e) {
                     if (!isProgrammaticChange) {
-                        handleEditorValueChange(key);
+                        scheduleEditorValueChange(key);
                     }
                 }
 
                 @Override
                 public void removeUpdate(DocumentEvent e) {
                     if (!isProgrammaticChange) {
-                        handleEditorValueChange(key);
+                        scheduleEditorValueChange(key);
                     }
                 }
 
@@ -1475,23 +1599,40 @@ public class ModuleLoggingProfilePanel extends JPanel {
             listener = new DocumentListener() {
                 @Override
                 public void insertUpdate(DocumentEvent e) {
-                    handleEditorValueChange(key);
+                    scheduleEditorValueChange(key);
                 }
 
                 @Override
                 public void removeUpdate(DocumentEvent e) {
-                    handleEditorValueChange(key);
+                    scheduleEditorValueChange(key);
                 }
 
                 @Override
                 public void changedUpdate(DocumentEvent e) {
-                    handleEditorValueChange(key);
+                    scheduleEditorValueChange(key);
                 }
             };
         }
         target.getDocument().addDocumentListener(listener);
         rowDocumentListeners.put(key, listener);
         rowListenerBindings.put(key, target);
+    }
+
+    /** Coalesces document events and evaluates the final value on the next EDT turn. */
+    private void scheduleEditorValueChange(String key) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> scheduleEditorValueChange(key));
+            return;
+        }
+        if (!pendingEditorUpdates.add(key)) {
+            return;
+        }
+        SwingUtilities.invokeLater(() -> {
+            pendingEditorUpdates.remove(key);
+            if (rowEditors.containsKey(key)) {
+                handleEditorValueChange(key);
+            }
+        });
     }
 
     /**
@@ -1836,12 +1977,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
      */
     private void handleEditorValueChange(String key) {
         recomputeRowStates();
-        // The profile combo's dirty star is driven by dirtyProfiles (not rowStates)
-        // and otherwise only syncs on switch/save/rename/delete/refresh — so a live
-        // edit, or a revert back to the saved value, would leave the combo's star
-        // stale until the next profile switch. Sync it here so the profile star
-        // appears/disappears immediately, in lockstep with the per-row star.
+        // Keep the selected profile's workspace/status display in sync with the
+        // live editor. The virtual default uses its saved L0 baseline directly
+        // instead of the workspace map, so refresh its collapsed style as well.
         syncWorkspaceForSelectedProfile();
+        updateProfileComboCollapsedStyle();
+        profileCombo.repaint();
         updateProfileActionButtons(); // Save / Apply availability follows the row states
         JComponent editor = rowEditors.get(key);
         JLabel label = rowLabelComponents.get(key);
@@ -2122,6 +2263,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // height while the level combos grow, and the Initial value box
             // would no longer match the Key box's size.
             SwingUtilities.invokeLater(() -> {
+                bindKeyComboSearchListener();
                 if (keyInput != null) {
                     ConfigurationUtils.styleInputComponent(keyInput);
                 } else {
@@ -2900,7 +3042,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         resetSavedBtn = new JButton();
         resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
                 "Reset to Saved<br><br>Restores the editor values from the selected profile's "
-                        + "saved baseline. On the virtual (default) entry that baseline is the "
+                        + "saved baseline. On the virtual " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML
+                        + " entry that baseline is the "
                         + "built-in L0 default, so it resets the editor to the hardcoded "
                         + "defaults. Does not save or apply — only resets the editor. Inactive "
                         + "only while nothing is selected."));
@@ -3008,7 +3151,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 saveAsButton);
         float iconSize = GuiConstants.getToolBarIconSize();
         ConfigurationUtils.styleProfileIconButton(saveButton, FontAwesome.FLOPPY_O, GuiColors.getSaved(), iconSize);
-        ConfigurationUtils.styleProfileIconButton(applyButton, FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(),
+        ConfigurationUtils.styleProfileIconButton(applyButton, FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(),
                 iconSize);
         // The two baseline reset buttons: each carries the state color of the
         // baseline it restores (saved yellow / applied green) — the disk glyph
@@ -3532,7 +3675,23 @@ public class ModuleLoggingProfilePanel extends JPanel {
      *         shown next to it in the profile menu)
      */
     protected boolean hasDirtyProfileEdits(String profileName) {
-        return profileName != null && dirtyProfiles.contains(profileName);
+        if (profileName == null) {
+            return false;
+        }
+        if (DEFAULT_PROFILE_ENTRY.equals(profileName)) {
+            return profileName.equals(currentProfileName) && hasUnsavedSavedValues();
+        }
+        return dirtyProfiles.contains(profileName)
+                || (profileName.equals(currentProfileName) && hasUnsavedSavedValues());
+    }
+
+    private boolean hasUnsavedSavedValues() {
+        for (String key : rowKeys()) {
+            if (isRowUnsaved(key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -3804,7 +3963,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
                     ? createApplyConfirmationContent(message, restartOption)
                     : message;
             int result = DialogUtils.confirm(this,
-                    DialogUtils.actionIcon(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied()),
+                    DialogUtils.actionIcon(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied()),
                     "Apply Profile", confirmationContent, JOptionPane.YES_NO_OPTION, null, null);
             if (result != JOptionPane.YES_OPTION) {
                 return;
@@ -4104,8 +4263,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * Builds the core's structured default help content (shown by the Help button when a host
      * does not register its own via {@link #setHelpSupplier(java.util.function.Supplier)}).
      * One shared family of popups: the same {@link HelpDialog} row components the appearance
-     * profile help uses — short plain-text rows, the state legend driven by the visible
-     * "Show values" boxes, and the toolbar actions with their actual icons.
+     * profile help uses — short plain-text rows and toolbar actions with their actual icons.
      */
     private JComponent buildDefaultHelpContent() {
         Color iconColor = GuiColors.getButtonIcon();
@@ -4117,13 +4275,6 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
                         + "are dropdowns, other rows accept text."));
         content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Row colors"));
-        addStateLegend(content);
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
-                        + "<b>Search</b> box matches the row label, key or value."));
-        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
@@ -4131,11 +4282,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
         content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
                 "Saves the current values to the selected profile. "
                         + "Enabled while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Apply",
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), "Apply",
                 "Applies the selected profile to the running module (no restart). "
                         + "Does not save unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile (the built-in Default cannot be renamed)."));
+                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
                 "Restores the editor to the module's built-in default values (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
@@ -4149,18 +4300,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
                 "Re-reads the profiles and the selected profile from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
+                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
                 "Opens this help."));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.paragraph(
+                "The <b>Search</b> box matches the row label, key or value."));
         return content;
     }
 
     /**
-     * The shared "Row colors" legend: one {@link HelpDialog#legendRow} per VISIBLE state box,
+     * The shared "Show values" legend: one {@link HelpDialog#legendRow} per VISIBLE state box,
      * in the filter's own order. The boxes are the single source of truth — label, color and
-     * visibility all match the "Show values" filter the user sees — so the main help, the
-     * color-legend popup and the host (system / node) helps read identically in every
-     * row-state mode (six-state, four-state, two-state or the relabeled applied axis).
+     * visibility all match the filter the user sees in every row-state mode.
      */
     protected void addStateLegend(JComponent content) {
         for (JCheckBox box : new JCheckBox[]{
@@ -4219,13 +4371,6 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "are dropdowns, other rows accept text. A profile is a definition only: "
                         + "every value is compared against the selected profile's saved content."));
         content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Row colors"));
-        addStateLegend(content);
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
-                        + "<b>Search</b> box matches the row label, key or value."));
-        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
@@ -4234,7 +4379,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 "Saves the current values to the selected profile. "
                         + "Enabled while there are unsaved changes."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile (the built-in Default cannot be renamed)."));
+                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
                 "Restores the editor to the module's built-in default values (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
@@ -4246,9 +4391,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
                 "Re-reads the profiles and the selected profile from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
+                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
                 "Opens this help."));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.paragraph(
+                "The <b>Search</b> box matches the row label, key or value."));
         return content;
     }
 

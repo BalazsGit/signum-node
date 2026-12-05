@@ -417,6 +417,7 @@ class SystemLoggingPanelTest {
             // + the star) and clear the stale italic cue (15002 is neither the default
             // nor the startup value).
             onEdt(() -> field.setText("15002"));
+            onEdt(() -> { });
             assertEquals("15002", field.getText());
             assertTrue(label.getText().endsWith(" *"), "the edited row is unsaved (star); label=" + label.getText());
             assertEquals(GuiColors.getUnsaved(), field.getForeground(),
@@ -454,6 +455,7 @@ class SystemLoggingPanelTest {
                     "the untouched row reads applied; color=" + label.getForeground());
             // The reported bug: typing did not refresh the row's state immediately.
             onEdt(() -> field.setText("15002"));
+            onEdt(() -> { });
             assertEquals("15002", field.getText());
             assertEquals(GuiColors.getUnsaved(), label.getForeground(),
                     "the state must refresh immediately on typing; color=" + label.getForeground());
@@ -461,6 +463,7 @@ class SystemLoggingPanelTest {
                     "the edited row carries the unsaved star; label=" + label.getText());
             // And typing back to the baseline re-reads applied immediately.
             onEdt(() -> field.setText("1500"));
+            onEdt(() -> { });
             assertEquals(GuiColors.getApplied(), label.getForeground(),
                     "restoring the baseline value re-reads applied immediately; color=" + label.getForeground());
         } finally {
@@ -484,6 +487,7 @@ class SystemLoggingPanelTest {
             JComboBox<?> combo = assertInstanceOf(JComboBox.class, editorForLabel(panel, key),
                     "the console buffer editor is an editable combo");
             javax.swing.JTextField field = textFieldOf(combo);
+            String savedValue = field.getText();
             // The loaded editor value is the L0 (saved) baseline. Diverge the APPLIED
             // (running) baseline from it: the row now DIFFERS from the running
             // configuration (not applied) while still EQUALING the saved (L0) default.
@@ -493,6 +497,17 @@ class SystemLoggingPanelTest {
             onEdt(panel::reevaluateRowStates);
             JLabel label = findLabel(panel, key);
             assertNotNull(label, "the row label exists after the re-render");
+            @SuppressWarnings("unchecked")
+            javax.swing.ListCellRenderer<String> profileRenderer =
+                    (javax.swing.ListCellRenderer<String>) panel.getProfileCombo().getRenderer();
+            javax.swing.JList<String> profileList = new javax.swing.JList<>();
+            onEdt(() -> {
+                JLabel profileCell = (JLabel) profileRenderer.getListCellRendererComponent(
+                        profileList, "(default)", -1, false, false);
+                assertFalse(profileCell.getText().endsWith(" *"),
+                        "the profile has no star when editor values equal the saved L0 defaults, "
+                                + "even though one row is not applied");
+            });
             // Not applied (it differs from the running baseline): the unsaved color...
             assertEquals(GuiColors.getUnsaved(), label.getForeground(),
                     "a row differing from the running baseline reads not-applied; color=" + label.getForeground());
@@ -502,10 +517,28 @@ class SystemLoggingPanelTest {
             // Editing to the applied value: it now EQUALS the running configuration
             // (applied, green) while DIFFERING from the saved (L0) default -> the star.
             onEdt(() -> field.setText("99999"));
+            onEdt(() -> { });
             assertEquals(GuiColors.getApplied(), label.getForeground(),
                     "a row matching the running baseline reads applied; color=" + label.getForeground());
             assertTrue(label.getText().endsWith(" *"),
                     "a row differing from the saved default carries the star while applied; label=" + label.getText());
+            onEdt(() -> {
+                JComboBox<?> profileCombo = panel.getProfileCombo();
+                JLabel profileCell = (JLabel) profileRenderer.getListCellRendererComponent(
+                        profileList, "(default)", -1, false, false);
+                assertTrue(profileCell.getText().endsWith(" *"),
+                        "the collapsed selection's renderer immediately marks the dirty virtual default");
+                assertEquals(profileCell.getForeground(), profileCombo.getForeground(),
+                        "the closed combo and its selected popup row show the same applied/selected color");
+            });
+            onEdt(() -> field.setText(savedValue));
+            onEdt(() -> { });
+            onEdt(() -> {
+                JLabel profileCell = (JLabel) profileRenderer.getListCellRendererComponent(
+                        profileList, "(default)", -1, false, false);
+                assertFalse(profileCell.getText().endsWith(" *"),
+                        "reverting to the saved L0 value immediately removes the collapsed star");
+            });
         } finally {
             restoreSystemAppliedMarker(previous);
         }
@@ -715,6 +748,7 @@ class SystemLoggingPanelTest {
             JLabel liveLabel = findLabel(panel, "console.maxLines");
             assertNotNull(liveLabel, "the row label exists after the re-render");
             onEdt(() -> field.setText("15002"));
+            onEdt(() -> { });
             assertEquals("15002", field.getText());
             assertEquals(GuiColors.getUnsaved(), liveLabel.getForeground(),
                     "the state must refresh immediately on typing (FlatLaf); color=" + liveLabel.getForeground());
@@ -917,7 +951,7 @@ class SystemLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("profile menu: the assigned system profile is painted applied (green) with a check; others a gray circle")
+    @DisplayName("profile menu: assignment icons and runtime-applied text color are shown independently")
     void profileMenuRendererColors() throws Exception {
         LoggingProfileRepository repo = new LoggingProfileRepository();
         String target = "zz-system-render-target-" + System.nanoTime();
@@ -938,7 +972,8 @@ class SystemLoggingPanelTest {
                     (javax.swing.ListCellRenderer<String>) panel.getProfileCombo().getRenderer();
             javax.swing.JList<String> list = new javax.swing.JList<>();
 
-            // The assigned profile (target) is painted with the applied (green) color.
+            // Before a different profile is runtime-applied, the startup assignment
+            // is also the applied profile.
             JLabel assignedCell = (JLabel) renderer.getListCellRendererComponent(list, target, -1, false, false);
             assertEquals(GuiColors.getApplied(), assignedCell.getForeground(),
                     "the assigned system profile is painted applied (green)");
@@ -948,10 +983,10 @@ class SystemLoggingPanelTest {
             javax.swing.Icon assignedGlyph = assignedCell.getIcon();
             assertNotNull(assignedGlyph, "the assigned profile carries its assignment icon");
 
-            // An unassigned profile (other, the selected one) is painted saved (yellow).
+            // An unassigned profile (other, the selected one) uses the selected color.
             JLabel otherCell = (JLabel) renderer.getListCellRendererComponent(list, other, -1, false, false);
-            assertEquals(GuiColors.getSaved(), otherCell.getForeground(),
-                    "the selected (loaded) unassigned profile is painted saved (yellow)");
+            assertEquals(GuiColors.getSelected(), otherCell.getForeground(),
+                    "the selected unassigned profile uses the selected color");
             assertNotNull(otherCell.getIcon(), "every entry carries its assignment icon (a gray circle while unassigned)");
             assertNotEquals(assignedGlyph, otherCell.getIcon(),
                     "the assigned and unassigned entries use different icons (check vs. circle)");
@@ -963,7 +998,7 @@ class SystemLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("the collapsed profile combo paints the selected profile's status color (green if assigned, yellow otherwise)")
+    @DisplayName("the collapsed profile combo paints the runtime-applied profile green and another selection yellow")
     void collapsedProfileComboForegroundMatchesStatus() throws Exception {
         LoggingProfileRepository repo = new LoggingProfileRepository();
         String target = "zz-system-collapsed-target-" + System.nanoTime();
@@ -979,19 +1014,66 @@ class SystemLoggingPanelTest {
             SystemLoggingPanel panel = holder[0];
             JComboBox<String> combo = panel.getProfileCombo();
 
-            // The assigned profile, when selected, paints the applied (green) color.
+            // Before a runtime Apply, the assigned profile is the runtime-applied profile.
             onEdt(() -> combo.setSelectedItem(target));
             assertEquals(GuiColors.getApplied(), combo.getForeground(),
-                    "the collapsed selector shows the assigned profile in the applied (green) color");
+                    "the collapsed selector shows the runtime-applied profile in green");
 
-            // An unassigned profile, when selected, paints the saved (yellow) color.
+            // An unassigned profile, when selected, paints the selected color.
             onEdt(() -> combo.setSelectedItem(other));
-            assertEquals(GuiColors.getSaved(), combo.getForeground(),
-                    "the collapsed selector shows an unassigned (loaded) profile in the saved (yellow) color");
+            assertEquals(GuiColors.getSelected(), combo.getForeground(),
+                    "the collapsed selector shows an unassigned (loaded) profile in the selected color");
         } finally {
             restoreSystemAppliedMarker(previous);
             deleteSystemProfileQuietly(target);
             deleteSystemProfileQuietly(other);
+        }
+    }
+
+    @Test
+    @DisplayName("runtime-applied profile color is independent of the system startup assignment")
+    void runtimeAppliedProfileColorIsIndependentOfAssignment() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String assigned = "zz-system-runtime-assigned-" + System.nanoTime();
+        String applied = "zz-system-runtime-applied-" + System.nanoTime();
+        String previous = previousSystemAppliedMarker();
+        try {
+            repo.create(ModuleIds.SYSTEM, assigned, new Properties());
+            repo.create(ModuleIds.SYSTEM, applied, new Properties());
+            repo.setApplied(ModuleIds.SYSTEM, assigned);
+
+            SystemLoggingPanel panel = newPanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> {
+                combo.setSelectedItem(applied);
+                assertEquals(GuiColors.getSelected(), combo.getForeground(),
+                        "before Apply, a selected but unassigned profile uses the selected color");
+                panel.markRuntimeAppliedProfile(applied);
+                assertEquals(GuiColors.getApplied(), combo.getForeground(),
+                        "after Apply, the selected runtime-applied profile is green");
+            });
+            assertEquals(assigned, new LoggingProfileRepository().getApplied(ModuleIds.SYSTEM),
+                    "the runtime-applied profile does not change the startup assignment");
+
+            @SuppressWarnings("unchecked")
+            javax.swing.ListCellRenderer<String> renderer =
+                    (javax.swing.ListCellRenderer<String>) combo.getRenderer();
+            onEdt(() -> {
+                javax.swing.JList<String> list = new javax.swing.JList<>();
+                JLabel assignedCell = (JLabel) renderer.getListCellRendererComponent(
+                        list, assigned, -1, false, false);
+                javax.swing.Icon assignmentIcon = assignedCell.getIcon();
+                JLabel appliedCell = (JLabel) renderer.getListCellRendererComponent(
+                        list, applied, -1, false, false);
+                assertEquals(GuiColors.getApplied(), appliedCell.getForeground(),
+                        "the applied profile name is green even when it is not assigned");
+                assertNotEquals(assignmentIcon, appliedCell.getIcon(),
+                        "the assignment check remains on the assigned profile");
+            });
+        } finally {
+            restoreSystemAppliedMarker(previous);
+            deleteSystemProfileQuietly(assigned);
+            deleteSystemProfileQuietly(applied);
         }
     }
 
@@ -1131,7 +1213,7 @@ class SystemLoggingPanelTest {
                         System.currentTimeMillis(), 0, iconX, y, 0, false));
             });
             assertNotNull(list.getToolTipText(), "hovering the icon zone sets the popup list's tooltip");
-            assertTrue(list.getToolTipText().contains("assign this logging profile to the system"),
+            assertTrue(list.getToolTipText().contains("select this logging profile for system startup"),
                     "the unassigned row's tooltip offers 'Assign'; tooltip=" + list.getToolTipText());
 
             // Collapsed combo: select the created (unassigned) profile, then hover the icon zone.
@@ -1142,7 +1224,7 @@ class SystemLoggingPanelTest {
                         System.currentTimeMillis(), 0, x, 10, 0, false));
             });
             assertNotNull(combo.getToolTipText(), "hovering the collapsed combo's icon zone sets its tooltip");
-            assertTrue(combo.getToolTipText().contains("assign this logging profile to the system"),
+            assertTrue(combo.getToolTipText().contains("select this logging profile for system startup"),
                     "the collapsed combo's tooltip offers 'Assign'; tooltip=" + combo.getToolTipText());
         } finally {
             restoreSystemAppliedMarker(previous);

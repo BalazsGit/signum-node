@@ -1198,7 +1198,7 @@ public class NodeConfigurationPanel extends JPanel {
         // and "applied" palette colors) so they read as the two halves of the
         // save-then-apply flow instead of two identical floppy icons.
         ConfigurationUtils.styleProfileIconButton(saveBtn, FontAwesome.FLOPPY_O, GuiColors.getSaved(), iconSize);
-        ConfigurationUtils.styleProfileIconButton(applyBtn, FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), iconSize);
+        ConfigurationUtils.styleProfileIconButton(applyBtn, FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), iconSize);
         // The two baseline reset buttons carry the state color of the baseline
         // they load (the disk glyph for saved, the download glyph for applied).
         ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(), iconSize);
@@ -2470,7 +2470,7 @@ public class NodeConfigurationPanel extends JPanel {
             return;
         }
         int choice = DialogUtils.confirm(this,
-                DialogUtils.actionIcon(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied()),
+                DialogUtils.actionIcon(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied()),
                 "Apply Configuration",
                 "Apply the saved configuration of profile '" + name + "'? It will restart the node.",
                 JOptionPane.YES_NO_OPTION, null, null);
@@ -3164,7 +3164,7 @@ public class NodeConfigurationPanel extends JPanel {
                 "Saves all unsaved changes to the current profile (reviewing them in a dialog first "
                         + "— you can save, discard all unsaved changes, or cancel). It does not "
                         + "restart the node. Active only while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(),
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(),
                 "Apply",
                 "Applies the saved configuration — marks the profile as applied and restarts the "
                         + "node so the changes take effect. Active only while there are saved, not "
@@ -4017,7 +4017,6 @@ public class NodeConfigurationPanel extends JPanel {
         JComboBox<String> comboBox = new JComboBox<>(new String[0]);
         comboBox.setEditable(true);
         stateAwareCombos.put(comboBox, new StateAwareCombo(prop, options));
-        JComponent editorComponent = (JComponent) comboBox.getEditor().getEditorComponent();
         // the editor TEXT FIELD (wrapped by a panel with the Metal L&F) is
         // styled like a regular input, with the same left margin as the
         // regular (non-editable) selects.
@@ -4046,25 +4045,22 @@ public class NodeConfigurationPanel extends JPanel {
         // Metal editor's text field is NOT the editor component, so Swing does
         // not propagate typed (or programmatically set) characters to an action
         // event synchronously — the dirty state and colors would lag the typing.
-        javax.swing.text.JTextComponent editorText = findEditorText(editorComponent);
-        if (editorText != null) {
-            javax.swing.event.DocumentListener listener = new javax.swing.event.DocumentListener() {
-                @Override
-                public void insertUpdate(javax.swing.event.DocumentEvent e) {
-                    onEditorTextChange(comboBox, prop);
-                }
+        javax.swing.event.DocumentListener listener = new javax.swing.event.DocumentListener() {
+            @Override
+            public void insertUpdate(javax.swing.event.DocumentEvent e) {
+                onEditorTextChange(comboBox, prop);
+            }
 
-                @Override
-                public void removeUpdate(javax.swing.event.DocumentEvent e) {
-                    onEditorTextChange(comboBox, prop);
-                }
+            @Override
+            public void removeUpdate(javax.swing.event.DocumentEvent e) {
+                onEditorTextChange(comboBox, prop);
+            }
 
-                @Override
-                public void changedUpdate(javax.swing.event.DocumentEvent e) {
-                }
-            };
-            editorText.getDocument().addDocumentListener(listener);
-        }
+            @Override
+            public void changedUpdate(javax.swing.event.DocumentEvent e) {
+            }
+        };
+        bindStateAwareEditorDocument(comboBox, listener);
         comboBox.addActionListener(e -> {
             if (isProgrammaticChange)
                 return;
@@ -4072,6 +4068,53 @@ public class NodeConfigurationPanel extends JPanel {
             updateDirtyStatus();
         });
         return comboBox;
+    }
+
+    private void bindStateAwareEditorDocument(
+            JComboBox<String> comboBox, javax.swing.event.DocumentListener documentListener) {
+        class EditorDocumentBinding implements java.beans.PropertyChangeListener {
+            private JTextComponent editorText;
+            private javax.swing.text.Document document;
+
+            private void refresh() {
+                ComboBoxEditor editor = comboBox.getEditor();
+                JTextComponent currentEditorText = editor == null
+                        ? null
+                        : findEditorText((JComponent) editor.getEditorComponent());
+                if (currentEditorText != editorText) {
+                    if (editorText != null) {
+                        editorText.removePropertyChangeListener("document", this);
+                    }
+                    editorText = currentEditorText;
+                    if (editorText != null) {
+                        editorText.addPropertyChangeListener("document", this);
+                    }
+                }
+
+                javax.swing.text.Document currentDocument = editorText == null
+                        ? null
+                        : editorText.getDocument();
+                if (currentDocument != document) {
+                    if (document != null) {
+                        document.removeDocumentListener(documentListener);
+                    }
+                    document = currentDocument;
+                    if (document != null) {
+                        document.addDocumentListener(documentListener);
+                    }
+                }
+            }
+
+            @Override
+            public void propertyChange(java.beans.PropertyChangeEvent event) {
+                refresh();
+            }
+        }
+
+        EditorDocumentBinding binding = new EditorDocumentBinding();
+        comboBox.addPropertyChangeListener("editor", binding);
+        comboBox.addPropertyChangeListener("UI", binding);
+        binding.refresh();
     }
 
     /**
@@ -5320,6 +5363,7 @@ public class NodeConfigurationPanel extends JPanel {
             editorComponent.setToolTipText(tooltip);
             javax.swing.text.JTextComponent currentEditorText = findEditorText(editorComponent);
             if (currentEditorText != null) {
+                currentEditorText.setForeground(color);
                 currentEditorText.setToolTipText(tooltip);
             }
         } else if (target != comp) {

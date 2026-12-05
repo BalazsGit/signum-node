@@ -1,6 +1,7 @@
 package application.module.appearance;
 
 import com.formdev.flatlaf.FlatDarkLaf;
+import application.utils.config.ReservedNames;
 
 /**
  * Hardcoded L0 (baseline) default appearance values for the Signum Node GUI.
@@ -21,12 +22,22 @@ public final class AppearanceDefaults {
     /**
      * The name of the built-in, virtual <b>(default)</b> appearance profile — the
      * L0 hardcoded baseline. It is a code-only sentinel, <b>NOT</b> a file on disk,
-     * and the single source of truth for that name: the GUI's
+     * and the shared source of truth for that name is
+     * {@link ReservedNames#VIRTUAL_DEFAULT_PROFILE_NAME}. The GUI's
      * {@code AppearancePanel.DEFAULT_PROFILE_NAME} equals this, and the startup
      * assignment ({@code gui-settings.json} {@code appearance.startupProfile})
      * stores this value when the app is configured to start with the baseline.
      */
-    public static final String DEFAULT_PROFILE_NAME = "(default)";
+    public static final String DEFAULT_PROFILE_NAME = ReservedNames.VIRTUAL_DEFAULT_PROFILE_NAME;
+
+    /**
+     * The HTML presentation form of {@link #DEFAULT_PROFILE_NAME} for the GUI
+     * text that renders HTML (tooltips, help popups): the GUI paints the
+     * built-in entry italic, so every user-facing name reference embeds this
+     * fragment instead of spelling the name out — one place owns the name
+     * AND its styling, so a rename/reshape propagates to all popup text at once.
+     */
+    public static final String DEFAULT_PROFILE_NAME_HTML = "<i>" + DEFAULT_PROFILE_NAME + "</i>";
 
     /** Default Look &amp; Feel class. */
     public static final String DEFAULT_THEME_CLASS = FlatDarkLaf.class.getName();

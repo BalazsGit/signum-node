@@ -1,5 +1,6 @@
 package application.module.node.gui.configuration;
 
+import application.module.appearance.AppearanceDefaults;
 import application.module.logging.gui.ModuleLoggingProfilePanel;
 import application.module.logging.LoggingAssignmentStore;
 import application.module.logging.LoggingProfileRepository;
@@ -13,6 +14,7 @@ import application.utils.gui.HelpDialog;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.logging.NodeLoggerRegistry;
 import application.utils.logging.ProfileLogger;
+import application.utils.logging.RowStateResolver;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.IconFontCache;
@@ -33,6 +35,7 @@ import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.event.ListDataEvent;
 import javax.swing.event.ListDataListener;
 import java.awt.Color;
@@ -43,7 +46,9 @@ import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionAdapter;
 import java.awt.event.MouseMotionListener;
 import java.awt.event.MouseEvent;
+import java.util.LinkedHashSet;
 import java.util.Properties;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -61,10 +66,12 @@ import java.util.function.Supplier;
  *
  * <h3>Row state model (the node profile logging's own four states)</h3>
  * <p>
- * Unlike the generic module logging tab, this panel keeps NO initialization
- * snapshot and derives each row with the node configuration panel's four-state
- * value model ({@link NodeLoggingStateResolver}, the same matrix as
- * {@code ProfileValueState}):
+ * Unlike the generic module logging tab, this panel keeps no initialization
+ * snapshot for row-state comparisons and derives each row with the node
+ * configuration panel's four-state value model
+ * ({@link NodeLoggingStateResolver}, the same matrix as {@code ProfileValueState}).
+ * A separate startup snapshot supplies bold/italic presentation cues without
+ * changing that four-state comparison:
  * </p>
  * <ul>
  *   <li><b>Unsaved</b> — the editor differs from the selected profile's saved content;</li>
@@ -73,25 +80,23 @@ import java.util.function.Supplier;
  *   <li><b>Saved applied</b> — the editor matches the saved content and the running node has it.</li>
  * </ul>
  * <p>
- * The applied comparison baseline is the on-disk content of the node profile's
+ * The applied comparison baseline initially follows the node profile's
  * effective logging profile (the per-node assignment, or the built-in default
- * while unassigned) — the same disk-based reference the node configuration
- * panel uses, independent of the node process state (a stopped node keeps its
- * last/next configuration as the comparison reference). The saved baseline is
- * always the selected profile's current on-disk content (re-read on every
- * profile switch). The init-state rows and filter checkboxes of the core are
- * hidden — the init states are unreachable here.
+ * while unassigned). After runtime Apply it follows the values pushed to the
+ * node until its assignment changes. The saved baseline is always the selected
+ * profile's current on-disk content (re-read on every profile switch). The
+ * init-state rows and filter checkboxes of the core are hidden — the init states
+ * are unreachable here.
  * </p>
  *
  * <h3>Assignment (the check icon of the profile menu)</h3>
  * <p>
- * When bound to a node profile, the profile menu renders an assignment check
- * per profile: a green check means the profile is this node profile's logging
- * assignment (the SSOT stays {@code conf/node/profiles.json} via
- * {@link LoggingAssignmentStore}); a gray circle means it is not. Clicking the
- * icon zone toggles the assignment (without changing the selection) and
- * auto-applies: a running node is reconfigured live (no restart), a stopped
- * node keeps its previous configuration until its next start.
+ * When bound to a node profile, the profile menu renders a check icon for its
+ * logging assignment (the SSOT stays {@code conf/node/profiles.json} via
+ * {@link LoggingAssignmentStore}). The profile-name color independently marks
+ * the runtime-applied profile. Clicking the icon zone changes the assignment
+ * without changing the selection; a running node immediately uses the new
+ * effective settings, while a stopped node uses them at its next start.
  * </p>
  *
  * <p>Construct on the EDT (the host panels already do).</p>
@@ -129,6 +134,8 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
      * null when the panel is used standalone.
      */
     private final Runnable applyAction;
+    private String initialProfileName;
+    private Properties initialValues = new Properties();
 
     /** The check-icon press hook bound to the popup list (rebound on L&F changes). */
     private MouseListener boundAssignmentIconClickAdapter;
@@ -166,11 +173,13 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
      */
     private Properties runtimeAppliedValues;
 
-    /** Node-logging help text (HTML), rendered in the compact {@code HelpDialog} frame. */
+    /** Profile whose values were most recently applied to this node at runtime. */
+    private String runtimeAppliedProfileName;
+
     /**
      * The node tab's help content — the same structured {@code HelpDialog} family as the
-     * core's default help and the appearance profile help: short plain-text rows, real
-     * toolbar icons, and the state legend driven by the visible filter boxes.
+     * core's default help and the appearance profile help: short plain-text rows,
+     * real toolbar icons, and profile-list cues.
      */
     private JComponent buildNodeHelpContent() {
         Color iconColor = GuiColors.getButtonIcon();
@@ -179,35 +188,27 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         content.add(Box.createVerticalStrut(10));
         content.add(HelpDialog.paragraph(
                 "This panel edits the logging profile of the node. Each row is a "
-                        + "<b>key/value entry</b> written to the node's JUL properties: level rows "
+                        + "<b>key/value entry</b> written to the node's profile-scoped logging configuration: level rows "
                         + "are dropdowns, other rows accept text (e.g. FileHandler limit/count)."));
         content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Row colors"));
-        addStateLegend(content);
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
-                        + "<b>Search</b> box matches the row label, key or value."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Assignment",
-                "In the profile menu, each profile carries a check icon: a green check is this node "
-                        + "profile's logging assignment, a gray circle is not. Clicking the icon assigns or "
-                        + "removes the assignment (without changing the selection) and applies it: a running "
-                        + "node is reconfigured at once, a stopped node picks it up at its next start."));
-        content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Assignment",
+                "The profile-menu check icon marks the logging profile assigned to this node profile. "
+                        + "Clicking assigns or clears it without changing the selected editor profile. "
+                        + "A running node uses the changed effective settings immediately; a stopped node "
+                        + "uses them at its next start."));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
                 "Creates a new profile with this module's default values."));
         content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
                 "Saves the current values to the selected profile. "
                         + "Enabled while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Apply",
-                "Applies the selected profile to this node profile (unsaved changes are saved first). "
-                        + "A running node is reconfigured at once (no restart); a stopped node picks it "
-                        + "up at its next start."));
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), "Apply",
+                "Applies the selected profile's current editor values to this node at runtime, without "
+                        + "saving or changing its assignment. A running node is reconfigured at once; a "
+                        + "stopped node uses the values at its next start."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile (the built-in Default cannot be renamed)."));
+                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
                 "Restores the editor to the module's built-in default values (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
@@ -221,9 +222,40 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
                 "Re-reads the profiles and the selected profile from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
+                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
                 "Opens this help."));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.heading("Reading the profile list"));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.heading("Color descriptions"));
+        JLabel appliedSquare = new JLabel("\u25A0");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile whose values are currently applied to this node."));
+        JLabel selectedSquare = new JLabel("\u25A0");
+        selectedSquare.setForeground(GuiColors.getSelected());
+        content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile selected in the editor when it is not the applied profile."));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.heading("Sign descriptions"));
+        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
+                GuiConstants.getHelpIconSize(), GuiColors.getApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; assigned to this node profile; Default is checked when there is no explicit assignment."));
+        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
+                GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; not assigned to this node profile."));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.heading("Text types"));
+        content.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile selected when this panel opened."));
+        content.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
+        content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; unsaved profile changes."));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.paragraph(
+                "The <b>Search</b> box matches the row label, key or value."));
         return content;
     }
 
@@ -359,6 +391,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         // (the node runs with the built-in default, and the shared module
         // marker is NOT this tab's applied state).
         selectAppliedProfileByDefault();
+        captureInitialLoggingState();
 
         // Node-profile-bound: the profile menu carries the assignment check
         // (green = this node profile's logging assignment, gray = not) —
@@ -370,6 +403,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             // the selector's size AFTER the final renderer is in place (the base
             // pin was measured with the icon-less core renderer).
             fixProfileComboSize();
+            updateProfileComboCollapsedStyle();
             // The popup (and its list) is owned by the L&F's UI delegate and
             // is recreated on a runtime Look-and-Feel change, so (re)bind the
             // click handler on every popup show as well.
@@ -399,7 +433,19 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
         setHelpSupplier(this::buildNodeHelpContent);
 
+        getProfileCombo().addActionListener(e -> updateCollapsedProfileStatusColor());
+        updateProfileComboCollapsedStyle();
         LOGGER.debug("NodeLoggingPanel constructed (module: node)");
+    }
+
+    private void captureInitialLoggingState() {
+        initialProfileName = selectedProfileName();
+        Properties snapshot = new Properties();
+        for (String key : rowKeys()) {
+            snapshot.setProperty(key, appliedBaselineFor(key));
+        }
+        initialValues = snapshot;
+        reevaluateRowStates();
     }
 
     /** The underlying core panel (this panel IS the core panel). */
@@ -654,6 +700,70 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         return false;
     }
 
+    @Override
+    protected int profileEntryStyle(String name) {
+        int style = super.profileEntryStyle(name);
+        if (isDefaultEntry(name)) {
+            style |= Font.ITALIC;
+        }
+        if (name != null && name.equals(initialProfileName)) {
+            style |= Font.BOLD;
+        }
+        return style;
+    }
+
+    @Override
+    protected int valueEntryStyle(String key, String value) {
+        int style = 0;
+        if (sameValue(value, defaultRowValue(key))) {
+            style |= Font.ITALIC;
+        }
+        String initialValue = initialValues == null ? null : initialValues.getProperty(key);
+        if (initialValue != null && sameValue(value, initialValue)) {
+            style |= Font.BOLD;
+        }
+        return style;
+    }
+
+    @Override
+    protected Set<String> additionalValueComboItems(String key) {
+        Set<String> values = new LinkedHashSet<>();
+        String defaultValue = defaultRowValue(key);
+        String initialValue = initialValues == null ? null : initialValues.getProperty(key);
+        if (defaultValue != null && !defaultValue.isBlank()) {
+            values.add(defaultValue);
+        }
+        if (initialValue != null && !initialValue.isBlank()) {
+            values.add(initialValue);
+        }
+        return values;
+    }
+
+    private static boolean sameValue(String left, String right) {
+        return RowStateResolver.normalize(left).equals(RowStateResolver.normalize(right));
+    }
+
+    @Override
+    protected void updateProfileComboCollapsedStyle() {
+        super.updateProfileComboCollapsedStyle();
+        updateCollapsedProfileStatusColor();
+    }
+
+    private void updateCollapsedProfileStatusColor() {
+        JComboBox<String> combo = getProfileCombo();
+        String selected = (String) combo.getSelectedItem();
+        if (selected == null) {
+            return;
+        }
+        Color color = isAppliedProfile(selected) ? GuiColors.getApplied() : GuiColors.getSelected();
+        combo.setForeground(color);
+        JList<?> list = popupList(combo);
+        Color defaultListColor = UIManager.getColor("List.foreground");
+        if (list != null && defaultListColor != null) {
+            list.setForeground(defaultListColor);
+        }
+    }
+
     // ── Apply (runtime, no restart) ──────────────────────────────────────
 
     /**
@@ -681,12 +791,14 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         }
         overrideAppliedBaseline(applied);
         runtimeAppliedValues = applied;
+        runtimeAppliedProfileName = profileName;
         LOGGER.info("Node logging values applied to the running node '{}' (runtime only, no save, no assignment change)",
                 nodeProfileName);
         if (applyAction != null) {
             applyAction.run();
         }
         reevaluateRowStates();
+        updateProfileComboCollapsedStyle();
         getProfileCombo().repaint();
     }
 
@@ -763,8 +875,10 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         // any runtime Apply baseline and re-read it, then re-derive the
         // four-state row coloring.
         runtimeAppliedValues = null;
+        runtimeAppliedProfileName = null;
         refreshAppliedMarker();
         reevaluateRowStates();
+        updateProfileComboCollapsedStyle();
         getProfileCombo().revalidate();
         getProfileCombo().repaint();
     }
@@ -1111,11 +1225,16 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
      * @return the assignment (assign / remove) tooltip text
      */
     private String assignmentTooltip(String name) {
+        if (isDefaultEntry(name)) {
+            return isAssignedProfile(name)
+                    ? "The built-in default is in use; no logging profile is explicitly assigned."
+                    : "Click to clear this node profile's logging assignment and use the built-in defaults.";
+        }
         return isAssignedProfile(name)
-                ? "Assigned to this node profile (applied). Click to remove the assignment - the node then "
-                + "runs with the built-in default logging levels."
-                : "Click to assign this logging profile to this node profile. When no profile is assigned, "
-                + "the built-in default logging levels are applied to the node.";
+                ? "Assigned to this node profile. Click to remove the assignment; a running node immediately "
+                + "uses the built-in default logging settings."
+                : "Click to assign this logging profile to this node profile. A running node uses the "
+                + "updated effective logging settings immediately.";
     }
 
     /**
@@ -1154,14 +1273,11 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
     /**
      * The node tab's profile menu cell: an assignment check per profile
-     * (green check = this node profile's logging assignment, gray circle =
-     * not) followed by the profile name (with the core's dirty star). The
-     * assigned profile is painted in the applied (green) color and the
-     * selected (loaded) profile in the saved (yellow) color, mirroring the
-     * core's {@code ProfileCellRenderer} on the module tabs. The status
-     * colors stay visible even while the item is highlighted by the mouse in
-     * the open dropdown (the database/Sqlite profile combo convention): only
-     * the background follows the selection state.
+     * (green check = assigned, gray circle = not assigned) followed by the
+     * profile name (with the core's dirty star). Text color independently
+     * marks the runtime-applied profile (green) and the selected editor profile
+     * (blue). The status colors stay visible even while highlighted; only the
+     * background follows the selection state.
      * (The icon-zone click itself is handled on the popup's list — see
      * {@link #bindAssignmentIconClickHandler} — because this renderer is a
      * single shared component for every row.)
@@ -1194,20 +1310,31 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             // leaks an italic font onto other rows.
             Font baseFont = list.getFont();
             cell.setFont(baseFont.deriveFont(profileEntryStyle(name)));
-            // The status colors (assigned green / selected yellow) are applied
-            // in BOTH the selected and the unselected state — they stay visible
-            // even while the item is highlighted in the open dropdown (the
-            // database/Sqlite convention): only the background follows the
-            // selection state.
+            // The assignment icon and runtime-applied text color are independent.
+            // Applied (green) and selected (blue) remain visible while highlighted;
+            // only the background follows the selection state.
             boolean selected = name != null && name.equals(selectedProfileName());
-            cell.setForeground(assigned
+            cell.setForeground(isAppliedProfile(name)
                     ? GuiColors.getApplied()
-                    : (selected ? GuiColors.getSaved()
+                    : (selected ? GuiColors.getSelected()
                             : (isSelected ? list.getSelectionForeground() : list.getForeground())));
             cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             cell.setToolTipText(assignmentTooltip(name));
             return cell;
         }
+    }
+
+    @Override
+    protected boolean isAppliedProfile(String name) {
+        if (runtimeAppliedProfileName == null) {
+            if (nodeProfileName != null && !nodeProfileName.isBlank()) {
+                return isAssignedProfile(name);
+            }
+            return super.isAppliedProfile(name);
+        }
+        return isDefaultEntry(name)
+                ? isDefaultEntry(runtimeAppliedProfileName)
+                : runtimeAppliedProfileName.equals(name);
     }
 
     private static JComponent buildLinkControl(Consumer<String> onLinkAction, Supplier<String> linkedProfileSupplier) {

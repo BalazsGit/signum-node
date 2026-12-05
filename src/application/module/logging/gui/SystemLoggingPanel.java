@@ -1,5 +1,6 @@
 package application.module.logging.gui;
 
+import application.module.appearance.AppearanceDefaults;
 import application.module.logging.GlobalLoggingApplier;
 import application.module.logging.LoggingProfileRepository;
 import application.module.logging.SystemLoggingProfile;
@@ -50,10 +51,11 @@ import java.util.function.Supplier;
  * tab's four-state value model, runtime (no-restart) Apply and check-icon
  * assignment, but for the <b>single</b> global (system) logging context.
  * <p>
- * The system context has no per-profile L2 set and no node-assignments: its
- * "assignment" is the single system applied marker
- * ({@code conf/system/logging/profile.json} via {@link LoggingProfileRepository}),
- * and its Apply reconfigures the shared global {@code LoggerContext} in place
+ * The system context has no per-profile L2 set or node assignments. Its
+ * startup assignment is stored in {@code conf/system/logging/profile.json} via
+ * {@link LoggingProfileRepository}; its runtime-applied profile is tracked
+ * independently in this panel after Apply. Apply reconfigures the shared global
+ * {@code LoggerContext} in place
  * ({@link GlobalLoggingApplier#applyGlobal()}, no restart) — the global-context
  * analog of the node's {@code Signum#applyNodeLoggingConfiguration}.
  * </p>
@@ -98,7 +100,7 @@ import java.util.function.Supplier;
  * <h3>Assignment (the check icon of the profile menu)</h3>
  * <p>
  * The profile menu renders an assignment check per profile: a green check means
- * the profile is the system's applied logging profile (the SSOT stays
+ * the profile is selected for system startup (the SSOT stays
  * {@code conf/system/logging/profile.json} via {@link LoggingProfileRepository});
  * a gray circle means it is not. Clicking the icon zone toggles the assignment
  * (without changing the selection) and does NOT modify the applied values — the
@@ -159,6 +161,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
      */
     private Properties runtimeAppliedValues;
 
+    /** Profile whose values were most recently pushed to the global context. */
+    private String runtimeAppliedProfileName;
+
     /**
      * The value the app LOADED WITH at startup (the system's effective logging
      * profile at panel construction, before any runtime Apply). Stable — profile
@@ -178,7 +183,7 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
     /**
      * The system tab's help content — the same structured {@code HelpDialog} family as the
      * core's default help and the appearance profile help: short plain-text rows, real
-     * toolbar icons, the state legend driven by the visible filter boxes, and the value
+     * toolbar icons, profile-list cues, and the value
      * font cues (italic = the built-in default, bold = the startup value).
      */
     private JComponent buildSystemHelpContent() {
@@ -189,42 +194,26 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         content.add(HelpDialog.paragraph(
                 "This panel edits the system (JVM-global) logging profile. Each row is a "
                         + "<b>key/value entry</b> of the single global logging context: level rows "
-                        + "are dropdowns, other rows accept text (e.g. the system console buffer)."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Row colors"));
-        addStateLegend(content);
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> boxes show or hide rows by state. The "
-                        + "<b>Search</b> box matches the row label, key or value."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Reading the cues"));
-        content.add(HelpDialog.paragraph(
-                "<i>Italic</i> &mdash; the built-in default value. "
-                        + "<b>Bold</b> &mdash; the value the app started with. A value that is both "
-                        + "reads <b><i>bold-italic</i></b>."));
-        content.add(HelpDialog.paragraph(
-                "The cues are independent of the row color, and each dropdown option is styled by its own value."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Assignment",
-                "In the profile menu, each profile carries a check icon: a green check is the system's "
-                        + "logging profile, a gray circle is not. The profile the app started with is <b>bold</b>. "
-                        + "Clicking the icon assigns or removes the assignment (without changing the selection) "
-                        + "and does NOT apply the profile &mdash; use <b>Apply</b> for that. With no profile "
-                        + "assigned, the system runs with the built-in default values."));
+                        + "are dropdowns, other rows accept text (e.g. the system console buffer). "
+                        + "Changes here can affect every node profile; node-engine levels and node file "
+                        + "logging are configured on the Node profile tab."));
         content.add(Box.createVerticalStrut(12));
         content.add(HelpDialog.heading("Toolbar actions"));
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE, GuiColors.getApplied(), "Assignment",
+                "The profile-menu check icon marks the profile selected for system startup. Clicking it "
+                        + "assigns or clears that choice without changing the editor selection or reconfiguring "
+                        + "the currently running system. With no profile assigned, the built-in defaults are used."));
         content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                 "New Profile",
                 "Creates a new profile with the built-in default values."));
         content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
                 "Saves the current values to the selected profile. "
                         + "Enabled while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE_O, GuiColors.getApplied(), "Apply",
-                "Applies the selected profile's values to the running system logging context at once "
-                        + "(no restart) &mdash; without saving and without changing the assignment."));
+        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), "Apply",
+                "Applies the selected profile's current editor values to the running system logging "
+                        + "context immediately (no restart), without saving or changing the startup assignment."));
         content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile (the built-in Default cannot be renamed)."));
+                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
         content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
                 "Restores the editor to the built-in default values (unsaved)."));
         content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
@@ -238,9 +227,41 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
                 "Re-reads the profiles and the selected profile from disk."));
         content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile (the built-in Default cannot be deleted)."));
+                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
         content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
                 "Opens this help."));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.heading("Reading the profile list"));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.heading("Color descriptions"));
+        JLabel appliedSquare = new JLabel("\u25A0");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile whose values are currently applied to the global system context."));
+        JLabel selectedSquare = new JLabel("\u25A0");
+        selectedSquare.setForeground(GuiColors.getSelected());
+        content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile selected in the editor when it is not the applied profile."));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.heading("Sign descriptions"));
+        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
+                GuiConstants.getHelpIconSize(), GuiColors.getApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; selected for system startup; Default is checked when there is no explicit assignment."));
+        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
+                GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; not selected for system startup."));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.heading("Text types"));
+        content.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the profile the application started with."));
+        content.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; the " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
+        content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "&mdash; unsaved profile changes."));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.paragraph(
+                "The <b>Search</b> box matches the row label, key or value. Value styling is independent "
+                        + "of row color; dropdown options carry their own value cues."));
         return content;
     }
 
@@ -398,6 +419,22 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
     private static boolean isDefaultEntry(String name) {
         return name != null && (DEFAULT_PROFILE_ENTRY.equals(name)
                 || LoggingProfileRepository.RESERVED_PROFILE_NAME.equals(name));
+    }
+
+    @Override
+    protected boolean isAppliedProfile(String name) {
+        if (runtimeAppliedProfileName == null) {
+            return super.isAppliedProfile(name);
+        }
+        return isDefaultEntry(name)
+                ? isDefaultEntry(runtimeAppliedProfileName)
+                : runtimeAppliedProfileName.equals(name);
+    }
+
+    void markRuntimeAppliedProfile(String profileName) {
+        runtimeAppliedProfileName = profileName;
+        updateProfileComboStatusColor();
+        getProfileCombo().repaint();
     }
 
     // ── The system's four-state row model (no init snapshot) ─────────────
@@ -613,8 +650,8 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
     /**
      * Paints the COLLAPSED profile selector in the same status color its selected
      * entry carries in the open dropdown (the {@link SystemAssignmentCellRenderer}
-     * mapping): the applied (assigned) profile in the applied (green) color, any
-     * other selected profile in the saved (yellow) color. FlatLaf reads the closed
+     * mapping): the runtime-applied profile in green, any
+     * other selected profile in the selected color. FlatLaf reads the closed
      * combo's text from the combo's own {@code foreground} (not the renderer), so the
      * color is set on the combo here; the popup list's foreground is reset to the L&F
      * default so the non-selected dropdown rows keep the renderer's default (not the
@@ -628,9 +665,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         if (selected == null) {
             return;
         }
-        combo.setForeground(isAssignedProfile(selected)
+        combo.setForeground(isAppliedProfile(selected)
                 ? GuiColors.getApplied()
-                : GuiColors.getSaved());
+                : GuiColors.getSelected());
         // FlatLaf syncs the popup list's foreground with the combo's own foreground;
         // reset it so the non-selected dropdown rows keep the renderer's default.
         if (boundAssignmentIconClickList != null) {
@@ -665,6 +702,7 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         }
         overrideAppliedBaseline(applied);
         runtimeAppliedValues = applied;
+        markRuntimeAppliedProfile(profileName);
         LOGGER.info("System logging values applied to the running global context (runtime only, no save, no assignment change)");
         try {
             GlobalLoggingApplier.applyGlobal();
@@ -1173,20 +1211,25 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
      * @return the assignment (assign / remove) tooltip text
      */
     private String assignmentTooltip(String name) {
+        if (isDefaultEntry(name)) {
+            return isAssignedProfile(name)
+                    ? "The built-in defaults are selected for system startup; no profile is explicitly assigned."
+                    : "Click to clear the startup assignment and use the built-in system logging defaults.";
+        }
         return isAssignedProfile(name)
-                ? "The system's applied logging profile. Click to remove the assignment - the system then "
-                + "runs with the built-in L0 default logging levels."
-                : "Click to assign this logging profile to the system. When no profile is assigned, "
-                + "the built-in L0 default logging levels are applied to the system.";
+                ? "Assigned for system startup. Click to remove this assignment; the running system's "
+                + "logging settings are unchanged."
+                : "Click to select this logging profile for system startup. This does not change the "
+                + "currently running system; use Apply to apply its values.";
     }
 
     /**
      * The system tab's profile menu cell: an assignment check per profile
-     * (green check = the system's applied profile, gray circle = not) followed by
-     * the profile name (with the core's dirty star). The assigned profile is painted
-     * in the applied (green) color and the selected (loaded) profile in the saved
-     * (yellow) color, mirroring the core's {@code ProfileCellRenderer}. The status
-     * colors stay visible even while the item is highlighted by the mouse in the open
+     * (green check = selected for system startup, gray circle = not) followed by
+     * the profile name (with the core's dirty star). The Default entry is checked
+     * when no explicit assignment exists. Text color independently marks the
+     * runtime-applied profile (green) and the selected editor profile (blue).
+     * The status colors stay visible even while the item is highlighted by the mouse in the open
      * dropdown (the database/Sqlite profile combo convention): only the background
      * follows the selection state. (The icon-zone click itself is handled on the
      * popup's list — see {@link #bindAssignmentIconClickHandler} — because this
@@ -1219,14 +1262,13 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
             // from the list's font so the style never leaks.
             Font baseFont = list.getFont() != null ? list.getFont() : cell.getFont();
             cell.setFont(baseFont.deriveFont(profileEntryStyle(name)));
-            // The status colors (assigned green / selected yellow) are applied in BOTH
-            // the selected and the unselected state — they stay visible even while the
-            // item is highlighted in the open dropdown (the database/Sqlite convention):
+            // The assignment icon and runtime-applied text color are independent.
+            // Applied (green) and selected (blue) remain visible while highlighted;
             // only the background follows the selection state.
             boolean selected = name != null && name.equals(selectedProfileName());
-            cell.setForeground(assigned
+            cell.setForeground(isAppliedProfile(name)
                     ? GuiColors.getApplied()
-                    : (selected ? GuiColors.getSaved()
+                    : (selected ? GuiColors.getSelected()
                             : (isSelected ? list.getSelectionForeground() : list.getForeground())));
             cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             cell.setToolTipText(assignmentTooltip(name));
