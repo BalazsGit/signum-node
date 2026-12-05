@@ -145,7 +145,7 @@ public class Props {
             "node.testUnconfirmedTransactions",
             false);
 
-    public static final Prop<Boolean> DB_OPTIMIZE = new Prop<>("DB.Optimize", true);
+    public static final Prop<Boolean> DB_OPTIMIZE = new Prop<>("DB.Optimize", false);
     public static final Prop<String> DB_SQLITE_JOURNAL_MODE = new Prop<>("DB.SqliteJournalMode", "WAL");
     public static final Prop<String> DB_SQLITE_SYNCHRONOUS = new Prop<>("DB.SqliteSynchronous", "NORMAL");
 
