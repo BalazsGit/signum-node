@@ -1,5 +1,6 @@
 package application.module.database.gui;
 
+import application.module.appearance.AppearanceDefaults;
 import application.module.database.profile.SQLiteProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.profile.NodeProfileRepository;
@@ -14,6 +15,7 @@ import application.utils.gui.IconFontCache;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
+import application.utils.gui.TableUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 
@@ -103,7 +105,7 @@ import java.util.Set;
  */
 final class SQLiteDatabaseAssignmentPanel extends JPanel {
 
-    private static final String DEFAULT = "(default)";
+    private static final String DEFAULT = AppearanceDefaults.DEFAULT_PROFILE_NAME;
     private static final String CUSTOM = "(custom URL)";
     private static final String COL_SQLITE_PROFILE = "SQLite Profile";
     private static final String COL_DATABASE_FILE = "Database File";
@@ -226,6 +228,10 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         // grid directions explicitly; the lines are painted by paintGrid.
         table.setShowHorizontalLines(true);
         table.setShowVerticalLines(true);
+        // Row hover band distinct from the click selection (no built-in in
+        // Swing/FlatLaf): the utility wraps every column renderer and tracks
+        // the pointer row; paintCells paints the wrapped renderer components.
+        TableUtils.installRowHoverHighlight(table, GuiColors.getHoverRow());
         // No explicit column widths: the default auto-resize mode keeps the
         // three columns EVENLY sized (the resize delta is distributed over
         // all of them), mirroring the old two-column look.
@@ -1002,7 +1008,13 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
                 setForeground(source.getForeground());
                 setBackground(source.getBackground());
             }
-            setText(value == null ? "" : value.toString());
+            String text = value == null ? "" : value.toString();
+            setText(text);
+            // The built-in (default) sentinel reads italic (the appearance /
+            // combo convention), straight from the SSOT name.
+            setFont(DEFAULT.equals(text)
+                    ? source.getFont().deriveFont(Font.ITALIC)
+                    : source.getFont());
             // The LAF's Table.cellBorder has (nearly) no horizontal padding -
             // keep the cell text a small step away from the table's grid
             // lines on both sides.

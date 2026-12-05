@@ -6,16 +6,15 @@ import application.module.logging.LoggingProfileRepository;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
+import application.utils.gui.TableUtils;
 import application.utils.logging.ModuleLoggingProvider;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.swing.AbstractCellEditor;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
-import javax.swing.JComboBox;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -23,11 +22,11 @@ import javax.swing.JTable;
 import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
-import javax.swing.table.TableCellEditor;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -40,12 +39,15 @@ import java.util.Set;
  * <p>
  * Shows, in one place, the logging profiles associated with the node profiles for this
  * module (plan §2.5). Each row is a node profile (e.g. "mainnet"); the "Logging profile"
- * column is a select menu holding the module's on-disk logging profiles under
- * {@code conf/{module}/logging/}. An association can be
- * edited or replaced by picking another entry, or removed by choosing "(default)" /
- * pressing "Delete selected". Changes are persisted via the headless
- * {@link LoggingAssignmentStore} (SSOT: {@code conf/node/profiles.json}) and require a
- * node restart to take effect (plan §4.5/2).
+ * column prints the module's effective assignment as read-only text (for
+ * simplicity: no in-table editor — assignments are created/changed from the
+ * node Logging tab, the wizard or the CLI, and removed via "Delete selected").
+ * The built-in (default) sentinel renders italic (the appearance / combo
+ * convention, SSOT: AppearanceDefaults.DEFAULT_PROFILE_NAME) and the table is
+ * a bordered grid (the same flags as the database assignments table) so the
+ * associated row values stay unambiguous. Changes are persisted via the
+ * headless {@link LoggingAssignmentStore} (SSOT: conf/node/profiles.json)
+ * and require a node restart to take effect (plan §4.5/2).
  * </p>
  * <p>
  * The table is kept up to date by a push: the panel subscribes to the
@@ -62,7 +64,7 @@ import java.util.Set;
 public class AssignmentPanel extends JPanel {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AssignmentPanel.class);
-    private static final String DEFAULT = "(default)";
+    private static final String DEFAULT = LoggingProfileRepository.RESERVED_PROFILE_NAME;
     private static final String COL_NODE_PROFILE = "Node profile";
     private static final String COL_LOGGING_PROFILE = "Logging profile";
 
@@ -136,22 +138,38 @@ public class AssignmentPanel extends JPanel {
 
         collectOptions();
 
+        // The assignment value is read-only text (for simplicity): no cell is
+        // editable and no editor is registered — assignments are created/changed
+        // outside this table (node Logging tab / wizard / CLI) and removed via
+        // the "Delete selected" button.
         model = new DefaultTableModel(new Object[]{COL_NODE_PROFILE, COL_LOGGING_PROFILE}, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
-                return column == 1;
+                return false;
             }
         };
         table = new JTable(model);
-        table.setDefaultEditor(Object.class, new ProfileCellEditor());
+        // The table is a bordered grid (the same flags the database assignments
+        // table sets): the LAF may default to a borderless table (FlatLaf does),
+        // so both grid directions are enabled explicitly — the associated values
+        // of one row stay unambiguous.
+        table.setShowHorizontalLines(true);
+        table.setShowVerticalLines(true);
         // Rows with a pending (unsaved) change are marked with the unsaved star
         // + palette color on the "Node profile" cell (the row's identity — the
         // same convention the node configuration panel uses). The star is
         // DISPLAY-ONLY (applied by the renderer): the model values stay clean,
         // because the CRUD actions read them back by name.
         table.getColumn(COL_NODE_PROFILE).setCellRenderer(new NodeProfileCellRenderer());
-        // Any cell edit (the combo commit, a delete reset) makes the row
-        // unsaved — repaint it with the new marker state.
+        // The assignment column paints the (default) sentinel italic (SSOT).
+        table.getColumn(COL_LOGGING_PROFILE).setCellRenderer(new AssignmentValueCellRenderer());
+        // Row hover band distinct from the click selection: neither plain
+        // Swing nor FlatLaf ships a built-in row hover for a JTable, so the
+        // utility wraps every column renderer (AFTER the column renderers are
+        // set above, or the wrap would be overwritten) and tracks the pointer.
+        TableUtils.installRowHoverHighlight(table, GuiColors.getHoverRow());
+        // A model change (a delete reset) makes the row unsaved — repaint it
+        // with the new marker state.
         model.addTableModelListener(e -> table.repaint());
 
         JScrollPane scroll = new JScrollPane(table);
@@ -173,7 +191,7 @@ public class AssignmentPanel extends JPanel {
         Color iconColor = GuiColors.getButtonIcon();
         deleteBtn.setIcon(IconFontSwing.buildIcon(FontAwesome.TRASH_O, iconSize, iconColor));
         refreshBtn.setIcon(IconFontSwing.buildIcon(FontAwesome.REFRESH, iconSize, iconColor));
-        applyBtn.setIcon(IconFontSwing.buildIcon(FontAwesome.CHECK_CIRCLE_O, iconSize, iconColor));
+        applyBtn.setIcon(IconFontSwing.buildIcon(FontAwesome.CHECK_SQUARE_O, iconSize, GuiColors.getApplied()));
         ConfigurationUtils.fixComponentSize(deleteBtn);
         ConfigurationUtils.fixComponentSize(refreshBtn);
         ConfigurationUtils.fixComponentSize(applyBtn);
@@ -388,28 +406,21 @@ public class AssignmentPanel extends JPanel {
         }
     }
 
-    private class ProfileCellEditor extends AbstractCellEditor implements TableCellEditor {
-        private final JComboBox<String> combo = new JComboBox<>();
-
-        public boolean isCellEditable(Object value, javax.swing.table.TableModel model, int row, int column) {
-            return column == 1;
-        }
-
+    /**
+     * The "Logging profile" column renderer: the built-in {@code (default)}
+     * sentinel reads italic (the appearance / combo convention), straight from
+     * the SSOT name; every other value stays plain.
+     */
+    private class AssignmentValueCellRenderer extends DefaultTableCellRenderer {
         @Override
-        public Component getTableCellEditorComponent(JTable table, Object value,
-                boolean isSelected, int row, int column) {
-            combo.removeAllItems();
-            combo.setSelectedItem(null);
-            for (String option : options) {
-                combo.addItem(option);
-            }
-            combo.setSelectedItem(value);
-            return combo;
-        }
-
-        @Override
-        public Object getCellEditorValue() {
-            return combo.getSelectedItem();
+        public Component getTableCellRendererComponent(JTable t, Object value,
+                boolean isSelected, boolean hasFocus, int row, int column) {
+            super.getTableCellRendererComponent(t, value, isSelected, hasFocus, row, column);
+            String text = value == null ? "" : value.toString();
+            setFont(text.equals(DEFAULT)
+                    ? getFont().deriveFont(Font.ITALIC)
+                    : getFont().deriveFont(Font.PLAIN));
+            return this;
         }
     }
 }

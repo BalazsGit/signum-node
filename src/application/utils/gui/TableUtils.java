@@ -1,10 +1,15 @@
 package application.utils.gui;
 
+import javax.swing.JComponent;
 import javax.swing.JTable;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
 import javax.swing.table.TableColumnModel;
+import java.awt.Color;
 import java.awt.Component;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseMotionAdapter;
 
 /**
  * Utility class for handling JTable UI operations.
@@ -70,5 +75,88 @@ public class TableUtils {
         width += 2 * margin;
         col.setMinWidth(headerWidth + 2 * margin);
         col.setPreferredWidth(width);
+    }
+
+    /**
+     * Installs a row HOVER highlight on the table: the row under the mouse
+     * pointer is painted with {@code hoverColor} - a band deliberately
+     * distinct from the click-selection band - so the reader can see which
+     * row the pointer is over before committing a click.
+     * <p>
+     * Neither plain Swing nor FlatLaf ships a built-in row hover for a
+     * {@link JTable} (FlatLaf's rollover covers buttons, menus, tabs,
+     * toolbars and table headers only), so this wraps every column renderer
+     * with a delegating renderer that paints the hovered row, and tracks the
+     * pointer row with mouse listeners. Selected rows keep the LAF selection
+     * band untouched.
+     * </p>
+     *
+     * @param table      the JTable whose rows highlight on hover; a null table
+     *                   is a no-op
+     * @param hoverColor the band color for the hovered row
+     */
+    public static void installRowHoverHighlight(JTable table, Color hoverColor) {
+        if (table == null) {
+            return;
+        }
+        final int[] hoverRow = {-1};
+        for (int column = 0; column < table.getColumnCount(); column++) {
+            table.getColumnModel().getColumn(column).setCellRenderer(
+                    new RowHoverCellRenderer(
+                            table.getCellRenderer(0, column), hoverRow, hoverColor));
+        }
+        table.addMouseMotionListener(new MouseMotionAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent event) {
+                int row = table.rowAtPoint(event.getPoint());
+                if (row != hoverRow[0]) {
+                    hoverRow[0] = row;
+                    table.repaint();
+                }
+            }
+        });
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseExited(MouseEvent event) {
+                if (hoverRow[0] != -1) {
+                    hoverRow[0] = -1;
+                    table.repaint();
+                }
+            }
+        });
+    }
+
+    /**
+     * Delegates to the column's base renderer and paints the hovered row with
+     * the hover band color; selected rows are passed through untouched so the
+     * LAF selection band stays authoritative.
+     */
+    private static final class RowHoverCellRenderer implements TableCellRenderer {
+
+        private final TableCellRenderer base;
+        private final int[] hoverRow;
+        private final Color hoverColor;
+
+        private RowHoverCellRenderer(TableCellRenderer base, int[] hoverRow, Color hoverColor) {
+            this.base = base;
+            this.hoverRow = hoverRow;
+            this.hoverColor = hoverColor;
+        }
+
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value,
+                                                       boolean isSelected, boolean hasFocus,
+                                                       int row, int column) {
+            Component component = base.getTableCellRendererComponent(
+                    table, value, isSelected, hasFocus, row, column);
+            if (!isSelected && component instanceof JComponent jc) {
+                boolean hover = row == hoverRow[0] && hoverColor != null;
+                jc.setOpaque(hover);
+                if (hover) {
+                    jc.setBackground(hoverColor);
+                }
+            }
+            return component;
+        }
     }
 }

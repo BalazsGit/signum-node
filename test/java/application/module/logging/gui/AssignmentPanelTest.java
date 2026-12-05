@@ -10,10 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.swing.JButton;
-import javax.swing.JComboBox;
 import javax.swing.JTable;
 import javax.swing.SwingUtilities;
-import javax.swing.table.TableCellEditor;
 import java.awt.Component;
 import java.awt.Container;
 import java.io.IOException;
@@ -156,20 +154,66 @@ class AssignmentPanelTest {
     }
 
     @Test
-    @DisplayName("the select menu offers (default) and the on-disk profiles")
-    void selectOptions_includeDefaultAndOnDiskProfiles() {
-        AssignmentPanel panel = newPanel();
-        JTable table = findTable(panel);
-        TableCellEditor editor = table.getDefaultEditor(Object.class);
-        assertNotNull(editor, "cell editor registered");
-        JComboBox<?> combo = (JComboBox<?>) editor.getTableCellEditorComponent(
-                table, "quiet", true, 0, 1);
-        assertNotNull(combo, "combo cell editor");
-        List<String> items = new ArrayList<>();
-        for (int i = 0; i < combo.getItemCount(); i++) {
-            items.add(String.valueOf(combo.getItemAt(i)));
-        }
-        assertTrue(items.contains("(default)"), "(default) option present; items=" + items);
+    @DisplayName("the assignment value is read-only text; the (default) sentinel renders italic and the grid is drawn")
+    void assignmentValueIsReadOnlyWithItalicSentinelAndGrid() throws IOException {
+        newPushPanel();
+        writeNodeProfile("push-node");
+        LoggingAssignmentStore.fireProfileChanged();
+        onEdt(() -> { });
+        assertEquals(1, pushRowCount());
+
+        JTable table = findTable(pushPanel);
+        assertNotNull(table, "assignment table present");
+        // Read-only: no editable cell — the assignment value is printed as
+        // text only (for simplicity); JTable's lazy default editor is inert
+        // while the model reports every cell non-editable.
+        assertFalse(table.getModel().isCellEditable(0, 1),
+                "the assignment value is read-only");
+        assertFalse(table.isCellEditable(0, 1), "the table exposes the read-only cell");
+        // Bordered grid: both directions enabled (as on the database assignments
+        // table) so the associated row values stay unambiguous.
+        assertTrue(table.getShowHorizontalLines(), "horizontal grid lines drawn");
+        assertTrue(table.getShowVerticalLines(), "vertical grid lines drawn");
+        // The (default) sentinel renders italic (the SSOT font cue).
+        javax.swing.JLabel sentinel = (javax.swing.JLabel) renderOnEdt(table, 0, 1);
+        assertTrue((sentinel.getFont().getStyle() & java.awt.Font.ITALIC) != 0,
+                "the (default) sentinel renders italic");
+    }
+
+    @Test
+    @DisplayName("the hovered row gets a band distinct from the click selection")
+    void hoveredRowGetsItsOwnBandDistinctFromSelection() throws IOException {
+        // Neither plain Swing nor FlatLaf ships a built-in row hover for a
+        // JTable, so the table installs one: the row under the pointer is
+        // painted with a band color distinct from BOTH the plain row
+        // background and the click selection.
+        newPushPanel();
+        writeNodeProfile("push-node");
+        LoggingAssignmentStore.fireProfileChanged();
+        onEdt(() -> { });
+        assertEquals(1, pushRowCount());
+
+        JTable table = findTable(pushPanel);
+        java.awt.Color hover = application.utils.gui.GuiColors.getHoverRow();
+        java.awt.Color selection = javax.swing.UIManager.getColor("Table.selectionBackground");
+        assertNotNull(selection, "the LAF provides a selection background");
+        org.junit.jupiter.api.Assertions.assertNotEquals(hover, selection,
+                "the hover band must differ from the click selection");
+
+        // Pointer over the row: its cells carry the hover band...
+        int rowY = table.getCellRect(0, 0, false).y + 2;
+        table.dispatchEvent(new java.awt.event.MouseEvent(table,
+                java.awt.event.MouseEvent.MOUSE_MOVED,
+                System.currentTimeMillis(), 0, 2, rowY, 0, false));
+        assertEquals(hover, renderOnEdt(table, 0, 0).getBackground(),
+                "the hovered row is painted with the hover band");
+
+        // ...while a SELECTED row keeps the selection band, never the hover
+        // band: the selection stays authoritative on committed rows.
+        onEdt(() -> table.setRowSelectionInterval(0, 0));
+        org.junit.jupiter.api.Assertions.assertNotEquals(hover,
+                renderOnEdt(table, 0, 0).getBackground(),
+                "the selected row keeps the selection band");
     }
 
     @Test
