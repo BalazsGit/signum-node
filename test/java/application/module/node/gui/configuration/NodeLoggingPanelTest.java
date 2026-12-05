@@ -590,6 +590,68 @@ class NodeLoggingPanelTest {
     }
 
     @Test
+    @DisplayName("the (default) entry's check icon clears the node's logging assignment (appearance toggle logic)")
+    void defaultEntryIconClickClearsThePerNodeAssignment() throws Exception {
+        LoggingProfileRepository repository = new LoggingProfileRepository();
+        String node = "zz-default-icon-node-" + System.nanoTime();
+        String target = "zz-default-icon-target-" + System.nanoTime();
+        int[] applyCount = { 0 };
+        try {
+            repository.create(ModuleIds.NODE, target, new Properties());
+            // The node profile carries an explicit assignment: the (default)
+            // entry is NOT in effect, so clicking its icon must DELETE the
+            // assignment (the appearance module's toggleAssignment logic: the
+            // default entry is the fallback).
+            new LoggingAssignmentStore().setAssignmentForModule(node, ModuleIds.NODE, target);
+
+            final NodeLoggingPanel[] holder = new NodeLoggingPanel[1];
+            onEdt(() -> holder[0] = new NodeLoggingPanel(node, () -> applyCount[0]++));
+            NodeLoggingPanel panel = holder[0];
+            JComboBox<String> combo = panel.getProfileCombo();
+
+            final JList<?>[] listHolder = new JList<?>[1];
+            onEdt(() -> {
+                JList<?> list = panel.getBoundAssignmentIconClickList();
+                assertNotNull(list, "the popup list must be reachable for the app's L&F");
+                list.setSize(200, 10000);
+                listHolder[0] = list;
+            });
+            JList<?> list = listHolder[0];
+
+            int defaultRow = indexOfItem(combo, ModuleLoggingProfilePanel.DEFAULT_PROFILE_ENTRY);
+            assertNotEquals(-1, defaultRow, "the virtual (default) entry is listed in the menu");
+            int iconX = list.getInsets().left + 5; // inside the icon zone (<= 20 px)
+            java.awt.Rectangle bounds = list.getCellBounds(defaultRow, defaultRow);
+            assertNotNull(bounds, "the popup list must lay out the rows after setSize");
+            int y = bounds.y + bounds.height / 2;
+
+            // The (default) entry's icon click deletes the assignment: the node
+            // falls back to the built-in default.
+            clickRow(list, iconX, y);
+            assertNull(new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "the (default) entry's icon click clears the per-node assignment");
+            assertEquals(1, applyCount[0], "clearing the assignment auto-applies");
+
+            // A second click is a no-op: the built-in default is already in effect.
+            clickRow(list, iconX, y);
+            assertNull(new LoggingAssignmentStore().getAssignment(node).get(ModuleIds.NODE),
+                    "the assignment stays cleared");
+            assertEquals(1, applyCount[0], "a no-op click does not auto-apply");
+        } finally {
+            try {
+                new LoggingAssignmentStore().clearAssignment(node);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+            try {
+                repository.delete(ModuleIds.NODE, target);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    @Test
     @DisplayName("the collapsed profile combo's icon zone toggles the selected profile's assignment (check on/off) without opening the dropdown")
     void collapsedComboIconZoneTogglesSelectedAssignment() throws Exception {
         LoggingProfileRepository repository = new LoggingProfileRepository();

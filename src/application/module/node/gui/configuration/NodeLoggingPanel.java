@@ -805,18 +805,31 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         if (name == null || nodeProfileName == null || nodeProfileName.isBlank()) {
             return false;
         }
-        String assigned;
+        String assigned = currentAssignmentName();
+        if (isDefaultEntry(name)) {
+            return assigned == null;
+        }
+        return name.equals(assigned);
+    }
+
+    /**
+     * The bound node profile's current logging assignment name (the SSOT in
+     * {@code conf/node/profiles.json} via {@link LoggingAssignmentStore}), or
+     * {@code null} when there is none (the node runs with the built-in default).
+     * Defensive: a read failure resolves to {@code null} — the runtime-true
+     * answer, never a stale marker.
+     *
+     * @return the assignment name, or null for the built-in default
+     */
+    private String currentAssignmentName() {
         try {
-            assigned = new LoggingAssignmentStore().getAssignment(nodeProfileName).get(ModuleIds.NODE);
+            String assigned = new LoggingAssignmentStore().getAssignment(nodeProfileName).get(ModuleIds.NODE);
+            return assigned == null || assigned.isBlank() ? null : assigned;
         } catch (Exception e) {
             LOGGER.warn("Failed to read the per-node logging assignment for node profile '{}': {}",
                     nodeProfileName, e.getMessage());
-            return false;
+            return null;
         }
-        if (isDefaultEntry(name)) {
-            return assigned == null || assigned.isBlank();
-        }
-        return name.equals(assigned);
     }
 
     /**
@@ -831,18 +844,30 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         if (nodeProfileName == null || nodeProfileName.isBlank()) {
             return;
         }
-        boolean wasAssigned = isAssignedProfile(profileName);
-        if (isDefaultEntry(profileName) && !wasAssigned) {
-            return; // already the built-in default — nothing to assign
+        // The appearance module's toggle logic (AppearancePanel.toggleAssignment):
+        // map the click to the new assignment value and no-op ONLY when that
+        // value equals the current assignment. The default entry is the FALLBACK:
+        // clicking its icon DELETES the current assignment (the node falls back
+        // to the built-in default); clicking it while the built-in default is
+        // already in effect is a no-op. A named profile toggles between assigned
+        // and cleared.
+        String current = currentAssignmentName();
+        String newValue;
+        if (isDefaultEntry(profileName)) {
+            if (current == null) {
+                return; // already the built-in default — nothing to delete
+            }
+            newValue = null; // the default entry's click deletes the assignment
+        } else {
+            newValue = profileName.equals(current) ? null : profileName;
         }
         try {
             LoggingAssignmentStore store = new LoggingAssignmentStore();
-            if (wasAssigned) {
-                store.setAssignmentForModule(nodeProfileName, ModuleIds.NODE, null);
+            store.setAssignmentForModule(nodeProfileName, ModuleIds.NODE, newValue);
+            if (newValue == null) {
                 LOGGER.info("Logging assignment removed for node profile '{}' - the node runs with the "
                         + "built-in default profile", nodeProfileName);
             } else {
-                store.setAssignmentForModule(nodeProfileName, ModuleIds.NODE, profileName);
                 LOGGER.info("Logging profile '{}' assigned to node profile '{}'", profileName, nodeProfileName);
             }
         } catch (Exception e) {
