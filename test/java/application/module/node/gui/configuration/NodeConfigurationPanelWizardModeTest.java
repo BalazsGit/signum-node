@@ -19,6 +19,7 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -118,6 +119,21 @@ class NodeConfigurationPanelWizardModeTest {
                 "wizard mode removes the Reload toolbar button");
         assertNull(findButtonByTooltip(panel, "Delete Profile"),
                 "wizard mode removes the Delete toolbar button");
+    }
+
+    @Test
+    @DisplayName("the node profile help leaves value-state details to the Show values popup")
+    void nodeProfileHelpKeepsValueStateDetailsSeparate() throws Exception {
+        NodeConfigurationPanel panel = buildPanel(true);
+        Method method = NodeConfigurationPanel.class.getDeclaredMethod("buildConfigurationHelpContent");
+        method.setAccessible(true);
+        JComponent content = (JComponent) method.invoke(panel);
+        String text = String.join("\n", labelTexts(content));
+
+        assertTrue(text.contains("Toolbar actions"), "the profile help uses the shared toolbar section");
+        assertFalse(text.contains("Show values"), "the profile help does not repeat the filter explanation");
+        assertFalse(text.contains("Unsaved Applied"), "value-state details stay in the dedicated popup");
+        assertFalse(text.contains("Saved Applied"), "value-state details stay in the dedicated popup");
     }
 
     @Test
@@ -554,6 +570,19 @@ class NodeConfigurationPanelWizardModeTest {
             }
         }
         return null;
+    }
+
+    private static List<String> labelTexts(Component component) {
+        List<String> texts = new ArrayList<>();
+        if (component instanceof JLabel label) {
+            texts.add(label.getText());
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                texts.addAll(labelTexts(child));
+            }
+        }
+        return texts;
     }
 
     private static void disposeWindow() {

@@ -40,6 +40,7 @@ import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
 import java.awt.Window;
 import java.lang.reflect.Method;
 import java.io.BufferedReader;
@@ -1585,6 +1586,8 @@ class AppearancePanelTest {
             assertTrue(scroll.getVerticalScrollBar().isVisible(),
                     "a shrunk dialog must show the vertical scrollbar (the content is pinned at its "
                             + "preferred size, so the viewport scrolls instead of squishing the rows)");
+            assertFalse(scroll.getHorizontalScrollBar().isVisible(),
+                    "the vertical scrollbar must not reduce the viewport width enough to force a horizontal scrollbar");
             // The root-cause guard: the view is NOT squished below its preferred (natural)
             // height — it sits at (or above) that height and the viewport scrolls.
             int viewHeight = onEdtGet(() -> scroll.getViewport().getView().getHeight());
@@ -1713,6 +1716,45 @@ class AppearancePanelTest {
         } finally {
             onEdt(dialog::dispose);
         }
+    }
+
+    @Test
+    @DisplayName("increasing the help dialog height does not stretch gaps between content rows")
+    void profileHelpDialogKeepsFixedVerticalSpacingWhenExpanded() {
+        AppearancePanel panel = newAppearancePanel();
+        JDialog dialog = onEdtGet(panel::buildProfileHelpDialog);
+        try {
+            JScrollPane scroll = onEdtGet(() -> (JScrollPane) dialog.getContentPane().getComponent(0));
+            Container content = onEdtGet(() -> (Container) scroll.getViewport().getView());
+            onEdt(() -> {
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            List<Rectangle> initialBounds = onEdtGet(() -> directChildBounds(content));
+            int expandedHeight = Math.min(dialog.getMaximumSize().height, dialog.getHeight() + 160);
+            assertTrue(expandedHeight > dialog.getHeight(), "the test can increase the dialog height");
+
+            onEdt(() -> {
+                dialog.setSize(dialog.getWidth(), expandedHeight);
+                dialog.doLayout();
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+            });
+            List<Rectangle> expandedBounds = onEdtGet(() -> directChildBounds(content));
+
+            assertEquals(initialBounds, expandedBounds,
+                    "content rows and their fixed gaps keep the same bounds when the dialog grows");
+        } finally {
+            onEdt(dialog::dispose);
+        }
+    }
+
+    private static List<Rectangle> directChildBounds(Container parent) {
+        List<Rectangle> bounds = new ArrayList<>();
+        for (Component child : parent.getComponents()) {
+            bounds.add(child.getBounds());
+        }
+        return bounds;
     }
 
     /** Recursively collects the text of every {@link JLabel} in the tree. */

@@ -30,6 +30,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.io.PathUtils;
 
@@ -1289,33 +1290,29 @@ public class LoggerConfigurationPanel extends JPanel {
     }
 
     private void showProfileHelp() {
-        String message = "<html><body style='width: 400px'>" +
-                "<h2>Logger Configuration Profiles</h2>" +
-                "<p>Profiles allow you to maintain multiple sets of logging configurations. Use the toolbar buttons to perform the following actions:</p>"
-                +
-                "<ul>" +
-                "<li><b>New Default Profile</b>: Creates a new configuration profile initialized with application defaults.</li>"
-                +
-                "<li><b>Save Profile As</b>: Saves the current logging settings into the selected or a new profile.</li>"
-                +
-                "<li><b>Apply Profile</b>: Activates the selected logging profile. You can choose to apply it for the next startup or restart the node service immediately to apply changes.</li>"
-                +
-                "<li><b>Rename Profile</b>: Changes the name of the currently selected configuration profile.</li>"
-                +
-                "<li><b>Delete Profile</b>: Permanently removes the selected configuration profile from the disk.</li>"
-                +
-                "<li><b>Reset to Defaults</b>: Resets all current settings to their application default values without saving.</li>"
-                +
-                "<li><b>Reload Profile</b>: Reloads settings from the profile file on disk, discarding any unsaved changes in the UI.</li>"
-                +
-                "<li><b>Refresh Profiles</b>: Synchronizes the profile list with the files currently available on disk.</li>"
-                +
-                "</ul>" +
-                "<p>Profiles are stored as \".properties\" files within the logging sub-directory of the configuration folder.</p>"
-                +
-                "</body></html>";
-
-        JOptionPane.showMessageDialog(this, message, "About Configuration Profiles", JOptionPane.INFORMATION_MESSAGE);
+        JPanel content = HelpDialog.profileContent("Logger Configuration Profiles",
+                "Profiles let you maintain separate sets of logging configuration.");
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Default Profile",
+                        "Creates a profile initialized with application defaults."),
+                new HelpDialog.ActionItem(saveProfileBtn.getIcon(), "Save Profile",
+                        "Saves the current logging settings to the selected profile."),
+                new HelpDialog.ActionItem(applyProfileBtn.getIcon(), "Apply Profile",
+                        "Activates the selected logging profile."),
+                new HelpDialog.ActionItem(renameProfileBtn.getIcon(), "Rename Profile",
+                        "Changes the name of the selected profile."),
+                new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
+                        "Permanently removes the selected profile from disk."),
+                new HelpDialog.ActionItem(resetToDefaultsBtn.getIcon(), "Reset to Defaults",
+                        "Resets the current settings to application defaults without saving."),
+                new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Reload Profile",
+                        "Reloads the selected profile from disk and discards unsaved edits."),
+                new HelpDialog.ActionItem(refreshProfilesBtn.getIcon(), "Refresh Profiles",
+                        "Synchronizes the profile list with the files available on disk."));
+        HelpDialog.addGap(content, 12);
+        content.add(HelpDialog.paragraph(
+                "Profiles are stored as <b>.properties</b> files in the logging configuration directory."));
+        HelpDialog.show(this, "About Configuration Profiles", content);
     }
 
     private void addProperty(JPanel panel, String labelText, String propertyKey, JComponent inputComponent,
@@ -1699,7 +1696,7 @@ public class LoggerConfigurationPanel extends JPanel {
         panel.add(createLegendItem(GuiColors.getApplied(), "Applied values"));
 
         JButton helpBtn = new HelpButton();
-        helpBtn.setToolTipText("Detailed Color Legend");
+        helpBtn.setToolTipText("Show values information");
         helpBtn.addActionListener(e -> showColorLegendHelp());
         panel.add(helpBtn);
 
@@ -1707,27 +1704,7 @@ public class LoggerConfigurationPanel extends JPanel {
     }
 
     private void showColorLegendHelp() {
-        String msg = "<html><body style='width: 350px'>" +
-                "<h3>Color Coding Legend</h3>" +
-                "<p>The configuration values are color-coded to indicate their current status:</p>" +
-                "<ul>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved())
-                + "'>\u25A0 Unsaved Values:</font></b> " +
-                "These values are neither loaded from the profile nor saved in it (modified in the UI, not yet saved). " +
-                "Properties with unsaved changes are marked with an asterisk (*).</li>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved())
-                + "'>\u25A0 Saved Values:</font></b> " +
-                "These values are saved in the selected profile on disk, but they are not what is currently " +
-                "loaded into the editor.</li>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied())
-                + "'>\u25A0 Applied Values:</font></b> " +
-                "These values are currently loaded from the profile into the editor (the applied baseline — "
-                +
-                "the same semantics as the node configuration panel). Note that most changes require a restart to take effect.</li>"
-                +
-                "</ul>" +
-                "</body></html>";
-        JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
+        ConfigurationUtils.showColorLegendHelp(this);
     }
 
     private JPanel createLegendItem(Color color, String text) {

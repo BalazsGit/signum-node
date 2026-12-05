@@ -23,6 +23,7 @@ import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -356,9 +357,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         updateProfileButtonsUI();
 
         JButton helpBtn = new HelpButton();
-        helpBtn.addActionListener(e -> JOptionPane.showMessageDialog(this,
-                "Manage PostgreSQL profiles. Steps 1-3 guide you through installation and setup.", "Help",
-                JOptionPane.INFORMATION_MESSAGE));
+        helpBtn.setToolTipText("Help with PostgreSQL profiles");
+        helpBtn.addActionListener(e -> showProfileHelp());
         profilePanel.add(helpBtn);
 
         updateProfileButtonsUI();
@@ -1590,6 +1590,13 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
     private void reloadProfile() {
         loadProfileInternal(loadedProfileName);
+    }
+
+    private void showProfileHelp() {
+        JPanel content = HelpDialog.profileContent("PostgreSQL Profiles",
+                "Use the profile toolbar to create, rename, delete, reload, or refresh PostgreSQL "
+                        + "profiles. The setup steps guide you through installation and configuration.");
+        HelpDialog.show(this, "PostgreSQL Profile Help", content);
     }
 
     private void updateConfigFile() {

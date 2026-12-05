@@ -187,78 +187,67 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
      * font cues (italic = the built-in default, bold = the startup value).
      */
     private JComponent buildSystemHelpContent() {
-        Color iconColor = GuiColors.getButtonIcon();
-        JComponent content = HelpDialog.content();
-        content.add(HelpDialog.title("Logging Profile Help"));
-        content.add(Box.createVerticalStrut(10));
-        content.add(HelpDialog.paragraph(
+        JComponent content = HelpDialog.profileContent("Logging Profile Help",
                 "This panel edits the system (JVM-global) logging profile. Each row is a "
                         + "<b>key/value entry</b> of the single global logging context: level rows "
                         + "are dropdowns, other rows accept text (e.g. the system console buffer). "
                         + "Changes here can affect every node profile; node-engine levels and node file "
-                        + "logging are configured on the Node profile tab."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Toolbar actions"));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_CIRCLE, GuiColors.getApplied(), "Assignment",
-                "The profile-menu check icon marks the profile selected for system startup. Clicking it "
-                        + "assigns or clears that choice without changing the editor selection or reconfiguring "
-                        + "the currently running system. With no profile assigned, the built-in defaults are used."));
-        content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
-                "New Profile",
-                "Creates a new profile with the built-in default values."));
-        content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
-                "Saves the current values to the selected profile. "
-                        + "Enabled while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), "Apply",
-                "Applies the selected profile's current editor values to the running system logging "
-                        + "context immediately (no restart), without saving or changing the startup assignment."));
-        content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
-        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
-                "Restores the editor to the built-in default values (unsaved)."));
-        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
-                "Restores the editor to the selected profile's saved values."));
-        content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
-                "Restores the editor to the values the system is running with."));
-        content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
-                "Loads another profile's values into this editor (unsaved)."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
-                "Saves the current values to a NEW profile."));
-        content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
-                "Re-reads the profiles and the selected profile from disk."));
-        content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
-        content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
-                "Opens this help."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Reading the profile list"));
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.heading("Color descriptions"));
+                        + "logging are configured on the Node profile tab.");
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
+                        "New Profile", "Creates a new profile with the built-in default values."),
+                HelpDialog.actionItem(FontAwesome.CLIPBOARD, GuiColors.getButtonIcon(), "Copy Configuration",
+                        "Loads another profile's values into this editor (unsaved)."),
+                HelpDialog.actionItem(FontAwesome.UNDO, GuiColors.getButtonIcon(), "Reset to Default",
+                        "Restores the editor to the built-in default values (unsaved)."),
+                HelpDialog.actionItem(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
+                        "Restores the editor to the selected profile's saved values."),
+                HelpDialog.actionItem(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
+                        "Restores the editor to the values the system is running with."),
+                HelpDialog.actionItem(FontAwesome.PENCIL_SQUARE_O, GuiColors.getButtonIcon(), "Rename",
+                        "Renames the selected profile — the built-in "
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."),
+                HelpDialog.actionItem(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
+                        "Saves the current values to the selected profile. Enabled while there are unsaved changes."),
+                HelpDialog.actionItem(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
+                        "Saves the current values to a NEW profile."),
+                HelpDialog.actionItem(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), "Apply",
+                        "Applies the selected profile's current editor values to the running system logging "
+                                + "context immediately (no restart), without saving or changing the startup assignment."),
+                HelpDialog.actionItem(FontAwesome.REFRESH, GuiColors.getButtonIcon(), "Refresh",
+                        "Re-reads the profiles and the selected profile from disk."),
+                HelpDialog.actionItem(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
+                        "Permanently deletes the selected profile — the built-in "
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
+        HelpDialog.addSection(content, "Reading the profile list");
+        HelpDialog.addSubsection(content, "Color descriptions");
         JLabel appliedSquare = new JLabel("\u25A0");
         appliedSquare.setForeground(GuiColors.getApplied());
         content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the profile whose values are currently applied to the global system context."));
+        HelpDialog.addRowGap(content);
         JLabel selectedSquare = new JLabel("\u25A0");
         selectedSquare.setForeground(GuiColors.getSelected());
         content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the profile selected in the editor when it is not the applied profile."));
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.heading("Sign descriptions"));
+        HelpDialog.addSubsection(content, "Sign descriptions");
         content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
                 GuiConstants.getHelpIconSize(), GuiColors.getApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; selected for system startup; Default is checked when there is no explicit assignment."));
+        HelpDialog.addRowGap(content);
         content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
                 GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; not selected for system startup."));
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.heading("Text types"));
+        HelpDialog.addSubsection(content, "Text types");
         content.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the profile the application started with."));
+        HelpDialog.addRowGap(content);
         content.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
+        HelpDialog.addRowGap(content);
         content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; unsaved profile changes."));
-        content.add(Box.createVerticalStrut(12));
+        HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value. Value styling is independent "
                         + "of row color; dropdown options carry their own value cues."));

@@ -30,6 +30,8 @@ import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.Window;
+import java.util.List;
+import java.util.Objects;
 
 /**
  * A compact, structured help dialog — the single renderer for in-app help popups.
@@ -66,18 +68,16 @@ public final class HelpDialog {
      * The reference width (px) used to wrap paragraphs and row descriptions. The dialog itself
      * packs to the content's measured natural width and keeps these text widths when resized.
      */
-    public static final int CONTENT_WIDTH = 500;
+    public static final int CONTENT_WIDTH = 440;
 
-    /**
-     * The full-width paragraph body width at {@link #CONTENT_WIDTH} (450) — the 50px right
-     * margin keeps the text away from the dialog's edge.
-     */
+    private static final int SECTION_GAP = 12;
+    private static final int SUBSECTION_GAP = 12;
+    private static final int ACTION_ROW_GAP = 4;
+
+    /** The full-width paragraph body width leaves a 50px right margin. */
     private static final int PARAGRAPH_OFFSET = 50;
 
-    /**
-     * The row-description body width at {@link #CONTENT_WIDTH} (420) — the description shares
-     * the row with the 24px icon column and the 8px column gap.
-     */
+    /** The row body leaves room for the icon column and its gap. */
     private static final int ROW_DESCRIPTION_OFFSET = 80;
 
     /**
@@ -99,6 +99,22 @@ public final class HelpDialog {
     private HelpDialog() {
     }
 
+    public record ActionItem(Icon icon, String name, String description) {
+        public ActionItem {
+            Objects.requireNonNull(icon, "icon");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(description, "description");
+        }
+    }
+
+    public record LegendItem(Color color, String name, String description) {
+        public LegendItem {
+            Objects.requireNonNull(color, "color");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(description, "description");
+        }
+    }
+
     /**
      * Shows a modal help dialog with the given structured content and a palette-styled
      * {@code Close} button (ESC also closes). The dialog packs to the content's natural size,
@@ -111,9 +127,18 @@ public final class HelpDialog {
      * @param content the structured content (build it with {@link #content()} and the row/section helpers)
      */
     public static void show(Component owner, String title, JComponent content) {
+        createDialog(owner, title, content).setVisible(true);
+    }
+
+    /**
+     * Builds the shared, resizable help-dialog shell without showing it. All help dialogs use
+     * the same content width, margins, close action, and scroll behavior.
+     */
+    public static JDialog createDialog(Component owner, String title, JComponent content) {
         Window ownerWindow = owner instanceof Window window
                 ? window
                 : (owner == null ? null : SwingUtilities.getWindowAncestor(owner));
+        pinContentRowHeights(content);
         JDialog dialog = new JDialog(ownerWindow, title, JDialog.ModalityType.APPLICATION_MODAL);
         dialog.setResizable(true);
         Dimension naturalContentSize = content.getPreferredSize();
@@ -145,9 +170,19 @@ public final class HelpDialog {
         });
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
         dialog.pack();
+        dialog.setMinimumSize(new Dimension(260, 200));
         capToScreen(dialog);
         dialog.setLocationRelativeTo(ownerWindow != null ? ownerWindow : owner);
-        dialog.setVisible(true);
+        return dialog;
+    }
+
+    private static void pinContentRowHeights(JComponent content) {
+        for (Component child : content.getComponents()) {
+            Dimension preferred = child.getPreferredSize();
+            Dimension maximum = child.getMaximumSize();
+            int height = Math.max(preferred.height, child.getMinimumSize().height);
+            child.setMaximumSize(new Dimension(maximum.width, height));
+        }
     }
 
     /**
@@ -158,6 +193,90 @@ public final class HelpDialog {
         panel.setOpaque(false);
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         return panel;
+    }
+
+    /**
+     * Starts a profile-help page with the shared title and introduction layout.
+     */
+    public static JPanel profileContent(String title, String introduction) {
+        JPanel panel = content();
+        panel.add(title(title));
+        panel.add(Box.createVerticalStrut(SUBSECTION_GAP));
+        panel.add(paragraph(introduction));
+        return panel;
+    }
+
+    /**
+     * Adds a top-level section using the standard fixed vertical spacing.
+     */
+    public static void addSection(JComponent content, String heading) {
+        addGap(content, SECTION_GAP);
+        content.add(heading(heading));
+    }
+
+    /**
+     * Adds a subsection using the standard fixed vertical spacing.
+     */
+    public static void addSubsection(JComponent content, String heading) {
+        addGap(content, SUBSECTION_GAP);
+        content.add(heading(heading));
+    }
+
+    /**
+     * Adds a compact row gap that stays fixed when the dialog is resized.
+     */
+    public static void addRowGap(JComponent content) {
+        addGap(content, ACTION_ROW_GAP);
+    }
+
+    /**
+     * Adds a fixed vertical gap to a structured help page.
+     */
+    public static void addGap(JComponent content, int height) {
+        content.add(Box.createVerticalStrut(height));
+    }
+
+    /**
+     * Adds a standard toolbar-action section. Callers provide actions in the same order as the
+     * toolbar and use the exact icons shown there.
+     */
+    public static void addToolbarActions(JComponent content, ActionItem... actions) {
+        addSection(content, "Toolbar actions");
+        addGap(content, SUBSECTION_GAP);
+        for (int i = 0; i < actions.length; i++) {
+            ActionItem action = actions[i];
+            content.add(actionRow(action.icon(), action.name(), action.description()));
+            if (i + 1 < actions.length) {
+                addRowGap(content);
+            }
+        }
+    }
+
+    /**
+     * Creates an action item with the shared FontAwesome glyph size.
+     */
+    public static ActionItem actionItem(
+            FontAwesome icon, Color color, String name, String description) {
+        return new ActionItem(
+                IconFontSwing.buildIcon(icon, GuiConstants.getButtonIconSize(), color),
+                name,
+                description);
+    }
+
+    /**
+     * Shows the standardized explanation for a value-state filter such as "Show values".
+     */
+    public static void showValues(Component owner, String introduction, List<LegendItem> items) {
+        JPanel content = profileContent("Show values", introduction);
+        addGap(content, SUBSECTION_GAP);
+        for (int i = 0; i < items.size(); i++) {
+            LegendItem item = items.get(i);
+            content.add(legendRow(item.color(), item.name(), item.description()));
+            if (i + 1 < items.size()) {
+                addRowGap(content);
+            }
+        }
+        show(owner, "Show values", content);
     }
 
     /**
@@ -288,16 +407,17 @@ public final class HelpDialog {
      * scrollbar becomes the fallback only when the dialog is shrunk or the screen is too
      * small to hold the whole dialog).
      * <p>
-     * The initial height also reserves the horizontal scrollbar's thickness (plus a couple of
-     * px of rounding slack). When a dialog is narrowed, the bar consumes this reserved space so
-     * it does not force a second, vertical scrollbar.
+     * The initial dimensions reserve the opposite scrollbar's thickness (plus a couple of px
+     * of rounding slack). A vertical scrollbar therefore does not force a horizontal one, and
+     * a horizontal scrollbar does not force a vertical one.
      *
      * @param scroll  the scroll pane holding the content
      * @param content the {@link #content()} panel (its preferred size is the wrapped size)
      */
     public static void sizeScrollToContent(JScrollPane scroll, JComponent content) {
         Dimension contentSize = content.getPreferredSize();
-        int width = Math.max(contentSize.width, 200);
+        int width = Math.max(contentSize.width, 200)
+                + scroll.getVerticalScrollBar().getPreferredSize().width + 2;
         int maxH = Math.max(200, usableScreenBounds(scroll).height - 130);
         int hbarHeight = scroll.getHorizontalScrollBar().getPreferredSize().height;
         scroll.setPreferredSize(new Dimension(width, Math.min(contentSize.height + hbarHeight + 2, maxH)));

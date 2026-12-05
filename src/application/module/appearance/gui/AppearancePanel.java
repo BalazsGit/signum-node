@@ -2238,68 +2238,9 @@ public class AppearancePanel extends JPanel {
         helpBtn.getModel().setRollover(false);
     }
 
-    /**
-     * Builds (but does not show) the modal "About Look and Feel Profiles" dialog.
-     * A custom modal dialog (a JOptionPane option dialog is fixed-size): it is
-     * resizable, and the content is sized to fit so no vertical scrollbar is needed
-     * at the initial size — the scrollbar remains as a fallback if the dialog is
-     * shrunk or the content genuinely exceeds the screen height.
-     * <p>
-     * The content keeps a fixed wrap width as the dialog is resized; widening adds
-     * empty space, while narrowing below the content's natural width shows a horizontal
-     * scrollbar. Its minimum HEIGHT is pinned to the preferred height so a shrunk dialog
-     * shows the vertical scrollbar instead of squishing the content. The scroll pane
-     * carries no border (the L&F's default frame would draw a visible rectangle
-     * around the content) and the root's left/right margins are identical.
-     *
-     * @return the packed, centered (but not yet visible) dialog
-     */
+    /** Builds (but does not show) the shared modal "About Look and Feel Profiles" dialog. */
     JDialog buildProfileHelpDialog() {
-        JPanel help = buildProfileHelpContent();
-        Dimension naturalSize = help.getPreferredSize();
-        help.setPreferredSize(naturalSize);
-        help.setMinimumSize(naturalSize);
-        help.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
-        JScrollPane scroll = new JScrollPane(help,
-                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        // The L&F's default scroll-pane border would draw a visible frame around the
-        // content — the dialog IS the frame.
-        scroll.setBorder(BorderFactory.createEmptyBorder());
-        HelpDialog.sizeScrollToContent(scroll, help);
-        Window ownerWindow = SwingUtilities.getWindowAncestor(this);
-        Frame ownerFrame = (ownerWindow instanceof Frame) ? (Frame) ownerWindow : null;
-        JDialog dialog = new JDialog(ownerFrame, "About Look and Feel Profiles", true);
-        dialog.setResizable(true);
-        JPanel root = new JPanel(new BorderLayout(0, 10));
-        // Identical left/right margins: the content sits symmetrically in the dialog.
-        root.setBorder(BorderFactory.createEmptyBorder(14, 28, 12, 28));
-        root.add(scroll, BorderLayout.CENTER);
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
-        JButton ok = new JButton("OK");
-        ok.addActionListener(e -> dialog.dispose());
-        buttons.add(ok);
-        root.add(buttons, BorderLayout.SOUTH);
-        dialog.setContentPane(root);
-        // ESC closes the dialog as well.
-        dialog.getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
-                .put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "profile-help-close");
-        dialog.getRootPane().getActionMap().put("profile-help-close", new AbstractAction() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                dialog.dispose();
-            }
-        });
-        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
-        dialog.pack();
-        // Preferred size = the packed (text) size; maximum = the screen.
-        HelpDialog.capToScreen(dialog);
-        // The dialog can be narrowed below the content's natural width — the
-        // horizontal scrollbar then scrolls the content (no clipping, no squeezed
-        // re-wrap) — and shrunk in height, where the re-pinned content height brings
-        // the vertical scrollbar out. The height floor stays at 200px.
-        dialog.setMinimumSize(new Dimension(260, 200));
-        dialog.setLocationRelativeTo(this);
-        return dialog;
+        return HelpDialog.createDialog(this, "About Look and Feel Profiles", buildProfileHelpContent());
     }
 
     /**
@@ -2313,35 +2254,31 @@ public class AppearancePanel extends JPanel {
      * @return the (detached) content panel
      */
     JPanel buildProfileHelpContent() {
-        JComponent help = HelpDialog.content();
-        help.add(HelpDialog.title("Look and Feel Profiles"));
-        help.add(Box.createVerticalStrut(10));
-        help.add(HelpDialog.paragraph(
-                "Appearance profiles save and load themes, fonts and color settings."));
-        help.add(Box.createVerticalStrut(12));
-        help.add(HelpDialog.actionRow(newProfileBtn.getIcon(), "New Profile",
-                "Creates a new profile from the application's default appearance."));
-        help.add(HelpDialog.actionRow(saveAsBtn.getIcon(), "Save As",
-                "Saves the current appearance to a NEW profile."));
-        help.add(HelpDialog.actionRow(copyProfileBtn.getIcon(), "Copy Configuration",
-                "Loads another profile into the editor as unsaved changes."));
-        help.add(HelpDialog.actionRow(resetToDefaultBtn.getIcon(), "Reset to Defaults",
-                "Restores the editor to the application's built-in default appearance (unsaved)."));
-        help.add(HelpDialog.actionRow(renameProfileBtn.getIcon(), "Rename Profile",
-                "Renames the selected profile."));
-        help.add(HelpDialog.actionRow(saveProfileBtn.getIcon(), "Save Profile",
-                "Saves the current appearance to the selected profile."));
-        help.add(HelpDialog.actionRow(reloadProfileBtn.getIcon(), "Refresh",
-                "Re-reads the profiles and the selected profile from disk."));
-        help.add(HelpDialog.actionRow(deleteProfileBtn.getIcon(), "Delete Profile",
-                "Permanently deletes the selected profile."));
-        help.add(Box.createVerticalStrut(12));
+        JPanel help = HelpDialog.profileContent("Look and Feel Profiles",
+                "Appearance profiles save and load themes, fonts and color settings.");
+        // Keep this list in the same order as the icon toolbar, and use each
+        // button's installed glyph so the help cannot drift from the UI.
+        HelpDialog.addToolbarActions(help,
+                new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
+                        "Creates a new profile from the application's default appearance."),
+                new HelpDialog.ActionItem(copyProfileBtn.getIcon(), "Copy Configuration",
+                        "Loads another profile into the editor as unsaved changes."),
+                new HelpDialog.ActionItem(resetToDefaultBtn.getIcon(), "Reset to Defaults",
+                        "Restores the editor to the application's built-in default appearance (unsaved)."),
+                new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
+                        "Restores the selected profile's saved appearance."),
+                new HelpDialog.ActionItem(renameProfileBtn.getIcon(), "Rename Profile",
+                        "Renames the selected profile."),
+                new HelpDialog.ActionItem(saveProfileBtn.getIcon(), "Save Profile",
+                        "Saves the current appearance to the selected profile."),
+                new HelpDialog.ActionItem(saveAsBtn.getIcon(), "Save As",
+                        "Saves the current appearance to a NEW profile."),
+                new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Refresh",
+                        "Re-reads the profiles and the selected profile from disk."),
+                new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
+                        "Permanently deletes the selected profile."));
         addProfileHelpReadingCues(help);
-        // Blank line before the closing paragraph (visual separation from the legend).
-        help.add(Box.createVerticalStrut(12));
-        // The .properties tokens and the path are bold (NOT <code>): the monospace
-        // code font renders smaller than the surrounding text, so bold keeps them
-        // visually distinct at the SAME size as the normal font.
+        HelpDialog.addGap(help, 12);
         help.add(HelpDialog.paragraph(
                 "Profiles are stored as <b>.properties</b> files in <b>conf/appearance/profiles/</b>."));
         return (JPanel) help;
@@ -2361,43 +2298,36 @@ public class AppearancePanel extends JPanel {
      * </ul>
      */
     private void addProfileHelpReadingCues(JComponent help) {
-        help.add(HelpDialog.heading("Reading the profile list"));
-        // 12px gaps BETWEEN the subsections (not between the rows of a subsection)
-        // keep the legend readable as three distinct blocks.
-        help.add(Box.createVerticalStrut(12));
-
-        help.add(HelpDialog.heading("Color descriptions"));
+        HelpDialog.addSection(help, "Reading the profile list");
+        HelpDialog.addSubsection(help, "Color descriptions");
         JLabel selectedSquare = new JLabel("\u25A0");
         selectedSquare.setForeground(GuiColors.getSelected());
         help.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the profile selected in the editor, but not currently applied."));
+        HelpDialog.addRowGap(help);
         JLabel appliedSquare = new JLabel("\u25A0");
         appliedSquare.setForeground(GuiColors.getApplied());
         help.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the profile currently applied to the application."));
 
-        help.add(Box.createVerticalStrut(12));
-        // The SAME icons the profile-list rows use (ProfileCellRenderer): the gray
-        // circle = not assigned, the green check-circle = assigned.
-        help.add(HelpDialog.heading("Sign descriptions"));
+        HelpDialog.addSubsection(help, "Sign descriptions");
         help.add(HelpDialog.cueRow(new JLabel(IconFontSwing.buildIcon(FontAwesome.CIRCLE_O,
                 GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())),
                 HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the L&F appearance profile is not assigned to the application."));
+        HelpDialog.addRowGap(help);
         help.add(HelpDialog.cueRow(new JLabel(IconFontSwing.buildIcon(FontAwesome.CHECK_CIRCLE,
                 GuiConstants.getHelpIconSize(), GuiColors.getApplied())),
                 HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the L&F appearance profile is assigned to the application."));
 
-        help.add(Box.createVerticalStrut(12));
-        help.add(HelpDialog.heading("Text types"));
-        // The samples are real <html> labels — the <html> prefix is what makes the
-        // <b>/<i> tag render (a plain label would show the raw tags); the fixed
-        // glyph column keeps every description left-aligned.
+        HelpDialog.addSubsection(help, "Text types");
         help.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the initially loaded profile."));
+        HelpDialog.addRowGap(help);
         help.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; the " + DEFAULT_PROFILE_NAME_HTML + " profile."));
+        HelpDialog.addRowGap(help);
         help.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "&mdash; a marker of unsaved changes."));
     }

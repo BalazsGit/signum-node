@@ -25,6 +25,7 @@ import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -3585,8 +3586,19 @@ public class MariaDBProfilePanel extends JPanel {
     }
 
     private void showProfileHelp() {
-        JOptionPane.showMessageDialog(this, "Manage DB profiles. Each profile is a folder with profile.json.", "Help",
-                JOptionPane.INFORMATION_MESSAGE);
+        JPanel content = HelpDialog.profileContent("MariaDB Profiles",
+                "Each MariaDB profile stores the connection settings for one database configuration.");
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(renameProfileBtn.getIcon(), "Rename Profile",
+                        "Renames the current database profile."),
+                new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
+                        "Deletes the current database profile."),
+                new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Reload Profile",
+                        "Reloads the profile settings from disk."));
+        HelpDialog.addGap(content, 12);
+        content.add(HelpDialog.paragraph(
+                "Each profile is stored in its own folder with a <b>profile.json</b> file."));
+        HelpDialog.show(this, "Database Profile Help", content);
     }
 
     // Reloads the profile from disk for the same single profile that this panel

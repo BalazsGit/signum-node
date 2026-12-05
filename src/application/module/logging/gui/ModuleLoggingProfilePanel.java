@@ -802,15 +802,19 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * state set always match what the filter shows in the current mode).
      */
     private void showColorLegendHelp() {
-        JComponent content = HelpDialog.content();
-        content.add(HelpDialog.title("Show values"));
-        content.add(Box.createVerticalStrut(10));
-        content.add(HelpDialog.paragraph(
+        List<HelpDialog.LegendItem> items = new ArrayList<>();
+        for (JCheckBox box : new JCheckBox[]{
+                showUnsavedBox, showUnsavedAppliedBox, showUnsavedInitBox,
+                showSavedBox, showSavedInitBox, showAppliedBox}) {
+            if (box != null && box.isVisible()) {
+                items.add(new HelpDialog.LegendItem(
+                        box.getForeground(), box.getText(), stateDescription(box)));
+            }
+        }
+        HelpDialog.showValues(this,
                 "Choose which row states to show. Each row has one state; the legend explains what "
-                        + "that state means and how its color relates to the profile and running configuration."));
-        content.add(Box.createVerticalStrut(8));
-        addStateLegend(content);
-        HelpDialog.show(this, "Show values", content);
+                        + "that state means and how its color relates to the profile and running configuration.",
+                items);
     }
 
     /**
@@ -3114,8 +3118,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         panel.add(toolbarDeleteButton);
 
         helpButton = new JButton();
-        helpButton.setToolTipText(ConfigurationUtils.profileTooltip("Help<br><br>Explains logging profiles, logger levels, row colors, "
-                + "and the actions available in this toolbar."));
+        helpButton.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Help<br><br>Explains logging profiles, profile-list cues, and the actions available in this toolbar."));
         // Enabled out of the box: the core shows its own structured default help
         // (buildDefaultHelpContent); a host overrides the content via setHelpSupplier.
         helpButton.addActionListener(e -> showHelp());
@@ -4266,63 +4270,40 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * profile help uses — short plain-text rows and toolbar actions with their actual icons.
      */
     private JComponent buildDefaultHelpContent() {
-        Color iconColor = GuiColors.getButtonIcon();
-        JComponent content = HelpDialog.content();
-        content.add(HelpDialog.title("Logging Profile Help"));
-        content.add(Box.createVerticalStrut(10));
-        content.add(HelpDialog.paragraph(
+        JComponent content = HelpDialog.profileContent("Logging Profile Help",
                 "This panel edits the logging profile of the current module. Each row is a "
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
-                        + "are dropdowns, other rows accept text."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Toolbar actions"));
-        content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
-                "New Profile",
-                "Creates a new profile with this module's default values."));
-        content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
-                "Saves the current values to the selected profile. "
-                        + "Enabled while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(), "Apply",
-                "Applies the selected profile to the running module (no restart). "
-                        + "Does not save unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
-        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
-                "Restores the editor to the module's built-in default values (unsaved)."));
-        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
-                "Restores the editor to the selected profile's saved values."));
-        content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
-                "Restores the editor to the values the module is running with."));
-        content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
-                "Loads another profile's values into this editor (unsaved)."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
-                "Saves the current values to a NEW profile."));
-        content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
-                "Re-reads the profiles and the selected profile from disk."));
-        content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
-        content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
-                "Opens this help."));
-        content.add(Box.createVerticalStrut(12));
+                        + "are dropdowns, other rows accept text.");
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(toolbarNewButton.getIcon(), "New Profile",
+                        "Creates a new profile with this module's default values."),
+                new HelpDialog.ActionItem(toolbarCopyButton.getIcon(), "Copy Configuration",
+                        "Loads another profile's values into this editor (unsaved)."),
+                new HelpDialog.ActionItem(resetToDefaultBtn.getIcon(), "Reset to Default",
+                        "Restores the editor to the module's built-in default values (unsaved)."),
+                new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
+                        "Restores the editor to the selected profile's saved values."),
+                new HelpDialog.ActionItem(resetAppliedBtn.getIcon(), "Reset to Applied",
+                        "Restores the editor to the values the module is running with."),
+                new HelpDialog.ActionItem(toolbarRenameButton.getIcon(), "Rename",
+                        "Renames the selected profile — the built-in "
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."),
+                new HelpDialog.ActionItem(saveButton.getIcon(), "Save",
+                        "Saves the current values to the selected profile. Enabled while there are unsaved changes."),
+                new HelpDialog.ActionItem(saveAsButton.getIcon(), "Save As",
+                        "Saves the current values to a NEW profile."),
+                new HelpDialog.ActionItem(applyButton.getIcon(), "Apply",
+                        "Applies the selected profile to the running module (no restart). "
+                                + "Does not save unsaved changes."),
+                new HelpDialog.ActionItem(toolbarRefreshButton.getIcon(), "Refresh",
+                        "Re-reads the profiles and the selected profile from disk."),
+                new HelpDialog.ActionItem(toolbarDeleteButton.getIcon(), "Delete",
+                        "Permanently deletes the selected profile — the built-in "
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
+        HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value."));
         return content;
-    }
-
-    /**
-     * The shared "Show values" legend: one {@link HelpDialog#legendRow} per VISIBLE state box,
-     * in the filter's own order. The boxes are the single source of truth — label, color and
-     * visibility all match the filter the user sees in every row-state mode.
-     */
-    protected void addStateLegend(JComponent content) {
-        for (JCheckBox box : new JCheckBox[]{
-                showUnsavedBox, showUnsavedAppliedBox, showUnsavedInitBox,
-                showSavedBox, showSavedInitBox, showAppliedBox}) {
-            if (box == null || !box.isVisible()) {
-                continue;
-            }
-            content.add(HelpDialog.legendRow(box.getForeground(), box.getText(), stateDescription(box)));
-        }
     }
 
     /** The short plain-text description of a state box (the legend's one-line explanation). */
@@ -4361,40 +4342,35 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * states (Unsaved / Saved) and the toolbar action list has no Apply row.
      */
     private JComponent buildTwoStateDefaultHelpContent() {
-        Color iconColor = GuiColors.getButtonIcon();
-        JComponent content = HelpDialog.content();
-        content.add(HelpDialog.title("Logging Profile Help"));
-        content.add(Box.createVerticalStrut(10));
-        content.add(HelpDialog.paragraph(
+        JComponent content = HelpDialog.profileContent("Logging Profile Help",
                 "This panel edits the logging profiles of the current module. Each row is a "
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
                         + "are dropdowns, other rows accept text. A profile is a definition only: "
-                        + "every value is compared against the selected profile's saved content."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Toolbar actions"));
-        content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
-                "New Profile",
-                "Creates a new profile with this module's default values."));
-        content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
-                "Saves the current values to the selected profile. "
-                        + "Enabled while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename",
-                "Renames the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."));
-        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Default",
-                "Restores the editor to the module's built-in default values (unsaved)."));
-        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
-                "Restores the editor to the selected profile's saved values."));
-        content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
-                "Loads another profile's values into this editor (unsaved)."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
-                "Saves the current values to a NEW profile."));
-        content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Refresh",
-                "Re-reads the profiles and the selected profile from disk."));
-        content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
-                "Permanently deletes the selected profile — the built-in " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
-        content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
-                "Opens this help."));
-        content.add(Box.createVerticalStrut(12));
+                        + "every value is compared against the selected profile's saved content.");
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(toolbarNewButton.getIcon(), "New Profile",
+                        "Creates a new profile with this module's default values."),
+                new HelpDialog.ActionItem(toolbarCopyButton.getIcon(), "Copy Configuration",
+                        "Loads another profile's values into this editor (unsaved)."),
+                new HelpDialog.ActionItem(resetToDefaultBtn.getIcon(), "Reset to Default",
+                        "Restores the editor to the module's built-in default values (unsaved)."),
+                new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
+                        "Restores the editor to the selected profile's saved values."),
+                new HelpDialog.ActionItem(resetAppliedBtn.getIcon(), "Reset to Applied",
+                        "Restores the module's last applied values when an applied baseline is available."),
+                new HelpDialog.ActionItem(toolbarRenameButton.getIcon(), "Rename",
+                        "Renames the selected profile — the built-in "
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."),
+                new HelpDialog.ActionItem(saveButton.getIcon(), "Save",
+                        "Saves the current values to the selected profile. Enabled while there are unsaved changes."),
+                new HelpDialog.ActionItem(saveAsButton.getIcon(), "Save As",
+                        "Saves the current values to a NEW profile."),
+                new HelpDialog.ActionItem(toolbarRefreshButton.getIcon(), "Refresh",
+                        "Re-reads the profiles and the selected profile from disk."),
+                new HelpDialog.ActionItem(toolbarDeleteButton.getIcon(), "Delete",
+                        "Permanently deletes the selected profile — the built-in "
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
+        HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value."));
         return content;

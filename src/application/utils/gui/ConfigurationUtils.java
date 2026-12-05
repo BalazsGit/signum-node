@@ -1619,7 +1619,7 @@ public class ConfigurationUtils {
         panel.add(createLegendItem(GuiColors.getApplied(), "Applied values"));
 
         JButton helpBtn = new HelpButton();
-        helpBtn.setToolTipText("Detailed Color Legend");
+        helpBtn.setToolTipText("Show values information");
         helpBtn.addActionListener(e -> showColorLegendHelp(parent));
         panel.add(helpBtn);
 
@@ -1651,22 +1651,16 @@ public class ConfigurationUtils {
      * @param parent The component used as the dialog's owner.
      */
     public static void showColorLegendHelp(Component parent) {
-        String msg = "<html><body style='width: 350px'>" +
-                "<h3>Color Coding Legend</h3>" +
-                "<p>The configuration values are color-coded to indicate their current status:</p>" +
-                "<ul>" +
-                "<li><b><font color='" + toHex(GuiColors.getUnsaved()) + "'>\u25A0 Unsaved Values:</font></b> " +
-                "These values have been modified in the UI but have not yet been saved to the configuration file. " +
-                "Properties with unsaved changes are marked with an asterisk (*).</li>" +
-                "<li><b><font color='" + toHex(GuiColors.getSaved()) + "'>\u25A0 Saved Values:</font></b> " +
-                "These values are saved in the currently loaded profile on disk, but they differ from the values " +
-                "currently being used by the running node.</li>" +
-                "<li><b><font color='" + toHex(GuiColors.getApplied()) + "'>\u25A0 Applied Values:</font></b> " +
-                "These values match exactly what the node is currently using. Note that most changes require a restart to take effect.</li>"
-                +
-                "</ul>" +
-                "</body></html>";
-        JOptionPane.showMessageDialog(parent, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
+        HelpDialog.showValues(parent,
+                "Choose which value states to show. The colors compare the current value with the saved profile "
+                        + "and the configuration currently used by the node.",
+                java.util.List.of(
+                        new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                "Modified in the editor and not yet saved. The row label has a trailing <b>*</b>."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                "Saved in the selected profile, but differs from the configuration currently in use."),
+                        new HelpDialog.LegendItem(GuiColors.getApplied(), "Applied",
+                                "Matches the configuration currently in use. Most changes take effect after restart.")));
     }
 
     /**

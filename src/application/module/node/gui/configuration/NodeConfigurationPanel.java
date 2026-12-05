@@ -662,8 +662,8 @@ public class NodeConfigurationPanel extends JPanel {
 
         updateProfileButtonsUI();
 
-        helpBtn.setToolTipText(ConfigurationUtils.profileTooltip("Help<br><br>Explains profile management, "
-                + "configuration value states, and the actions available in this toolbar."));
+        helpBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Help<br><br>Explains profile management and the actions available in this toolbar."));
         helpBtn.addActionListener(e -> HelpDialog.show(this, "Node Configuration Profiles",
                 buildConfigurationHelpContent()));
         if (!wizardMode) {
@@ -736,7 +736,7 @@ public class NodeConfigurationPanel extends JPanel {
                                 + "the running node is using.");
 
         JButton colorHelpBtn = new HelpButton();
-        colorHelpBtn.setToolTipText("Detailed Color Legend");
+        colorHelpBtn.setToolTipText("Show values information");
         colorHelpBtn.addActionListener(e -> showColorLegendHelp());
         statusPanel.add(colorHelpBtn);
 
@@ -3126,86 +3126,44 @@ public class NodeConfigurationPanel extends JPanel {
      * {@link ConfigurationUtils#configureProfileToolbar}).
      */
     private JComponent buildConfigurationHelpContent() {
-        Color iconColor = GuiColors.getButtonIcon();
-        JComponent content = HelpDialog.content();
-        content.add(HelpDialog.title("Node Configuration Profiles"));
-        content.add(Box.createVerticalStrut(10));
-        content.add(HelpDialog.paragraph(
+        JComponent content = HelpDialog.profileContent("Node Configuration Profiles",
                 "A node configuration profile is a set of settings for one node profile. The selected profile "
                         + "is edited here; Save writes changes to its configuration file, while Apply selects "
-                        + "it for the node and restarts the node when required. Use the toolbar buttons to "
-                        + "manage profiles and review their state."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Row colors"));
-        content.add(HelpDialog.legendRow(GuiColors.getUnsaved(), "Unsaved",
-                "The value has been modified in the UI and matches neither the values loaded from "
-                        + "the profile nor the values saved in the configuration file. Unsaved rows "
-                        + "are marked with a trailing <b>*</b> on their label."));
-        content.add(HelpDialog.legendRow(GuiColors.getSaved(), "Saved",
-                "Saved in the currently loaded profile on disk, but differs from the values the "
-                        + "profile loaded into the editor (the applied baseline) — saved, but not "
-                        + "yet applied."));
-        content.add(HelpDialog.legendRow(GuiColors.getApplied(), "Applied",
-                "Matches exactly the values loaded from the currently loaded profile — the baseline "
-                        + "this node runs (or will run) with. Note that most changes require a "
-                        + "restart to take effect."));
-        content.add(Box.createVerticalStrut(8));
-        content.add(HelpDialog.paragraph(
-                "The <b>\u201CShow values\u201D</b> boxes filter rows by these states, and the "
-                        + "<b>Search</b> box filters rows by label, key or value."));
-        content.add(Box.createVerticalStrut(12));
-        content.add(HelpDialog.heading("Toolbar actions"));
-        content.add(HelpDialog.actionRow(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
-                "New Profile",
+                        + "it for the node and restarts it when required. Use the toolbar to manage profiles.");
+        HelpDialog.addToolbarActions(content,
+                new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
                 "Opens the dialog to launch the setup wizard (guided database/connection/node setup) "
                         + "or to create a new empty profile pre-filled with the application default "
-                        + "values."));
-        content.add(HelpDialog.actionRow(FontAwesome.FLOPPY_O, GuiColors.getSaved(), "Save",
+                        + "values."),
+                new HelpDialog.ActionItem(copyProfileDataBtn.getIcon(), "Copy Configuration",
+                        "Loads another profile's configuration into this editor; copied values become unsaved."),
+                new HelpDialog.ActionItem(resetToDefaultBtn.getIcon(), "Reset to Defaults",
+                        "Copies the application's defaults into the current editor (unsaved)."),
+                new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
+                        "Restores the current editor to the profile's saved configuration."),
+                new HelpDialog.ActionItem(resetAppliedBtn.getIcon(), "Reset to Applied",
+                        "Restores the current editor to the configuration the node is running with."),
+                new HelpDialog.ActionItem(renameProfileBtn.getIcon(), "Rename Profile",
+                        "Changes the name of the selected configuration profile."),
+                new HelpDialog.ActionItem(saveBtn.getIcon(), "Save",
                 "Saves all unsaved changes to the current profile (reviewing them in a dialog first "
                         + "— you can save, discard all unsaved changes, or cancel). It does not "
-                        + "restart the node. Active only while there are unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.CHECK_SQUARE_O, GuiColors.getApplied(),
-                "Apply",
+                        + "restart the node. Active only while there are unsaved changes."),
+                new HelpDialog.ActionItem(saveAsBtn.getIcon(), "Save As",
+                        "Saves the current editor values to a new profile; the source profile remains unchanged."),
+                new HelpDialog.ActionItem(applyBtn.getIcon(), "Apply",
                 "Applies the saved configuration — marks the profile as applied and restarts the "
                         + "node so the changes take effect. Active only while there are saved, not "
-                        + "yet applied changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.PENCIL_SQUARE_O, iconColor, "Rename Profile",
-                "Changes the name of the currently selected configuration profile."));
-        content.add(HelpDialog.actionRow(FontAwesome.UNDO, iconColor, "Reset to Defaults",
-                "Copies the application's hardcoded default values into the current editor "
-                        + "(unsaved). Press Save to persist the reset values to this profile."));
-        content.add(HelpDialog.actionRow(FontAwesome.HDD_O, GuiColors.getSaved(), "Reset to Saved",
-                "Discards unsaved changes, restoring every value to the profile's saved (on-disk) "
-                        + "configuration. Does not save or apply. Active only while there are "
-                        + "unsaved changes."));
-        content.add(HelpDialog.actionRow(FontAwesome.DOWNLOAD, GuiColors.getApplied(), "Reset to Applied",
-                "Restores every value to the applied (running) configuration — the one the node "
-                        + "currently runs with. Does not save or apply. Active only while a value "
-                        + "differs from the applied baseline."));
-        content.add(HelpDialog.actionRow(FontAwesome.CLIPBOARD, iconColor, "Copy Configuration",
-                "Opens a dialog to copy another profile's configuration into the editor of the "
-                        + "current profile. The copied values become unsaved changes you can "
-                        + "adjust before saving."));
-        content.add(HelpDialog.actionRow(FontAwesome.FILE_O, GuiColors.getSaved(), "Save As",
-                "Saves the editor's current values to a NEW profile; the source profile is left untouched."));
-        content.add(HelpDialog.actionRow(FontAwesome.REFRESH, iconColor, "Reload Configuration",
-                "Reloads the current profile file from disk (e.g. after external edits), discarding "
-                        + "any unsaved changes in the UI."));
-        content.add(HelpDialog.actionRow(FontAwesome.TRASH_O, GuiColors.getContrastRed(),
-                "Delete Profile",
+                        + "yet applied changes."),
+                new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Reload Configuration",
+                        "Reloads the current profile from disk, discarding unsaved changes."),
+                new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
                 "Permanently deletes the selected profile — its node is stopped (if running, and "
                         + "not restarted), the profile settings are removed (optionally its SQLite "
                         + "database data) and its tab is closed."));
-        content.add(HelpDialog.actionRow(FontAwesome.QUESTION_CIRCLE, iconColor, "Help",
-                "Opens this guide to profile actions, value-state colors and profile assignments."));
-        content.add(Box.createVerticalStrut(12));
+        HelpDialog.addSection(content, "Profile links and files");
         content.add(HelpDialog.paragraph(
-                "The <b>Unsaved</b> state means the editor value differs from both the saved file and the "
-                        + "loaded profile baseline; <b>Saved</b> means the value is saved but differs from "
-                        + "that baseline; <b>Applied</b> means it matches the loaded profile value. "
-                        + "The search field matches property names, keys and values, while the Show values "
-                        + "checkboxes filter rows by state.<br><br>"
-                        + "The <b>database</b> profile link is managed on the Database tab's \"Linked "
+                "The <b>database</b> profile link is managed on the Database tab's \"Linked "
                         + "Database Profile\" / \"Custom db.URL\" selector, and the <b>logging</b> "
                         + "profile assignment on the Logging tab.<br><br>"
                         + "Profiles are stored as \".properties\" files within the node "
@@ -5414,27 +5372,17 @@ public class NodeConfigurationPanel extends JPanel {
                 ? "These values are accepted in the virtual profile and match the original profile baseline."
                 : "These values are saved in the profile file AND match exactly the applied baseline — this node "
                         + "already runs with them.";
-        String msg = "<html><body style='width: 350px'>" +
-                "<h3>Color Coding Legend</h3>" +
-                "<p>The configuration values are color-coded to indicate their current status. Each value is compared " +
-                "against the " + savedSource + " (SAVED) and the " + appliedSource + " (APPLIED):</p>" +
-                "<ul>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsaved())
-                + "'>\u25A0 Unsaved Values:</font></b> " +
-                "These values differ from BOTH the " + savedSource + " and the applied baseline — they are new, " +
-                "not-yet-saved changes. Properties with unsaved changes are marked with an asterisk (*).</li>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getUnsavedApplied())
-                + "'>\u25A0 Unsaved and Applied Values:</font></b> " +
-                unsavedAppliedDescription + "</li>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getSaved())
-                + "'>\u25A0 Saved Values:</font></b> " +
-                savedDescription + "</li>" +
-                "<li><b><font color='" + ConfigurationUtils.toHex(GuiColors.getApplied())
-                + "'>\u25A0 Saved and Applied Values:</font></b> " +
-                savedAppliedDescription + "</li>" +
-                "</ul>" +
-                "</body></html>";
-        JOptionPane.showMessageDialog(this, msg, "Color Legend", JOptionPane.INFORMATION_MESSAGE);
+        HelpDialog.showValues(this,
+                "Choose which row states to show. Each value is compared against the "
+                        + savedSource + " and the " + appliedSource + ".",
+                List.of(
+                        new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                "Differs from both the " + savedSource + " and the applied baseline. "
+                                        + "The row label has a trailing <b>*</b>."),
+                        new HelpDialog.LegendItem(GuiColors.getUnsavedApplied(), "Unsaved Applied",
+                                unsavedAppliedDescription),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved", savedDescription),
+                        new HelpDialog.LegendItem(GuiColors.getApplied(), "Saved Applied", savedAppliedDescription)));
     }
 
     private void showHelp(Prop<?> prop, String labelText) {
