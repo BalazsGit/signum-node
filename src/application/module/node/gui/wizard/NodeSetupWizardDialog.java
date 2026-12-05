@@ -32,8 +32,8 @@ import java.util.function.Consumer;
  * the current step and delegates validation to the controller. The wizard's <b>title bar
  * shows the chosen profile name and the network live</b> (the name is decided in the
  * first step and the suggested one follows the later network/engine/port selections). Before leaving a step
- * the step's {@link WizardStep#confirmExit} hook is consulted (e.g. the SQLite database
- * step confirms the database that will be created). On successful finish the
+ * the step's {@link WizardStep#confirmExit} hook is consulted (the node-configuration
+ * step confirms unsaved advanced-editor changes). On successful finish the
  * profile is created via {@link WizardFinish} and the {@code onFinished} callback
  * (e.g. {@code NodePanel::addProfileTab}) is invoked; on cancel only the
  * session-created node profile is removed again (the database profiles created in
@@ -188,7 +188,7 @@ public class NodeSetupWizardDialog extends JDialog {
             return;
         }
         // The step may ask for an explicit confirmation before leaving (the
-        // SQLite database step confirms the database that will be created).
+        // node-configuration step confirms unsaved advanced-editor changes).
         if (!controller.currentStep().confirmExit(this, controller.getContext())) {
             return;
         }

@@ -36,7 +36,6 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.function.BooleanSupplier;
 
 /**
  * Wizard step 3 — database settings for the node profile.
@@ -84,12 +83,6 @@ public class DatabaseConnectionStep implements WizardStep {
     private String sqlitePrefillUrl = null;
     /** Guard for the checkbox syncs the panel initiates (no re-entrant requestLinkMode). */
     private boolean programmaticLinkChange = false;
-    /**
-     * Test hook replacing the exit-confirmation dialog (null → the real
-     * OK/Cancel dialog is shown). Lets the GUI regression tests walk the
-     * wizard headlessly.
-     */
-    private BooleanSupplier exitConfirmationHook = null;
     /** The engine the editor was last initialized for (null before the first entry). */
     private DatabaseEngine initializedFor = null;
 
@@ -303,11 +296,6 @@ public class DatabaseConnectionStep implements WizardStep {
     private boolean isUntouchedSqliteUrl(String url) {
         return !jdbcPanel.isLinkedMode()
                 && (url.equals(sqlitePrefillUrl) || url.equals(defaultSqliteUrl()));
-    }
-
-    /** Whether the (regular) database file exists on disk (the summary's existing/new wording). */
-    private static boolean databaseFileExists(java.nio.file.Path file) {
-        return file != null && java.nio.file.Files.exists(file);
     }
 
     /** The JDBC URL field's text (the unified panel's accessors return {@link JComponent}s). */
@@ -675,103 +663,4 @@ public class DatabaseConnectionStep implements WizardStep {
         return false;
     }
 
-    // ── Exit confirmation (SQLite: the database that will be created) ──────
-
-    /**
-     * Confirms the SQLite database configuration before leaving the step: the
-     * dialog summarizes what will happen at finish — a NEW database is created
-     * (the DB profile, the database file and the DB URL as selectable,
-     * stacked lines) or an EXISTING database profile is used — with OK (proceed)
-     * and Cancel (stay, keep editing). Server engines need no confirmation
-     * (their connection settings are not "created" by the wizard).
-     */
-    @Override
-    public boolean confirmExit(java.awt.Window parent, WizardContext context) {
-        if (context.getEngine() != DatabaseEngine.SQLITE) {
-            return true;
-        }
-        if (exitConfirmationHook != null) {
-            return exitConfirmationHook.getAsBoolean();
-        }
-        String[] summary = buildSqliteExitSummary(context);
-        JPanel content = new JPanel();
-        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
-        content.setOpaque(false);
-        content.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
-        javax.swing.JEditorPane heading = WizardTexts.heading(summary[0], WizardTexts.DIALOG_WRAP_WIDTH);
-        heading.setAlignmentX(0f);
-        content.add(heading);
-        content.add(Box.createVerticalStrut(8));
-        StringBuilder lines = new StringBuilder();
-        for (int i = 1; i < summary.length; i++) {
-            if (i > 1) {
-                lines.append("<br>");
-            }
-            lines.append(WizardTexts.escape(summary[i]));
-        }
-        javax.swing.JEditorPane body = WizardTexts.info(lines.toString(), WizardTexts.DIALOG_WRAP_WIDTH);
-        body.setAlignmentX(0f);
-        content.add(body);
-        int result = JOptionPane.showOptionDialog(parent, content, "Database configuration",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE,
-                IconFontSwing.buildIcon(FontAwesome.DATABASE, GuiConstants.ICON_SIZE_DIALOG,
-                        GuiColors.getButtonIcon()),
-                new String[] { "OK", "Cancel" }, "OK");
-        return result == JOptionPane.OK_OPTION;
-    }
-
-    /**
-     * The confirmation dialog's summary (first element: the heading, the rest:
-     * one selectable line per filled-in value, stacked). Package-private for
-     * the unit tests (the dialog itself is not driven headlessly).
-     */
-    String[] buildSqliteExitSummary(WizardContext context) {
-        String url = jdbcPanel.getJdbcUrl();
-        if (jdbcPanel.isLinkedMode()) {
-            String profile = jdbcPanel.getProfileName();
-            return new String[] {
-                    "An existing database profile will be used:",
-                    "Database profile: " + (profile.isEmpty() ? "(none selected)" : profile),
-                    "Database URL: " + url,
-            };
-        }
-        if (isUntouchedSqliteUrl(url)) {
-            // Untouched setup: the per-profile SSOT database (derived from the
-            // profile name chosen in step 1).
-            String name = context.getName() == null || context.getName().isBlank()
-                    ? ProfileNameSuggester.baseName(false, null, false, 0)
-                    : context.getName();
-            java.nio.file.Path file = SqliteDatabasePaths.profileDir(name)
-                    .resolve(ProfileCreateDefaults.DEFAULT_SQLITE_FILE_NAME);
-            return new String[] {
-                    databaseFileExists(file) ? "An existing database will be selected:"
-                            : "A new database will be created:",
-                    "Database profile: " + name,
-                    "Database file: " + file.toString().replace('\\', '/'),
-                    "Database URL: " + ProfileCreateDefaults.sqliteDbUrl(name),
-            };
-        }
-        // Edited manual setup: the composed URL's own location applies.
-        SqliteDatabasePaths.SqliteUrlParts parts = SqliteDatabasePaths.splitUrl(url);
-        String dbProfile = parts == null ? null : SqliteDatabasePaths.deriveProfileName(parts.dir());
-        java.nio.file.Path file = parts == null || parts.fileName().isEmpty()
-                ? null : parts.dir().resolve(parts.fileName());
-        String fileDisplay = file != null ? file.toString().replace('\\', '/') : url;
-        return new String[] {
-                databaseFileExists(file) ? "An existing database will be selected:"
-                        : "A new database will be created:",
-                "Database profile: " + (dbProfile != null ? dbProfile : "(custom location)"),
-                "Database file: " + fileDisplay,
-                "Database URL: " + url,
-        };
-    }
-
-    /**
-     * Test hook replacing the exit-confirmation dialog (null → the real
-     * OK/Cancel dialog is shown). Public so the GUI-level dialog tests
-     * (a different package) can keep the tests non-blocking.
-     */
-    public void setExitConfirmationHook(BooleanSupplier hook) {
-        this.exitConfirmationHook = hook;
-    }
 }

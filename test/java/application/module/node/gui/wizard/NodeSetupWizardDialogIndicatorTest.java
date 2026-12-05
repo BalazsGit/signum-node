@@ -1,6 +1,5 @@
 package application.module.node.gui.wizard;
 
-import application.module.node.gui.wizard.steps.DatabaseConnectionStep;
 import application.module.node.gui.wizard.steps.ProfileNameStep;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -62,7 +61,6 @@ class NodeSetupWizardDialogIndicatorTest {
     @DisplayName("the indicator is live: switching the engine radio updates 'Step X of N' immediately")
     void indicatorUpdatesLiveWithEngineSelection() {
         dialog = new NodeSetupWizardDialog(null, null);
-        hookExitConfirmation();
         // SQLite is preselected → the server-only installation step (and the summary)
         // are invisible from the start
         assertEquals("Step 1 of 5 — Profile name", indicatorText());
@@ -92,7 +90,6 @@ class NodeSetupWizardDialogIndicatorTest {
     @DisplayName("with SQLite the wizard walks exactly 5 steps, back and forth")
     void sqliteWalksExactlyFiveStepsBothWays() {
         dialog = new NodeSetupWizardDialog(null, null);
-        hookExitConfirmation();
         assertEquals("Step 1 of 5 — Profile name", indicatorText());
         assertEquals("Next", findButton("Next").getText());
 
@@ -108,7 +105,7 @@ class NodeSetupWizardDialogIndicatorTest {
         clickButton("Next");
         assertEquals("Step 3 of 5 — Database configuration", indicatorText());
 
-        clickButton("Next"); // the SQLite database confirmation is hooked → proceeds
+        clickButton("Next"); // the database step carries no exit confirmation → proceeds
         assertEquals("Step 4 of 5 — Node Profile configuration", indicatorText());
         assertEquals("Next", findButton("Next").getText());
 
@@ -125,7 +122,6 @@ class NodeSetupWizardDialogIndicatorTest {
     @DisplayName("the title bar shows the profile name live (the custom name follows the typing)")
     void titleBarShowsChosenNameLive() {
         dialog = new NodeSetupWizardDialog(null, null);
-        hookExitConfirmation();
         // The suggested name (resolved from the context) is shown from the start
         assertTrue(dialog.getTitle().startsWith("Create Node Profile — "),
                 "the title bar should show the suggested name: " + dialog.getTitle());
@@ -148,15 +144,6 @@ class NodeSetupWizardDialogIndicatorTest {
         }
         nameField.setText("my-test-profile");
         assertEquals("Create Node Profile — my-test-profile (mainnet)", dialog.getTitle());
-    }
-
-    /** Replaces the SQLite database step's exit confirmation (a real dialog would block the test). */
-    private void hookExitConfirmation() {
-        for (WizardStep s : dialog.getController().getSteps()) {
-            if (s instanceof DatabaseConnectionStep d) {
-                d.setExitConfirmationHook(() -> true);
-            }
-        }
     }
 
     // ── helpers ───────────────────────────────────────────────────────────
