@@ -1,12 +1,17 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.logging.LoggingProfileRepository;
+import application.module.logging.gui.LoggingProfileConfigDialog;
 import application.module.node.gui.wizard.NodeLoggingProfileWizard;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardTexts;
 import application.utils.config.ModuleIds;
+import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.GuiColors;
+import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
+import application.utils.gui.IconFontCache;
 import jiconfont.icons.font_awesome.FontAwesome;
 
 import javax.swing.BorderFactory;
@@ -17,7 +22,10 @@ import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import java.awt.BorderLayout;
-import java.awt.GridLayout;
+import java.awt.Cursor;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -30,9 +38,15 @@ import java.util.function.Supplier;
  * <p>
  * The user picks the logging profile the new node will use: an <b>existing</b> profile
  * (combo) or a <b>new</b> one created through the {@link NodeLoggingProfileWizard}
- * (the "New Node Logging Profile" button). "(default)" leaves the node on the built-in
+ * (the "+" icon button next to the combo). "(default)" leaves the node on the built-in
  * logging defaults (the finish step then seeds the assignment the same way as every
  * other creation path — SSOT {@code ProfileRuntimeService.seedDefaultLoggingAssignment}).
+ * </p>
+ * <p>
+ * A settings gear icon button (the same cog the database step uses) opens the simple
+ * {@link LoggingProfileConfigDialog} configuration surface for the SELECTED profile —
+ * visible only while a real profile is selected (the "(default)" entry is the
+ * built-in baseline, not a configurable profile).
  * </p>
  * <p>
  * A read-only summary below the controls shows the selection <b>against the default</b>
@@ -59,7 +73,9 @@ public class LoggingSelectionStep implements WizardStep {
     private final JPanel panel = new JPanel(new BorderLayout());
     private final JPanel content = new JPanel();
     private final JComboBox<String> profileCombo = new JComboBox<>();
-    private final JButton createButton = new JButton("New logging profile…");
+    private final JButton createButton = new JButton();
+    /** The settings gear: opens the logging-profile configuration surface. */
+    private final JButton gearBtn = new JButton();
     private final javax.swing.JEditorPane summary = WizardTexts.info("");
 
     private WizardContext boundContext;
@@ -87,16 +103,55 @@ public class LoggingSelectionStep implements WizardStep {
         intro.setMaximumSize(new java.awt.Dimension(460, 40));
         content.add(intro);
 
-        JPanel row = new JPanel(new GridLayout(0, 1, 0, 6));
+        JPanel row = new JPanel(new GridBagLayout());
         row.setOpaque(false);
         row.setAlignmentX(0f);
         row.setMaximumSize(new java.awt.Dimension(460, 80));
         JLabel profileLabel = new JLabel("Logging profile");
         GuiFontManager.applyDefaultFont(profileLabel);
-        row.add(profileLabel);
-        row.add(profileCombo);
-        row.add(createButton);
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.gridy = 0;
+        gc.anchor = GridBagConstraints.WEST;
+        gc.insets = new Insets(0, 0, 4, 0);
+        row.add(profileLabel, gc);
+        // The "+" create-profile icon button (the same flat glyph / style as the
+        // database step's and the profile toolbar's New Profile button) next to
+        // the profile dropdown, then the settings gear at the row's end.
+        createButton.setFocusable(false);
+        createButton.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Create a new logging profile<br><br>Opens the logging-profile wizard "
+                        + "(prefilled with a suggested name) and selects the created profile."));
+        ConfigurationUtils.styleNewProfileButton(createButton);
+        gc.gridy = 1;
+        gc.insets = new Insets(0, 0, 0, 8);
+        row.add(createButton, gc);
+        gc.gridx = 1;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.weightx = 1;
+        row.add(profileCombo, gc);
+        gc.gridx = 2;
+        gc.fill = GridBagConstraints.NONE;
+        gc.weightx = 0;
+        gc.insets = new Insets(0, 0, 0, 0);
+        row.add(gearBtn, gc);
         content.add(row);
+
+        // The settings gear (the same cog as the database step's): opens the
+        // simple logging-profile configuration surface for the selected profile.
+        gearBtn.setFocusable(false);
+        gearBtn.setMargin(new Insets(0, 0, 0, 0));
+        gearBtn.setBorderPainted(false);
+        gearBtn.setFocusPainted(false);
+        gearBtn.setContentAreaFilled(false);
+        gearBtn.setBorder(BorderFactory.createEmptyBorder(2, 2, 2, 2));
+        gearBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        gearBtn.setIcon(IconFontCache.buildIcon(FontAwesome.COGS, GuiConstants.getButtonIconSize(),
+                GuiColors.getButtonIcon()));
+        gearBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Open the logging profile configuration (log levels)<br><br>Configures the "
+                        + "selected logging profile with the shared profile-action icon buttons."));
+        gearBtn.addActionListener(e -> openProfileConfig());
 
         summary.setAlignmentX(0f);
         summary.setMaximumSize(new java.awt.Dimension(460, 60));
@@ -107,11 +162,13 @@ public class LoggingSelectionStep implements WizardStep {
         profileCombo.addActionListener(e -> {
             if (!rebuilding) {
                 updateSummary();
+                updateGearVisibility();
                 notifyChange();
             }
         });
         createButton.addActionListener(e -> onCreateClicked());
         updateSummary();
+        updateGearVisibility();
     }
 
     // ------------------------------------------------------------------
@@ -148,6 +205,7 @@ public class LoggingSelectionStep implements WizardStep {
         }
         profileCombo.setSelectedItem(created);
         updateSummary();
+        updateGearVisibility();
         notifyChange();
     }
 
@@ -185,6 +243,7 @@ public class LoggingSelectionStep implements WizardStep {
             rebuilding = false;
         }
         updateSummary();
+        updateGearVisibility();
     }
 
     /** Renders the default-against summary (plan §2.5.2 step 4). */
@@ -221,6 +280,21 @@ public class LoggingSelectionStep implements WizardStep {
                 listener.accept(boundContext);
             }
         }
+    }
+
+    /** Shows / hides the settings gear: only while a real profile is selected. */
+    private void updateGearVisibility() {
+        gearBtn.setVisible(selectedLoggingProfileName() != null);
+        gearBtn.revalidate();
+    }
+
+    /** Opens the simple logging-profile configuration surface for the selection. */
+    private void openProfileConfig() {
+        String name = selectedLoggingProfileName();
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        LoggingProfileConfigDialog.show(panel, name);
     }
 
     // ------------------------------------------------------------------
