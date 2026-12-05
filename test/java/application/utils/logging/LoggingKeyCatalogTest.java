@@ -40,8 +40,15 @@ class LoggingKeyCatalogTest {
         assertTrue(keys.contains("org.jooq.level"), "jOOQ");
         assertTrue(keys.contains("org.mariadb.jdbc.level"), "MariaDB JDBC");
         assertTrue(keys.contains("application.module.browser.level"), "browser's static logger");
-        assertTrue(keys.contains("application.module.node.Block.level"),
-                "Block logs to the System Console (static global logger)");
+        for (String staticNodeLogger : List.of(
+                "application.module.node.Block.level",
+                "application.module.node.Transaction.level",
+                "application.module.node.TransactionType.level",
+                "application.module.node.Account.level",
+                "application.module.node.NodeModule.level",
+                "application.module.node.db.sql.DatabaseAvailabilityChecker.level")) {
+            assertTrue(keys.contains(staticNodeLogger), staticNodeLogger + " is System-scoped");
+        }
         assertFalse(keys.contains("application.module.node.Signum.level"),
                 "Signum logs per-node (NodeLoggers.forClass), so it is NOT a System-scope key");
         assertFalse(keys.contains("node.level"), "the node's own root level is a Node-scope key");
@@ -61,6 +68,13 @@ class LoggingKeyCatalogTest {
                 "the blockchain processor logs per-node");
         assertTrue(keys.contains("application.module.node.db.store.DerivedTableManager.level"),
                 "the derived-table manager uses each node's isolated context");
+        assertTrue(keys.contains("application.module.node.at.AtController.level"), "automated transactions");
+        assertTrue(keys.contains("application.module.node.peer.PeerManager.level"), "peer management");
+        assertTrue(keys.contains("application.module.node.web.api.http.ApiServlet.level"), "HTTP API");
+        assertTrue(keys.contains("application.module.node.db.sql.SqlBlockDb.level"), "database access");
+        assertTrue(keys.contains("application.module.node.services.impl.BlockServiceImpl.level"), "node services");
+        assertEquals(59, keys.stream().filter(key -> key.startsWith("application.module.node.")).count(),
+                "every node-scoped NodeLoggers.forClass logger is offered");
         assertFalse(keys.contains("application.module.node.Block.level"),
                 "Block uses a static global logger, so it is a System-scope key, not Node");
         assertFalse(keys.contains("org.eclipse.jetty.level"), "shared library loggers are System-scope");
@@ -126,6 +140,10 @@ class LoggingKeyCatalogTest {
         assertNotNull(LoggingKeyCatalog.descriptionFor("level"));
         assertFalse(LoggingKeyCatalog.descriptionFor("level").isBlank());
         assertEquals("1500", LoggingKeyCatalog.defaultValueFor("console.maxLines"));
+        assertTrue(LoggingKeyCatalog.descriptionFor("application.module.node.EconomicClustering.level")
+                .contains("fork-protection"));
+        assertEquals("OFF", LoggingKeyCatalog.defaultValueFor(
+                "application.module.node.db.store.DerivedTableManager.level"));
         assertNull(LoggingKeyCatalog.descriptionFor("com.example.NotACatalogKey"));
         assertNull(LoggingKeyCatalog.defaultValueFor("com.example.NotACatalogKey"));
     }

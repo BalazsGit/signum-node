@@ -9,8 +9,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Node module logging profile that encapsulates all built-in logger keys and
- * defaults specific to the Signum node.
+ * Node module logging profile that exposes the hardcoded L0 settings specific
+ * to Signum node logging. Optional class-logger suggestions are maintained in
+ * {@code LoggingKeyCatalog}.
  * <p>
  * This class extracts the hardcoded values previously embedded in
  * {@code LoggerProfile.applyInternalDefaults()} and makes them
@@ -27,7 +28,9 @@ public class NodeLoggingProfile extends ModuleLoggingProfile {
     public static final String MODULE_ID = ModuleIds.NODE;
     /** The display name shown as the Logging module's tab title (F0 of the module tab simplification plan). */
     public static final String DISPLAY_NAME = "Node";
-    public static final String DESCRIPTION = "Controls logging for the core Signum node: blockchain, peers, HTTP API, console, and file handlers.";
+    public static final String DESCRIPTION =
+            "Controls per-node logging for blockchain processing, peers, automated transactions, the HTTP API, "
+                    + "database access, the node console, and rolling file logs.";
 
     // ── Abstract overrides ────────────────────────────────────────────
 
@@ -47,9 +50,9 @@ public class NodeLoggingProfile extends ModuleLoggingProfile {
     }
 
     /**
-     * Returns the default logger level mappings.
-     * Values are migrated from the original {@code LoggerProfile.applyInternalDefaults()}
-     * to maintain full backward compatibility.
+     * Returns this module's built-in L0 settings. Class-specific suggestions
+     * are maintained separately in {@code LoggingKeyCatalog}; absent class
+     * overrides inherit {@code node.level}.
      */
     @Override
     public Map<String, String> getDefaults() {

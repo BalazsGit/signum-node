@@ -36,7 +36,8 @@ public class SystemLoggingProfile extends ModuleLoggingProfile {
     public static final String DISPLAY_NAME = "System";
     public static final String DESCRIPTION =
             "Controls the JVM-global logging context: the application root level and loggers "
-                    + "shared across node profiles, including database drivers and the browser.";
+                    + "shared across node profiles, including database drivers, the browser, and "
+                    + "application classes using static global loggers.";
 
     /** L0 default of the global (system) context root level. */
     public static final String DEFAULT_ROOT_LEVEL = "INFO";

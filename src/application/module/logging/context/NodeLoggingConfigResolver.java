@@ -3,6 +3,7 @@ package application.module.logging.context;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -29,8 +30,8 @@ import java.util.TreeMap;
  * <h3>Class ownership (deterministic, package affiliation — plan §8.2)</h3>
  * {@code application.module.node.**} is <b>node motor</b> except the
  * {@code node.gui.}, {@code node.profile.} and {@code node.logging.} prefixes
- * (GUI/profile/logging infrastructure belongs to the global context); every
- * other class name is <b>global</b>.
+ * and the explicitly global classes listed in {@link #SYSTEM_SCOPED_NODE_LOGGERS};
+ * every other class name is <b>global</b>.
  *
  * <h3>Level names (JUL name spacing — plan §8.2)</h3>
  * The stored layers keep JUL names for compatibility; {@link #toLog4jLevel}
@@ -46,6 +47,14 @@ import java.util.TreeMap;
  * consumed for the node RollingFile appender, not as logger entries.
  */
 public final class NodeLoggingConfigResolver {
+
+    private static final Set<String> SYSTEM_SCOPED_NODE_LOGGERS = Set.of(
+            "application.module.node.Block",
+            "application.module.node.Transaction",
+            "application.module.node.TransactionType",
+            "application.module.node.Account",
+            "application.module.node.NodeModule",
+            "application.module.node.db.sql.DatabaseAvailabilityChecker");
 
     /** Node module level key (the node default level, L2 &rarr; L1 &rarr; L0). */
     public static final String KEY_NODE_LEVEL = "node.level";
@@ -308,7 +317,8 @@ public final class NodeLoggingConfigResolver {
 
     /**
      * Node motor package affiliation (plan §8.2): {@code application.module.node.**}
-     * except the {@code gui.}, {@code profile.} and {@code logging.} prefixes.
+     * except the {@code gui.}, {@code profile.} and {@code logging.} prefixes and
+     * the application classes explicitly assigned to System's JVM-global context.
      */
     static boolean isNodeMotorClass(String className) {
         if (className == null || !className.startsWith("application.module.node.")) {
@@ -316,7 +326,8 @@ public final class NodeLoggingConfigResolver {
         }
         return !className.startsWith("application.module.node.gui.")
                 && !className.startsWith("application.module.node.profile.")
-                && !className.startsWith("application.module.node.logging.");
+                && !className.startsWith("application.module.node.logging.")
+                && !SYSTEM_SCOPED_NODE_LOGGERS.contains(className);
     }
 
     /**

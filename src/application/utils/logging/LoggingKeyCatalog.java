@@ -40,6 +40,126 @@ public final class LoggingKeyCatalog {
     public record KeySuggestion(String key, String defaultValue, String description) {
     }
 
+    private static final List<KeySuggestion> NODE_CLASS_SUGGESTIONS = List.of(
+            nodeLogger("application.module.node.Signum",
+                    "Node startup, configuration loading, lifecycle and main orchestration."),
+            nodeLogger("application.module.node.BlockchainProcessorImpl",
+                    "Block arrival, ordering, validation and application."),
+            nodeLogger("application.module.node.TransactionProcessorImpl",
+                    "Unconfirmed transaction intake, ordering and validation."),
+            nodeLogger("application.module.node.GeneratorImpl",
+                    "Block generation and Proof-of-Commitment mining."),
+            nodeLogger("application.module.node.OCLPoC",
+                    "OpenCL Proof-of-Commitment plot verification."),
+            nodeLogger("application.module.node.EconomicClustering",
+                    "Transaction fork-protection checks against economic-clustering blocks."),
+            nodeLogger("application.module.node.ShutdownManager",
+                    "Coordinated node shutdown and cleanup."),
+            nodeLogger("application.module.node.DebugTrace",
+                    "Optional node diagnostics and debug tracing."),
+            nodeLogger("application.module.node.at.AtController",
+                    "Automated-transaction execution control."),
+            nodeLogger("application.module.node.at.ATServiceImpl",
+                    "Automated-transaction service operations."),
+            nodeLogger("application.module.node.at.AtMachineProcessor",
+                    "Automated-transaction virtual-machine instruction processing."),
+            nodeLogger("application.module.node.at.ATProcessorCache",
+                    "Automated-transaction processor cache operations."),
+            nodeLogger("application.module.node.at.AtApiPlatformImpl",
+                    "Platform services exposed to automated transactions."),
+            nodeLogger("application.module.node.peer.Peers",
+                    "Peer registry and aggregate peer operations."),
+            nodeLogger("application.module.node.peer.PeerManager",
+                    "Peer discovery, connection management and peer lifecycle."),
+            nodeLogger("application.module.node.peer.PeerImpl",
+                    "Individual peer connection state and communication."),
+            nodeLogger("application.module.node.peer.PeerServlet",
+                    "Incoming peer-to-peer request handling."),
+            nodeLogger("application.module.node.peer.GetMilestoneBlockIds",
+                    "Peer block-synchronization milestone requests."),
+            nodeLogger("application.module.node.peer.GetNextBlocks",
+                    "Peer requests for the next block batches."),
+            nodeLogger("application.module.node.web.server.WebServerImpl",
+                    "Node HTTP server lifecycle and configuration."),
+            nodeLogger("application.module.node.web.server.AbstractServerConnectorBuilder",
+                    "Shared HTTP and WebSocket connector setup."),
+            nodeLogger("application.module.node.web.server.ServerConnectorHttpBuilderImpl",
+                    "HTTP connector configuration and startup."),
+            nodeLogger("application.module.node.web.server.ServerConnectorWebsocketBuilderImpl",
+                    "WebSocket connector configuration and startup."),
+            nodeLogger("application.module.node.web.api.http.ApiServlet",
+                    "REST/HTTP API request dispatch and processing."),
+            nodeLogger("application.module.node.web.api.http.LegacyDocsServlet",
+                    "Legacy API documentation endpoints."),
+            nodeLogger("application.module.node.web.api.http.handler.BroadcastTransaction",
+                    "HTTP API transaction broadcast requests."),
+            nodeLogger("application.module.node.web.api.http.handler.CreateATProgram",
+                    "HTTP API automated-transaction program creation requests."),
+            nodeLogger("application.module.node.web.api.http.handler.DecryptFrom",
+                    "HTTP API message decryption requests."),
+            nodeLogger("application.module.node.web.api.http.handler.GenerateDeeplink",
+                    "HTTP API Signum deeplink generation."),
+            nodeLogger("application.module.node.web.api.http.handler.GenerateDeeplinkQR",
+                    "HTTP API QR generation for Signum deeplinks."),
+            nodeLogger("application.module.node.web.api.http.handler.GenerateDeeplinkQRCode",
+                    "HTTP API QR-code image generation for Signum deeplinks."),
+            nodeLogger("application.module.node.web.api.http.handler.ParseTransaction",
+                    "HTTP API transaction parsing requests."),
+            nodeLogger("application.module.node.web.api.http.handler.ReadMessage",
+                    "HTTP API message-reading requests."),
+            nodeLogger("application.module.node.web.api.http.handler.SignTransaction",
+                    "HTTP API transaction-signing requests."),
+            nodeLogger("application.module.node.web.api.ws.BlockchainEventNotifier",
+                    "Blockchain event delivery to WebSocket clients."),
+            nodeLogger("application.module.node.web.api.ws.WebSocketConnection",
+                    "WebSocket connection lifecycle and message handling."),
+            nodeLogger("application.module.node.web.api.ws.WebSocketConnectionAdapter",
+                    "Adapting node events and operations to WebSocket connections."),
+            nodeLogger("application.module.node.web.api.ws.common.Debouncer",
+                    "Debounced delivery of repeated WebSocket/API events."),
+            nodeLogger("application.module.node.db.cache.DBCacheManagerImpl",
+                    "Node database cache management."),
+            nodeLogger("application.module.node.db.sql.DbContext",
+                    "Per-node SQL context and database access setup."),
+            nodeLogger("application.module.node.db.sql.DerivedSqlTable",
+                    "SQL operations for derived tables."),
+            nodeLogger("application.module.node.db.sql.SqlAccountStore",
+                    "Account data persistence and retrieval."),
+            nodeLogger("application.module.node.db.sql.SqlATStore",
+                    "Automated-transaction data persistence and retrieval."),
+            nodeLogger("application.module.node.db.sql.SqlBlockDb",
+                    "Block database persistence and retrieval."),
+            nodeLogger("application.module.node.db.sql.SqlBlockchainStore",
+                    "Blockchain data persistence and retrieval."),
+            nodeLogger("application.module.node.db.sql.VersionedEntitySqlTable",
+                    "Versioned SQL entity-table operations."),
+            nodeLogger("application.module.node.db.sql.dialects.DatabaseInstanceBaseImpl",
+                    "Shared database-instance and connection setup."),
+            nodeLogger("application.module.node.db.sql.dialects.DatabaseInstanceSqlite",
+                    "SQLite-specific database-instance setup."),
+            nodeLogger("application.module.node.db.store.DerivedTableManager",
+                    "Derived-table maintenance after automated-transaction execution.", "OFF"),
+            nodeLogger("application.module.node.services.impl.BlockServiceImpl",
+                    "Block service operations and lookups."),
+            nodeLogger("application.module.node.services.impl.IndirectIncomingServiceImpl",
+                    "Indirect incoming transaction processing."),
+            nodeLogger("application.module.node.services.impl.ParameterServiceImpl",
+                    "Node API parameter parsing and validation."),
+            nodeLogger("application.module.node.services.impl.SubscriptionServiceImpl",
+                    "Subscription service operations."),
+            nodeLogger("application.module.node.statistics.StatisticsManagerImpl",
+                    "Collection and reporting of node statistics."),
+            nodeLogger("application.module.node.transactionduplicates.TransactionDuplicatesCheckerImpl",
+                    "Duplicate-transaction detection."),
+            nodeLogger("application.module.node.unconfirmedtransactions.ReservedBalanceCache",
+                    "Reserved-balance tracking for unconfirmed transactions."),
+            nodeLogger("application.module.node.unconfirmedtransactions.UnconfirmedTransactionStoreImpl",
+                    "Unconfirmed transaction pool storage and updates."),
+            nodeLogger("application.module.node.util.DownloadCacheImpl",
+                    "Node download cache operations."),
+            nodeLogger("application.module.node.util.ThreadPool",
+                    "Node-managed background task execution."));
+
     /** key &rarr; its suggestion (the central, cross-tab table; one description per key). */
     private static final Map<String, KeySuggestion> CATALOG = buildCatalog();
     /** module id &rarr; the ordered candidate keys offered in that tab's "Add key" dropdown. */
@@ -163,27 +283,7 @@ public final class LoggingKeyCatalog {
                 "The size at which the per-node log file rolls over to a new (gzipped) file.");
         add(catalog, "node.fileLog.max", "5",
                 "The number of rolled (gzipped) log files to keep before the oldest is deleted.");
-        add(catalog, "application.module.node.db.store.DerivedTableManager.level", "OFF",
-                "The node's derived-table manager (recomputes derived tables after automated-transaction execution). "
-                        + "OFF by default — very verbose at DEBUG.");
-
-        // ... and the Signum motor classes that log through a per-node NodeLoggers.forClass(...) logger.
-        add(catalog, "application.module.node.Signum.level", "INFO",
-                "The Signum node core (property loading, node lifecycle and the main orchestration).");
-        add(catalog, "application.module.node.BlockchainProcessorImpl.level", "INFO",
-                "The blockchain processor — block arrival, ordering and application.");
-        add(catalog, "application.module.node.TransactionProcessorImpl.level", "INFO",
-                "The transaction processor — transaction arrival, ordering and validation.");
-        add(catalog, "application.module.node.GeneratorImpl.level", "INFO",
-                "Block generation (mining / Proof-of-Commitment).");
-        add(catalog, "application.module.node.OCLPoC.level", "INFO",
-                "The OCL (OpenCL) Proof-of-Commitment GPU verification.");
-        add(catalog, "application.module.node.EconomicClustering.level", "INFO",
-                "Economic clustering — grouping transactions by their economic activity.");
-        add(catalog, "application.module.node.ShutdownManager.level", "INFO",
-                "Graceful node shutdown handling.");
-        add(catalog, "application.module.node.DebugTrace.level", "INFO",
-                "Debug tracing helpers (verbose diagnostics).");
+        NODE_CLASS_SUGGESTIONS.forEach(suggestion -> catalog.put(suggestion.key(), suggestion));
 
         add(catalog, "database.level", "INFO",
                 "The minimum level for events emitted through a database profile's own logger.");
@@ -192,6 +292,14 @@ public final class LoggingKeyCatalog {
 
     private static void add(Map<String, KeySuggestion> catalog, String key, String defaultValue, String description) {
         catalog.put(key, new KeySuggestion(key, defaultValue, description));
+    }
+
+    private static KeySuggestion nodeLogger(String className, String description) {
+        return nodeLogger(className, description, "INFO");
+    }
+
+    private static KeySuggestion nodeLogger(String className, String description, String defaultValue) {
+        return new KeySuggestion(className + ".level", defaultValue, description);
     }
 
     // ── Per-tab candidate key lists (the "Add key" dropdown order) ─────
@@ -221,7 +329,7 @@ public final class LoggingKeyCatalog {
                 "application.module.node.Account.level",
                 "application.module.node.NodeModule.level",
                 "application.module.node.db.sql.DatabaseAvailabilityChecker.level"));
-        moduleKeys.put(ModuleIds.NODE, List.of(
+        List<String> nodeKeys = new ArrayList<>(List.of(
                 "node.level",
                 "node.console.maxLines",
                 "node.gui.consoleLogSize",
@@ -229,16 +337,9 @@ public final class LoggingKeyCatalog {
                 "node.fileLog.dir",
                 "node.fileLog.level",
                 "node.fileLog.size",
-                "node.fileLog.max",
-                "application.module.node.Signum.level",
-                "application.module.node.BlockchainProcessorImpl.level",
-                "application.module.node.TransactionProcessorImpl.level",
-                "application.module.node.GeneratorImpl.level",
-                "application.module.node.OCLPoC.level",
-                "application.module.node.EconomicClustering.level",
-                "application.module.node.ShutdownManager.level",
-                "application.module.node.DebugTrace.level",
-                "application.module.node.db.store.DerivedTableManager.level"));
+                "node.fileLog.max"));
+        NODE_CLASS_SUGGESTIONS.forEach(suggestion -> nodeKeys.add(suggestion.key()));
+        moduleKeys.put(ModuleIds.NODE, nodeKeys);
         moduleKeys.put(ModuleIds.DATABASE, List.of("database.level"));
         Map<String, List<String>> unmodifiable = new LinkedHashMap<>();
         moduleKeys.forEach((moduleId, keys) -> unmodifiable.put(moduleId, List.copyOf(keys)));

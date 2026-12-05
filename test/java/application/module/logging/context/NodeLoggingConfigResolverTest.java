@@ -67,10 +67,11 @@ class NodeLoggingConfigResolverTest {
     }
 
     @Test
-    @DisplayName("class ownership: node motor vs gui/profile/logging prefixes vs external")
+    @DisplayName("class ownership: node motor vs global prefixes, static loggers and external classes")
     void classOwnership() {
         Properties l2 = props(
                 "application.module.node.peer.Peers.level", "DEBUG",
+                "application.module.node.Block.level", "WARN",
                 "application.module.node.gui.NodePanel.level", "DEBUG",
                 "application.module.node.profile.NodeProfileRepository.level", "DEBUG",
                 "application.module.node.logging.NodeLoggingProfile.level", "DEBUG",
@@ -79,11 +80,36 @@ class NodeLoggingConfigResolverTest {
 
         assertEquals(1, r.nodeLoggerLevels.size());
         assertTrue(r.nodeLoggerLevels.containsKey("application.module.node.peer.Peers"));
-        assertEquals(4, r.globalLoggerLevels.size());
+        assertEquals(5, r.globalLoggerLevels.size());
+        assertEquals("WARN", r.globalLoggerLevels.get("application.module.node.Block"));
         assertTrue(r.globalLoggerLevels.containsKey("application.module.node.gui.NodePanel"));
         assertTrue(r.globalLoggerLevels.containsKey("application.module.node.profile.NodeProfileRepository"));
         assertTrue(r.globalLoggerLevels.containsKey("application.module.node.logging.NodeLoggingProfile"));
         assertTrue(r.globalLoggerLevels.containsKey("org.eclipse.jetty.server.Server"));
+    }
+
+    @Test
+    @DisplayName("static node classes listed by System remain in the JVM-global context")
+    void staticNodeClassesBelongToGlobalContext() {
+        Properties l0Global = props(
+                "application.module.node.Block.level", "INFO",
+                "application.module.node.Transaction.level", "INFO",
+                "application.module.node.TransactionType.level", "INFO",
+                "application.module.node.Account.level", "INFO",
+                "application.module.node.NodeModule.level", "INFO",
+                "application.module.node.db.sql.DatabaseAvailabilityChecker.level", "INFO");
+
+        NodeLoggingConfigResolver.Resolved resolved = resolve(props(), l0Global, props());
+        String renderedGlobal = NodeLoggingConfigResolver.renderGlobalProperties(resolved);
+
+        assertTrue(resolved.nodeLoggerLevels.isEmpty());
+        assertEquals(6, resolved.globalLoggerLevels.size());
+        for (String logger : l0Global.stringPropertyNames()) {
+            String name = logger.substring(0, logger.length() - ".level".length());
+            assertTrue(resolved.globalLoggerLevels.containsKey(name), name + " remains System-scoped");
+            assertTrue(renderedGlobal.contains(name),
+                    name + " is written to the generated global configuration");
+        }
     }
 
     @Test
