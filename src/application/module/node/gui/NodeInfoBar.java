@@ -117,7 +117,7 @@ public class NodeInfoBar extends JPanel {
 
         // Create info chips
         profileNameLabel = createInfoChip("Profile", "--",
-                GuiIcons.build(FontAwesome.USER, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()));
+                GuiIcons.build(FontAwesome.USER, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
 
         // Status icon label - FontAwesome icon next to profile name representing node state
         // with detailed hover tooltip. Size scales dynamically with font size.
@@ -126,18 +126,18 @@ public class NodeInfoBar extends JPanel {
         GuiFontManager.applyDefaultFont(statusIconLabel);
 
         networkLabel = createInfoChip("Network", "--",
-                GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()));
+                GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
         stateLabel = createInfoChip("State", "--", null);
         apiPortLabel = createInfoChip("API Port", "--",
-                GuiIcons.build(FontAwesome.LINK, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()));
+                GuiIcons.build(FontAwesome.LINK, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
         p2pPortLabel = createInfoChip("P2P Port", "--",
-                GuiIcons.build(FontAwesome.SHARE_ALT, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()));
+                GuiIcons.build(FontAwesome.SHARE_ALT, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
         databaseEngineLabel = createInfoChip("Database", "--",
-                GuiIcons.database(GuiIcons.sizeTiny()));
+                GuiIcons.database(GuiIcons.sizeSmall()));
         databasePortLabel = createInfoChip("DB Port", "--",
-                GuiIcons.database(GuiIcons.sizeTiny()));
+                GuiIcons.database(GuiIcons.sizeSmall()));
         websocketPortLabel = createInfoChip("WebSocket", "--",
-                GuiIcons.build(FontAwesome.BOLT, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()));
+                GuiIcons.build(FontAwesome.BOLT, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
 
         // Add chips to the bar with a thin vertical separator between the
         // individual data items, so each value (network, state, ports, database,
@@ -271,7 +271,7 @@ public class NodeInfoBar extends JPanel {
 
         // Profile name
         updateLabel(profileNameLabel, "Profile", profile.getName(),
-                GuiIcons.build(FontAwesome.USER, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()), null);
+                GuiIcons.build(FontAwesome.USER, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()), null);
 
         // Network type (mainnet/testnet)
         String network = profile.getProperty("network", "mainnet");
@@ -279,36 +279,36 @@ public class NodeInfoBar extends JPanel {
                 ? new Color(255, 193, 7) // Amber/yellow for testnet
                 : GuiColors.getPeerActive(); // Green for mainnet
         updateLabel(networkLabel, "Network", network.toUpperCase(),
-                GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeTiny(), networkColor), null);
+                GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeSmall(), networkColor), null);
 
         // API port (canonical key: API.Port)
         String apiPort = ProfileConflictDetector.apiPort(profile);
         updateLabel(apiPortLabel, "API Port", apiPort,
-                GuiIcons.build(FontAwesome.LINK, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()),
+                GuiIcons.build(FontAwesome.LINK, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
                 conflicts.get(ProfileConflictDetector.ConflictField.API_PORT));
 
         // P2P port (canonical key: P2P.Port)
         String p2pPort = ProfileConflictDetector.p2pPort(profile);
         updateLabel(p2pPortLabel, "P2P Port", p2pPort,
-                GuiIcons.build(FontAwesome.SHARE_ALT, GuiIcons.sizeTiny(), GuiColors.getButtonIcon()),
+                GuiIcons.build(FontAwesome.SHARE_ALT, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
                 conflicts.get(ProfileConflictDetector.ConflictField.P2P_PORT));
 
         // Database (engine + database/file name) parsed from the canonical DB.Url
         String dbLabel = ProfileConflictDetector.dbDisplayName(profile);
         updateLabel(databaseEngineLabel, "Database", dbLabel,
-                GuiIcons.database(GuiIcons.sizeTiny()),
+                GuiIcons.database(GuiIcons.sizeSmall()),
                 conflicts.get(ProfileConflictDetector.ConflictField.DATABASE));
 
         // Database port (derived from the JDBC URL for server engines; N/A for SQLite)
         int dbPort = ProfileConflictDetector.dbPort(profile);
         updateLabel(databasePortLabel, "DB Port", dbPort > 0 ? String.valueOf(dbPort) : "N/A",
-                GuiIcons.database(GuiIcons.sizeTiny()), null);
+                GuiIcons.database(GuiIcons.sizeSmall()), null);
 
         // WebSocket port (canonical keys: API.WebSocketPort / API.WebSocketEnable)
         boolean wsEnabled = ProfileConflictDetector.wsEnabled(profile);
         String wsPort = ProfileConflictDetector.wsPort(profile);
         updateLabel(websocketPortLabel, "WebSocket", wsEnabled ? wsPort : "Disabled",
-                GuiIcons.build(FontAwesome.BOLT, GuiIcons.sizeTiny(),
+                GuiIcons.build(FontAwesome.BOLT, GuiIcons.sizeSmall(),
                         wsEnabled ? GuiColors.getButtonIcon() : GuiColors.getFaintText()),
                 wsEnabled ? conflicts.get(ProfileConflictDetector.ConflictField.WEBSOCKET_PORT) : null);
     }
@@ -367,7 +367,8 @@ public class NodeInfoBar extends JPanel {
     private void updateLabel(JLabel label, String key, String value, Icon icon,
                              ProfileConflictDetector.Conflict conflict) {
         if (conflict != null) {
-            label.setIcon(GuiIcons.build(FontAwesome.EXCLAMATION_TRIANGLE, GuiIcons.sizeTiny(), GuiColors.getContrastRed()));
+            label.setIcon(GuiIcons.build(FontAwesome.EXCLAMATION_TRIANGLE,
+                    GuiIcons.sizeSmall(), GuiColors.getContrastRed()));
             label.setText(buildConflictText(key, value, conflict));
             label.setToolTipText(buildConflictTooltip(conflict));
         } else {

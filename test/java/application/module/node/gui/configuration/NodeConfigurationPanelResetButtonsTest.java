@@ -143,6 +143,33 @@ class NodeConfigurationPanelResetButtonsTest {
                 "Reset to Applied is disabled again once every value matches the applied baseline");
     }
 
+    @Test
+    @DisplayName("a dirty profile named node is not mistaken for the read-only template")
+    void profileNamedNodeCanResetBaselines() throws Exception {
+        NodeConfigurationPanel panel = buildPanel();
+        JComponent suffixInput = propertyInput(panel, "node.valueSuffix");
+        assertNotNull(suffixInput, "the node.valueSuffix editor is available");
+
+        SwingUtilities.invokeAndWait(() -> {
+            writeDeclaredField(panel, "loadedProfileName", "node");
+            setEditorValue(suffixInput, "EDITED-SUFFIX");
+            invokeUpdateDirtyStatus(panel);
+        });
+
+        assertTrue(findButtonByTooltip(panel, "Reset to Saved").isEnabled(),
+                "the ordinary file-backed profile named node is not mistaken for the read-only template");
+        assertTrue(findButtonByTooltip(panel, "Reset to Applied").isEnabled(),
+                "the applied-baseline reset remains available for the profile named node");
+    }
+
+    @Test
+    @DisplayName("the Apply confirmation starts each sentence on a new line")
+    void applyConfirmationMessageUsesSeparateLines() {
+        assertEquals("Apply the saved configuration for profile 'node'?\n\n"
+                        + "The node will restart to apply the changes.",
+                NodeConfigurationPanel.applyConfirmationMessage("node"));
+    }
+
     // ------------------------------------------------------------------
     // Harness (mirrors NodeConfigurationPanelWizardModeTest)
     // ------------------------------------------------------------------
@@ -221,6 +248,16 @@ class NodeConfigurationPanelResetButtonsTest {
             }
         }
         throw new AssertionError("field not found: " + name);
+    }
+
+    private static void writeDeclaredField(Object target, String name, Object value) {
+        try {
+            java.lang.reflect.Field field = NodeConfigurationPanel.class.getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(target, value);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     /** The first {@link JButton} in the component tree whose tooltip contains the fragment (or null). */

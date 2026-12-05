@@ -3,10 +3,14 @@ package application.module.node.gui;
 import application.module.node.profile.NodeProfile;
 import application.module.node.profile.ProfileConflictDetector;
 import application.module.node.props.Props;
+import application.utils.gui.GuiIcons;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import javax.swing.JLabel;
+import java.awt.Component;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -126,5 +130,23 @@ class NodeInfoBarTest {
 
         // Assert: the bar is wired to the profile and renders without throwing.
         assertSame(testProfile, bar.getProfile());
+    }
+
+    @Test
+    void infoBar_usesStandardLabelIconSizeForProfileDetails() {
+        NodeInfoBar bar = new NodeInfoBar(testProfile);
+        try {
+            int iconCount = 0;
+            for (Component component : bar.getComponents()) {
+                if (component instanceof JLabel label && label.getIcon() != null) {
+                    iconCount++;
+                    assertTrue(label.getIcon().getIconHeight() >= GuiIcons.sizeSmall(),
+                            "profile info chips use at least the standard label icon size");
+                }
+            }
+            assertTrue(iconCount >= 7, "the profile detail chips have icons");
+        } finally {
+            bar.dispose();
+        }
     }
 }
