@@ -1,6 +1,7 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
+import application.module.database.gui.SqliteProfileConfigDialog;
 import application.module.node.gui.configuration.JdbcConfigurationPanel;
 import application.module.node.gui.configuration.LinkedDbModeSelector;
 import application.module.node.gui.wizard.WizardContext;
@@ -12,6 +13,7 @@ import application.module.node.profile.SqliteDatabasePaths;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
+import application.utils.gui.IconFontCache;
 import application.utils.gui.HelpButton;
 import application.utils.gui.ProfileActionIcon;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -103,6 +105,13 @@ public class DatabaseConnectionStep implements WizardStep {
      * logic + preview format).
      */
     private final JdbcConfigurationPanel jdbcPanel;
+    /**
+     * The settings / configurations gear at the bottom of the step (the same
+     * icon button the node configuration page uses): opens the simple SQLite
+     * profile configuration surface for the SELECTED database profile — visible
+     * only while a SQLite profile is selected (linked mode with an entry).
+     */
+    private JButton sqliteConfigBtn;
 
     public DatabaseConnectionStep() {
         // Top-anchored root: the dialog stretches every step to the full height — a
@@ -201,12 +210,18 @@ public class DatabaseConnectionStep implements WizardStep {
         linkedRow.add(Box.createHorizontalGlue(), linkedC);
         content.add(linkedRow);
 
-        jdbcPanel = new JdbcConfigurationPanel(null, null, this::syncLinkedCheck);
+        jdbcPanel = new JdbcConfigurationPanel(null, this::updateSqliteConfigBtnVisibility, this::syncLinkedCheck);
         jdbcPanel.setAlignmentX(0f);
         // The editor's natural width (driven by the widest combo entry / the full
         // JDBC URL preview) fits the step's content — NO width cap: capping it
         // compressed the rows and pushed the select fields out of the panel.
         content.add(jdbcPanel);
+        // The gear's visibility follows the profile selection (and the engine /
+        // link mode) — listen to the profile select directly as well.
+        JComponent profileCombo = jdbcPanel.getProfileComboComponent();
+        if (profileCombo instanceof JComboBox<?> combo) {
+            combo.addActionListener(e -> updateSqliteConfigBtnVisibility());
+        }
 
         // Test connection (server engines only — SQLite is file-based).
         JButton testButton = new JButton("Test connection");
@@ -218,6 +233,28 @@ public class DatabaseConnectionStep implements WizardStep {
         testRow.add(statusLabel);
         content.add(testRow);
 
+        // The settings / configurations gear at the bottom of the step — the same
+        // icon button the node configuration page uses (FontAwesome cogs, the
+        // standard button-icon size / color): opens the simple SQLite profile
+        // configuration surface for the SELECTED database profile.
+        sqliteConfigBtn = new JButton();
+        sqliteConfigBtn.setFocusable(false);
+        sqliteConfigBtn.setMargin(new Insets(0, 0, 0, 0));
+        sqliteConfigBtn.setBorderPainted(false);
+        sqliteConfigBtn.setFocusPainted(false);
+        sqliteConfigBtn.setContentAreaFilled(false);
+        sqliteConfigBtn.setBorder(BorderFactory.createEmptyBorder(2, 2, 2, 2));
+        sqliteConfigBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        sqliteConfigBtn.setIcon(IconFontCache.buildIcon(FontAwesome.COGS, GuiConstants.getButtonIconSize(),
+                GuiColors.getButtonIcon()));
+        sqliteConfigBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Open the simple SQLite profile configuration (journal mode, cache size) "
+                        + "for the selected database profile."));
+        sqliteConfigBtn.setAlignmentX(0f);
+        sqliteConfigBtn.addActionListener(e -> openSqliteProfileConfig());
+        content.add(sqliteConfigBtn);
+        updateSqliteConfigBtnVisibility();
+
         panel.add(content, java.awt.BorderLayout.NORTH);
 
         // The selector's radios fire the same link-mode request as the former
@@ -227,6 +264,7 @@ public class DatabaseConnectionStep implements WizardStep {
                 return;
             }
             jdbcPanel.requestLinkMode(linkedModeSelector.isLinkedMode());
+            updateSqliteConfigBtnVisibility();
         };
         linkedModeSelector.getLinkedRadio().addActionListener(modeListener);
         linkedModeSelector.getCustomRadio().addActionListener(modeListener);
@@ -235,6 +273,32 @@ public class DatabaseConnectionStep implements WizardStep {
         programmaticLinkChange = true;
         linkedModeSelector.setLinkedMode(jdbcPanel.isLinkedMode());
         programmaticLinkChange = false;
+    }
+
+    /**
+     * Shows / hides the settings gear: SQLite engine + linked mode + a
+     * non-empty profile selection. Server engines and the custom db.URL mode
+     * have no SQLite database profile to configure.
+     */
+    private void updateSqliteConfigBtnVisibility() {
+        if (sqliteConfigBtn == null) {
+            return;
+        }
+        boolean visible = jdbcPanel != null
+                && jdbcPanel.getEngine() == DatabaseEngine.SQLITE
+                && jdbcPanel.isLinkedMode()
+                && jdbcPanel.getProfileName() != null && !jdbcPanel.getProfileName().isBlank();
+        sqliteConfigBtn.setVisible(visible);
+        sqliteConfigBtn.revalidate();
+    }
+
+    /** Opens the simple SQLite profile configuration surface for the selection. */
+    private void openSqliteProfileConfig() {
+        String name = jdbcPanel.getProfileName();
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        SqliteProfileConfigDialog.show(panel, name);
     }
 
     /**
