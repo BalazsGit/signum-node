@@ -967,12 +967,12 @@ public class ConfigurationUtils {
 
                     if (isRunning || isActive) {
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
-                        // The running (applied, green) / active (saved, yellow) status
+                        // The running (applied, green) / active (selected) status
                         // colors must stay visible even while the item is highlighted by
                         // the mouse in the open dropdown (isSelected): only the background
                         // follows the selection state, the status color is applied in both
                         // states so the user always sees which profile is running / loaded.
-                        c.setForeground(isRunning ? GuiColors.getApplied() : GuiColors.getSaved());
+                        c.setForeground(isRunning ? GuiColors.getApplied() : GuiColors.getSelected());
                     } else if (!isSelected) {
                         // A non-status profile keeps the plain foreground when not
                         // highlighted; while highlighted it keeps super's selection
@@ -1671,19 +1671,18 @@ public class ConfigurationUtils {
 
     /**
      * Updates the foreground color of a profile selection combo box based on
-     * whether the
-     * selected item is currently running, active, or modified.
+     * whether the selected item is currently running or active.
      *
      * @param combo   The combo box to update.
      * @param running The name of the running profile.
-     * @param active  The name of the active (applied) profile.
+     * @param active  The name of the active editor profile.
      */
     public static void updateProfileComboBoxColor(JComboBox<String> combo, String running, String active) {
         String selected = (String) combo.getSelectedItem();
         if (selected != null && selected.trim().equals(running)) {
             combo.setForeground(GuiColors.getApplied());
         } else if (selected != null && selected.trim().equals(active)) {
-            combo.setForeground(GuiColors.getSaved());
+            combo.setForeground(GuiColors.getSelected());
         } else {
             combo.setForeground(UIManager.getColor("ComboBox.foreground"));
         }

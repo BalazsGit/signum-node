@@ -265,14 +265,14 @@ class ModuleLoggingProfilePanelTwoStateModeTest {
             JList<String> list = new JList<>();
             JLabel cell = (JLabel) renderer.getListCellRendererComponent(list, name, -1, false, false);
             assertNull(cell.getIcon(), "no applied check icon in the two-state module mode");
-            // The loaded (selected) profile keeps the saved (yellow) status color —
+            // The loaded (selected) profile keeps the selected status color —
             // also while highlighted (the database/Sqlite convention).
-            assertEquals(GuiColors.getSaved(), cell.getForeground(),
-                    "the selected profile is painted in the saved color");
+            assertEquals(GuiColors.getSelected(), cell.getForeground(),
+                    "the selected profile is painted in the selected color");
             JList<String> options = new JList<>();
             JLabel highlighted = (JLabel) renderer.getListCellRendererComponent(options, name, -1, true, false);
-            assertEquals(GuiColors.getSaved(), highlighted.getForeground(),
-                    "the selected profile keeps the saved color while highlighted");
+            assertEquals(GuiColors.getSelected(), highlighted.getForeground(),
+                    "the selected profile keeps the selected color while highlighted");
         } finally {
             repo.setApplied(MODULE, null);
             cleanupProfiles(name);
@@ -349,6 +349,7 @@ class ModuleLoggingProfilePanelTwoStateModeTest {
                 JComponent editorComponent = (JComponent) handler.getEditor().getEditorComponent();
                 ConfigurationUtils.findEditorTextField(editorComponent).setText("after.handler");
             });
+            onEdt(() -> { });
             JButton save = findButtonByTooltip(panel, "Save<br>");
             assertNotNull(save, "the Save button is present");
             assertTrue(save.isEnabled(), "the Save button is enabled while there are unsaved changes");

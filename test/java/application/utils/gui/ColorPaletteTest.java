@@ -72,4 +72,16 @@ class ColorPaletteTest {
         Color activeMatch = palette.getColor("gui.search.active.match", null);
         assertNotNull(activeMatch, "gui.search.active.match must be present (8-digit hex must parse)");
     }
+
+    @Test
+    @DisplayName("both bundled themes define the selected-profile color")
+    void bundledThemesDefineSelectedProfileColor() {
+        ColorPalette light = ColorPalette.loadFromResources("/flatlaf/palettes/flat-light.palette.json");
+        ColorPalette dark = ColorPalette.loadFromResources("/flatlaf/palettes/flat-dark.palette.json");
+
+        assertNotNull(light.getColor("selected", null), "flat-light must define selected");
+        assertNotNull(dark.getColor("selected", null), "flat-dark must define selected");
+        assertTrue(ColorPaletteManager.getAllKeys().contains("selected"),
+                "selected must be discoverable in the Appearance color settings");
+    }
 }

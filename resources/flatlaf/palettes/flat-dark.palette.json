@@ -2,6 +2,7 @@
   "name": "FlatLaf Dark Theme Palette",
   "applied": "#008000",
   "saved": "#E6B800",
+  "selected": "#64B5F6",
   "peer.other.response.time": "#800080",
   "peer.blacklisted": "#D32F2F",
   "peer.min.response.time": "#388E3C",

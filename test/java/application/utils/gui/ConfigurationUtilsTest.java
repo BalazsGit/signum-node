@@ -79,10 +79,10 @@ class ConfigurationUtilsTest {
             colors[5] = list.getSelectionBackground();
         });
 
-        assertEquals(GuiColors.getSaved(), colors[0],
-                "the active (loaded) profile is saved (yellow) when not selected");
-        assertEquals(GuiColors.getSaved(), colors[1],
-                "the active (loaded) profile stays saved (yellow) while highlighted by the mouse");
+        assertEquals(GuiColors.getSelected(), colors[0],
+                "the active (loaded) profile uses the selected color when not running");
+        assertEquals(GuiColors.getSelected(), colors[1],
+                "the active (loaded) profile keeps the selected color while highlighted by the mouse");
         assertEquals(colors[5], colors[2],
                 "the highlighted item keeps the selection background (the hover stays visible)");
         assertEquals(GuiColors.getApplied(), colors[3],

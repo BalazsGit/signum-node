@@ -3,6 +3,7 @@ package application.utils.gui;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 import javax.swing.AbstractListModel;
 import javax.swing.ComboBoxModel;
@@ -62,7 +63,7 @@ public class FilteredComboBoxModel<E> extends AbstractListModel<E> implements Co
      * @param filterText may be {@code null} (treated as empty string)
      */
     public void setFilter(String filterText) {
-        this.filter = filterText != null ? filterText.toLowerCase() : "";
+        this.filter = filterText != null ? filterText.toLowerCase(Locale.ROOT) : "";
         updateFilteredItems();
 
         // Preserve user-typed text in editable combos. Only clear a selection when
@@ -79,6 +80,24 @@ public class FilteredComboBoxModel<E> extends AbstractListModel<E> implements Co
         } else {
             fireContentsChanged(this, 0, 0);
         }
+    }
+
+    /**
+     * Replaces the unfiltered items while retaining the current filter and selection.
+     *
+     * @param items the new complete item list
+     */
+    public void setItems(List<E> items) {
+        allItems.clear();
+        allItems.addAll(items);
+        updateFilteredItems();
+
+        if (selectedItem != null && allItems.contains(selectedItem) && !filteredItems.contains(selectedItem)) {
+            selectedItem = null;
+        }
+
+        int size = filteredItems.size();
+        fireContentsChanged(this, 0, Math.max(0, size - 1));
     }
 
     /** Returns all original items (unfiltered). */

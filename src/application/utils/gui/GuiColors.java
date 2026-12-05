@@ -32,6 +32,15 @@ public final class GuiColors {
     }
 
     /**
+     * Gets the color for a selected profile that is not currently applied.
+     *
+     * @return The color for selected profile elements.
+     */
+    public static Color getSelected() {
+        return ColorPaletteManager.getColor("selected");
+    }
+
+    /**
      * Gets the color for "unsaved and applied" values: the value differs from the
      * saved profile content but matches exactly the applied (running) baseline —
      * a gray, distinctly separate state from plain unsaved (normal text color).
@@ -321,6 +330,31 @@ public final class GuiColors {
     public static Color getSeparator() {
         Color c = UIManager.getColor("Separator.foreground");
         return c != null ? c : Color.GRAY;
+    }
+
+    /**
+     * Gets the row HOVER band color for the assignment tables: a subtle blend
+     * of the table background toward the selection background - deliberately
+     * distinct from BOTH the plain row background and the click selection,
+     * and theme-aware because it is derived from the active LAF.
+     *
+     * @return The color for the hovered-row band.
+     */
+    public static Color getHoverRow() {
+        Color base = UIManager.getColor("Table.background");
+        Color selection = UIManager.getColor("Table.selectionBackground");
+        if (base == null || selection == null) {
+            return base != null ? base : Color.GRAY;
+        }
+        return blend(base, selection, 0.35f);
+    }
+
+    /** Linear per-channel interpolation between two colors. */
+    private static Color blend(Color from, Color to, float t) {
+        return new Color(
+                Math.round(from.getRed() + (to.getRed() - from.getRed()) * t),
+                Math.round(from.getGreen() + (to.getGreen() - from.getGreen()) * t),
+                Math.round(from.getBlue() + (to.getBlue() - from.getBlue()) * t));
     }
 
     /**

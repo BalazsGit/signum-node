@@ -25,7 +25,7 @@ import java.util.Map;
  * <p>
  * Tab hierarchy:
  * <ul>
- *   <li><b>Global</b> - Application-level color settings (applied, saved)</li>
+ *   <li><b>Global</b> - Application-level color settings (applied, saved, selected)</li>
  *   <li><b>Node</b> - Node module colors, with sub-tabs for each panel:</li>
  *   <ul>
  *     <li>Peer Metrics Panel (peer.*)</li>
@@ -408,6 +408,8 @@ public class ColorSettingsPanel extends JPanel {
                 "Color used to indicate settings that are currently active/applied in configuration panels.");
         descriptions.put("saved",
                 "Color used to indicate settings that are saved in the configuration file but may not be currently applied.");
+        descriptions.put("selected",
+                "Color used for the selected profile when it is not the currently applied profile.");
         descriptions.put("unsavedApplied",
                 "Color used to indicate settings that match the running node but have not yet been saved to the profile file.");
 
