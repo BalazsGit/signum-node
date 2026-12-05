@@ -332,6 +332,9 @@ public final class NodeLoggingConfigResolver {
         if (className.equals("node") || className.equals("node.fileLog")) {
             return false;
         }
+        if (className.equals("database")) {
+            return false; // ProfileLogger scope, not a Log4j2 class logger.
+        }
         return !className.startsWith("java.util.logging.");
     }
 

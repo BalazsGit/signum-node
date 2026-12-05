@@ -1,7 +1,8 @@
 package application.module.database.logging;
-import application.utils.config.ModuleIds;
 
+import application.utils.config.ModuleIds;
 import application.utils.logging.ModuleLoggingProfile;
+
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -9,9 +10,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Database module logging profile that encapsulates all built-in logger keys
- * and defaults specific to database connectivity (HikariCP pool,
- * JOOQ queries, MariaDB/SQLite/PostgreSQL drivers).
+ * Database module logging profile for logs emitted through a database
+ * profile's own {@code ProfileLogger}. Shared connection-pool, query-engine
+ * and JDBC-driver loggers belong to the JVM-global System profile.
  * <p>
  * Config files are resolved from {@code conf/database/logging/*.properties}.
  * </p>
@@ -24,8 +25,10 @@ public class DatabaseLoggingProfile extends ModuleLoggingProfile {
     private static final Logger LOGGER = LoggerFactory.getLogger(DatabaseLoggingProfile.class);
 
     public static final String MODULE_ID = ModuleIds.DATABASE;
-    public static final String DISPLAY_NAME = "Database Engine";
-    public static final String DESCRIPTION = "Controls logging for database connectivity: HikariCP connection pool, JOOQ query engine, and database drivers (MariaDB, SQLite, PostgreSQL).";
+    public static final String DISPLAY_NAME = "Database Profiles";
+    public static final String DESCRIPTION =
+            "Controls application log events associated with a database profile. Shared database "
+                    + "drivers and connection-pool loggers are configured under System.";
 
     // ── Abstract overrides ────────────────────────────────────────────
 
@@ -44,30 +47,11 @@ public class DatabaseLoggingProfile extends ModuleLoggingProfile {
         return DESCRIPTION;
     }
 
-    /**
-     * Returns the default logger level mappings for database-related loggers.
-     */
+    /** Returns the default level for this database profile's scoped logger. */
     @Override
     public Map<String, String> getDefaults() {
         Map<String, String> defaults = new LinkedHashMap<>();
-
-        // ── HikariCP connection pool ──
-        defaults.put("com.zaxxer.hikari.level", "WARN");
-        defaults.put("com.zaxxer.hikari.HikariConfig.level", "INFO");
-        defaults.put("com.zaxxer.hikari.pool.PoolBase.level", "ERROR");
-
-        // ── JOOQ query engine ──
-        defaults.put("org.jooq.Constants.level", "OFF");
-        defaults.put("org.jooq.tools.LoggerListener.level", "OFF");
-
-        // ── Derived table manager (Signum-specific DB layer) ──
-        defaults.put("application.module.node.db.store.DerivedTableManager.level", "OFF");
-
-        // ── Database drivers ──
-        defaults.put("org.marijb.jdbc.level", "WARN");       // MariaDB
-        defaults.put("org.sqlite.level", "WARN");             // SQLite
-        defaults.put("org.postgresql.level", "WARN");          // PostgreSQL
-
+        defaults.put("database.level", "INFO");
         LOGGER.debug("DatabaseLoggingProfile defaults initialized with {} entries", defaults.size());
         return Collections.unmodifiableMap(defaults);
     }

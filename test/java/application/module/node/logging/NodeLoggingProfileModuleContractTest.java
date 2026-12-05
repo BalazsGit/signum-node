@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -34,6 +35,12 @@ class NodeLoggingProfileModuleContractTest {
         assertEquals("logging", profile.getCategory());
         assertTrue(profile.getDefaultProfile().containsKey("node.level"),
                 "the R1 L0 defaults must expose the node defaults");
+        assertTrue(profile.getDefaultProfile().containsKey(
+                "application.module.node.db.store.DerivedTableManager.level"));
+        assertFalse(profile.getDefaultProfile().containsKey("com.zaxxer.hikari.level"),
+                "shared library levels must not be defined by a node profile");
+        assertFalse(profile.getDefaultProfile().containsKey("org.eclipse.jetty.level"),
+                "shared server levels must not be defined by a node profile");
 
         ProfileRegistry.getInstance().register(profile);
         assertEquals(profile, ProfileRegistry.getInstance().getModule(profile.getModuleId()));

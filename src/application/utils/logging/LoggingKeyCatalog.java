@@ -16,11 +16,11 @@ import java.util.Map;
  * info icon; no internal layer/architecture jargon).
  * <p>
  * Keys are grouped per logging tab by the <b>runtime scope</b> each actually affects: <b>System</b>
- * = the JVM-global context (global root level, system console buffer, JVM-global libraries and the
- * Signum engine value-objects that log through a static global logger); <b>Node</b> = this node's
- * own context ({@code node.*} and the Signum motor classes logging via a per-node
- * {@code NodeLoggers.forClass(...)} logger); <b>Database Engine</b> = the database-connectivity
- * loggers; <b>Browser</b> = the built-in browser module and the CEF engine. The catalog is a
+ * = the JVM-global context (global root level, system console buffer, shared libraries and
+ * application classes that use static global loggers); <b>Node</b> = this node's own context
+ * ({@code node.*} and the Signum motor classes logging via a per-node
+ * {@code NodeLoggers.forClass(...)} logger); <b>Database</b> = events emitted through a
+ * database profile's scoped logger. The catalog is a
  * read-only reference (it never writes to disk nor changes a module's L0 defaults); adding a key
  * stays the user's explicit "Add key" action.
  * </p>
@@ -99,14 +99,24 @@ public final class LoggingKeyCatalog {
         add(catalog, "org.eclipse.jetty.level", "OFF",
                 "The Jetty embedded web server that hosts the REST / HTTP API. OFF by default; INFO adds "
                         + "per-request HTTP noise.");
-        add(catalog, "com.zaxxer.hikari.level", "WARNING",
+        add(catalog, "javax.servlet.level", "OFF",
+                "Servlet API logging shared by the embedded web server.");
+        add(catalog, "com.zaxxer.hikari.level", "WARN",
                 "HikariCP database connection pool. WARNING surfaces pool/connection errors while hiding "
                         + "routine connection chatter.");
-        add(catalog, "org.jooq.Constants.level", "OFF",
-                "jOOQ's general logging. OFF by default because jOOQ is very verbose at lower levels.");
+        add(catalog, "com.zaxxer.hikari.HikariConfig.level", "INFO",
+                "HikariCP configuration details. INFO shows pool settings during startup.");
+        add(catalog, "com.zaxxer.hikari.pool.PoolBase.level", "ERROR",
+                "HikariCP pool internals. ERROR avoids routine connection-pool noise.");
+        add(catalog, "sun.rmi.level", "INFO",
+                "JVM RMI internals shared by the application.");
+        add(catalog, "javax.management.level", "INFO",
+                "JVM management (JMX) logging shared by the application.");
+        add(catalog, "org.jooq.level", "OFF",
+                "jOOQ's shared logging. OFF by default because jOOQ is very verbose at lower levels.");
         add(catalog, "org.jooq.tools.LoggerListener.level", "OFF",
                 "jOOQ's SQL statement logging (every query with its bindings). OFF by default; DEBUG prints all SQL.");
-        add(catalog, "org.marijb.jdbc.level", "WARN",
+        add(catalog, "org.mariadb.jdbc.level", "WARN",
                 "The MariaDB JDBC driver. WARN surfaces connection and query errors.");
         add(catalog, "org.sqlite.level", "WARN",
                 "The SQLite JDBC driver. WARN surfaces connection and query errors.");
@@ -116,7 +126,8 @@ public final class LoggingKeyCatalog {
                 "The CEF/Chromium browser engine (used by the built-in browser). WARN shows engine problems "
                         + "while hiding page-level noise.");
         add(catalog, "application.module.browser.level", "INFO",
-                "The built-in browser module (tabs, sessions, downloads and the signum:// pages).");
+                "The built-in browser module (tabs, sessions, downloads and the signum:// pages). "
+                        + "Browser loggers are shared across the application.");
 
         // Signum engine value-objects that log through a static (JVM-global) logger — these reach
         // the System Console, so they are System-scope keys.
@@ -152,6 +163,9 @@ public final class LoggingKeyCatalog {
                 "The size at which the per-node log file rolls over to a new (gzipped) file.");
         add(catalog, "node.fileLog.max", "5",
                 "The number of rolled (gzipped) log files to keep before the oldest is deleted.");
+        add(catalog, "application.module.node.db.store.DerivedTableManager.level", "OFF",
+                "The node's derived-table manager (recomputes derived tables after automated-transaction execution). "
+                        + "OFF by default — very verbose at DEBUG.");
 
         // ... and the Signum motor classes that log through a per-node NodeLoggers.forClass(...) logger.
         add(catalog, "application.module.node.Signum.level", "INFO",
@@ -171,10 +185,8 @@ public final class LoggingKeyCatalog {
         add(catalog, "application.module.node.DebugTrace.level", "INFO",
                 "Debug tracing helpers (verbose diagnostics).");
 
-        // Database engine (a database-connectivity logger that is not in a module's own L0).
-        add(catalog, "application.module.node.db.store.DerivedTableManager.level", "OFF",
-                "The derived-table manager (recomputes derived tables after automated-transaction execution). "
-                        + "OFF by default — very verbose at DEBUG.");
+        add(catalog, "database.level", "INFO",
+                "The minimum level for events emitted through a database profile's own logger.");
         return Collections.unmodifiableMap(catalog);
     }
 
@@ -190,10 +202,15 @@ public final class LoggingKeyCatalog {
                 "level",
                 "console.maxLines",
                 "org.eclipse.jetty.level",
+                "javax.servlet.level",
                 "com.zaxxer.hikari.level",
-                "org.jooq.Constants.level",
+                "com.zaxxer.hikari.HikariConfig.level",
+                "com.zaxxer.hikari.pool.PoolBase.level",
+                "sun.rmi.level",
+                "javax.management.level",
+                "org.jooq.level",
                 "org.jooq.tools.LoggerListener.level",
-                "org.marijb.jdbc.level",
+                "org.mariadb.jdbc.level",
                 "org.sqlite.level",
                 "org.postgresql.level",
                 "org.cef.level",
@@ -220,18 +237,9 @@ public final class LoggingKeyCatalog {
                 "application.module.node.OCLPoC.level",
                 "application.module.node.EconomicClustering.level",
                 "application.module.node.ShutdownManager.level",
-                "application.module.node.DebugTrace.level"));
-        moduleKeys.put(ModuleIds.DATABASE, List.of(
-                "com.zaxxer.hikari.level",
-                "org.jooq.Constants.level",
-                "org.jooq.tools.LoggerListener.level",
-                "application.module.node.db.store.DerivedTableManager.level",
-                "org.marijb.jdbc.level",
-                "org.sqlite.level",
-                "org.postgresql.level"));
-        moduleKeys.put(ModuleIds.BROWSER, List.of(
-                "application.module.browser.level",
-                "org.cef.level"));
+                "application.module.node.DebugTrace.level",
+                "application.module.node.db.store.DerivedTableManager.level"));
+        moduleKeys.put(ModuleIds.DATABASE, List.of("database.level"));
         Map<String, List<String>> unmodifiable = new LinkedHashMap<>();
         moduleKeys.forEach((moduleId, keys) -> unmodifiable.put(moduleId, List.copyOf(keys)));
         return Collections.unmodifiableMap(unmodifiable);

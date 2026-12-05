@@ -58,15 +58,8 @@ public class NodeLoggingProfile extends ModuleLoggingProfile {
         // ── Node root level (log4j2 vocabulary) ──
         defaults.put("node.level", "INFO");
 
-        // ── Library noise suppression ──
-        defaults.put("org.eclipse.jetty.level", "OFF");
-        defaults.put("javax.servlet.level", "OFF");
-        defaults.put("com.zaxxer.hikari.level", "WARN");
-        defaults.put("com.zaxxer.hikari.HikariConfig.level", "INFO");
-        defaults.put("sun.rmi.level", "INFO");
-        defaults.put("javax.management.level", "INFO");
+        // Node motor classes use the isolated per-node logging context.
         defaults.put("application.module.node.db.store.DerivedTableManager.level", "OFF");
-        defaults.put("org.jooq.Constants.level", "OFF");
 
         // ── GUI console buffer size (char cap) ──
         defaults.put("node.gui.consoleLogSize", "100000");

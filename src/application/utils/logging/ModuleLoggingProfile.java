@@ -25,8 +25,7 @@ import org.slf4j.LoggerFactory;
  *     @Override
  *     public Map<String, String> getDefaults() {
  *         Map<String, String> defaults = new LinkedHashMap<>();
- *         defaults.put("com.zaxxer.hikari.level", "WARNING");
- *         defaults.put("org.jooq.Constants.level", "OFF");
+ *         defaults.put("database.level", "INFO");
  *         return defaults;
  *     }
  * }
@@ -50,7 +49,7 @@ public abstract class ModuleLoggingProfile implements ProfileModule {
     /**
      * Returns a human-readable display name for this module.
      *
-     * @return Display name shown in the GUI (e.g., "Node", "Database Engine")
+     * @return Display name shown in the GUI (e.g., "Node", "Database Profiles")
      */
     public abstract String getDisplayName();
 

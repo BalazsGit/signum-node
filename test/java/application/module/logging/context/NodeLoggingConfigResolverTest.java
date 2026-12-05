@@ -87,6 +87,17 @@ class NodeLoggingConfigResolverTest {
     }
 
     @Test
+    @DisplayName("a database profile level does not become a JVM-global Log4j logger")
+    void databaseProfileLevelIsNotRenderedAsGlobalLogger() {
+        NodeLoggingConfigResolver.Resolved resolved = resolve(
+                props("node.level", "INFO"),
+                props("level", "INFO", "database.level", "DEBUG"),
+                props());
+
+        assertFalse(resolved.globalLoggerLevels.containsKey("database"));
+    }
+
+    @Test
     @DisplayName("JUL level names map to Log4j2 names; Log4j2 names pass through")
     void levelNameMapping() {
         assertEquals("TRACE", NodeLoggingConfigResolver.toLog4jLevel("FINEST"));

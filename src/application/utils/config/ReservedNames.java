@@ -17,9 +17,9 @@ import java.util.Set;
  * <p>
  * Template reference files ({@code node-default.properties},
  * {@code logging-default.properties}, {@code system-default.properties}) are
- * stored in {@code template/} subdirectories, which are outside the profile
- * discovery scope ({@code Files.list} + {@code Files::isRegularFile} excludes
- * subdirectories). No name-based reservation is needed.
+ * stored in {@code template/} subdirectories, outside profile discovery. The
+ * virtual logging default remains name-reserved because it is a UI sentinel,
+ * not a file-backed profile.
  * <p>
  * The legacy names remain as constants for backward-compatibility with
  * existing {@code profile.json} applied-profile metadata
@@ -30,11 +30,16 @@ import java.util.Set;
 public final class ReservedNames {
 
     /**
+     * The virtual profile entry for built-in defaults. It is never a profile
+     * file, and is reserved in the logging profile tree.
+     */
+    public static final String VIRTUAL_DEFAULT_PROFILE_NAME = "(default)";
+
+    /**
      * Legacy constant retained for backward-compatibility with existing
-     * applied-profile metadata. No longer a reserved runtime name.
+     * applied-profile metadata. It is not the virtual profile's display name.
      *
-     * @deprecated The L1 layer has been eliminated; this name is no longer
-     *             reserved. Kept only for {@link #isDefaultMarker(String)}.
+     * @deprecated Kept only for {@link #isDefaultMarker(String)}.
      */
     @Deprecated(forRemoval = false)
     public static final String DEFAULT_PROFILE_NAME = "default";
@@ -78,11 +83,12 @@ public final class ReservedNames {
     public static final Set<String> NODE_RESERVED_NAMES = Set.of();
 
     /**
-     * Names excluded from LOGGING profile discovery ({@code conf/{module}/logging/}).
-     * <p>
-     * <b>Empty</b> in the two-layer architecture (see {@link #NODE_RESERVED_NAMES}).
+     * Names excluded from logging profile discovery and protected from file-backed
+     * CRUD. The virtual default and legacy default/template markers are reserved
+     * to prevent them being confused with file-backed profiles.
      */
-    public static final Set<String> LOGGING_RESERVED_NAMES = Set.of();
+    public static final Set<String> LOGGING_RESERVED_NAMES = Set.of(
+            VIRTUAL_DEFAULT_PROFILE_NAME, DEFAULT_PROFILE_NAME, LEGACY_DEFAULT_LOGGING_NAME);
 
     private ReservedNames() {
         // static utility
@@ -93,16 +99,16 @@ public final class ReservedNames {
         return name != null && NODE_RESERVED_NAMES.contains(name);
     }
 
-    /** @return true when the name is reserved in a logging profile directory (always false in 2-layer). */
+    /** @return true when the name is reserved in a logging profile directory. */
     public static boolean isLoggingReservedName(String name) {
         return name != null && LOGGING_RESERVED_NAMES.contains(name);
     }
 
     /**
-     * Marker equivalence: whether the given applied-profile marker
-     * denotes the built-in "Default" (i.e. NO explicit logging assignment is
-     * recorded). A missing/blank marker, the legacy {@code default} name
-     * and the legacy {@code logging-default} marker are all equivalent.
+     * Marker equivalence: whether the given applied-profile marker denotes
+     * the built-in default (i.e. NO explicit logging assignment is recorded).
+     * A missing/blank marker, the virtual sentinel, the legacy {@code default}
+     * name and the legacy {@code logging-default} marker are all equivalent.
      * <p>
      * Retained for backward-compatibility with existing
      * {@code profiles.json} entries that reference the legacy names.
@@ -112,6 +118,7 @@ public final class ReservedNames {
      */
     public static boolean isDefaultMarker(String marker) {
         return marker == null || marker.isBlank()
+                || VIRTUAL_DEFAULT_PROFILE_NAME.equals(marker)
                 || DEFAULT_PROFILE_NAME.equals(marker)
                 || LEGACY_DEFAULT_LOGGING_NAME.equals(marker);
     }

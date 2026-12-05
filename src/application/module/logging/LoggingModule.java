@@ -10,12 +10,13 @@ import javax.swing.JComponent;
 
 /**
  * The Logging module — a first-class GUI module that centralizes the management of
- * per-module logging profiles and node-profile assignments.
+ * system-wide logging settings, node-profile logging and database-profile logging.
  * <p>
  * This module follows the standard {@link Module} lifecycle: {@code init → start → running → stop}.
  * Its UI is a {@link LoggingPanel} that contains an internal {@code JTabbedPane} with one tab
- * per registered logging provider (Node, Database, …). Each module tab contains a
- * "Logging Profiles" and an "Assignments" sub-tab.
+ * per registered profile-scoped provider (Node and Database), alongside the
+ * dedicated JVM-global System tab. Each profile-scoped tab contains a
+ * "Logging Profiles" and an "Assignments" sub-tab where profile-scoped assignments apply.
  * </p>
  *
  * <h3>Boot order</h3>
@@ -26,7 +27,8 @@ import javax.swing.JComponent;
  *
  * <h3>Dynamic tabs</h3>
  * The {@link LoggingPanel} listens to {@code LoggingModuleRegistry} registration events and adds
- * a tab for each module as it registers (Node and Database register in their {@code start()}).
+ * a tab for each profile-scoped provider as it registers (Node and Database register in their
+ * {@code start()}); JVM-global browser and library loggers are configured on System.
  *
  * @see LoggingPanel
  * @see application.module.logging.gui.ModuleLoggingProfilePanel

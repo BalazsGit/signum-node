@@ -26,23 +26,20 @@ import java.util.concurrent.ConcurrentMap;
  * that both the future Logging module UI and CLI tooling can drive.
  * </p>
  *
- * <h3>On-disk contract (kept identical to the existing layout)</h3>
+ * <h3>On-disk contract</h3>
  * <ul>
  *   <li>{@code conf/{module}/logging/{profileName}.properties} — user profiles</li>
- *   <li>{@code conf/{module}/logging/default.properties} — the user-editable L1
- *       layer (auto-created at first start, never overwritten by the sync)</li>
- *   <li>{@code conf/{module}/logging/logging-default.properties} — the reference-only
- *       L0 documentation template (SHA-256 synced from classpath resources)</li>
  *   <li>{@code conf/{module}/logging/profile.json} — applied-profile metadata
  *       ({@code {"appliedProfile": "..."}}, same schema as
  *       {@code ConfigurationUtils}, so existing files stay readable)</li>
  * </ul>
  *
  * <h3>Reserved name protection</h3>
- * The reserved names (the canonical {@code default} — the user-editable L1
- * layer — and the legacy {@code logging-default} reference template) may be
- * loaded and read, but can never be created, renamed, saved-over or deleted
- * through this repository (SSOT: {@link ReservedNames}).
+ * The virtual {@code (default)} entry is the built-in L0 baseline, not a profile
+ * file; it is excluded from discovery and cannot be created, renamed, saved over
+ * or deleted. Legacy {@code default} and {@code logging-default} names are also
+ * protected from CRUD because existing applied markers use them to mean the
+ * built-in default.
  *
  * <p>
  * This class intentionally has no Swing dependency and is safe to construct and
@@ -63,13 +60,10 @@ import java.util.concurrent.ConcurrentMap;
 public final class LoggingProfileRepository {
 
     /**
-     * The canonical virtual {@code (default)} profile name — the hardcoded L0
-     * baseline (the {@code (default)} entry, backed by the module's built-in
-     * defaults, NOT an on-disk file). With the intermediate L1
-     * {@code default.properties} layer eliminated, this is the fallback for an
-     * invalid or unassigned logging profile (see {@link #resolveEffective}).
+     * The canonical virtual profile name for the hardcoded L0 baseline. It is
+     * never an on-disk file.
      */
-    public static final String RESERVED_PROFILE_NAME = "(default)";
+    public static final String RESERVED_PROFILE_NAME = ReservedNames.VIRTUAL_DEFAULT_PROFILE_NAME;
 
     /** JSON key holding the applied profile name in {@code profile.json}. */
     private static final String APPLIED_PROFILE_KEY = "appliedProfile";
@@ -190,7 +184,9 @@ public final class LoggingProfileRepository {
      * @return true if the profile name resolves to an on-disk file
      */
     public boolean hasProfile(String moduleId, String profileName) {
-        return repo(moduleId).isResolvable(profileName);
+        return profileName != null
+                && !isReserved(profileName)
+                && repo(moduleId).isResolvable(profileName);
     }
 
     /**
@@ -223,6 +219,9 @@ public final class LoggingProfileRepository {
      * @return Loaded properties, or an empty instance if the file does not exist
      */
     public Properties loadProps(String moduleId, String profileName) {
+        if (RESERVED_PROFILE_NAME.equals(profileName)) {
+            return new Properties();
+        }
         return repo(moduleId).load(profileName);
     }
 

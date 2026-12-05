@@ -4,10 +4,8 @@ import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
 
 /**
- * The browser module's logging provider (plan F9, X3): registers the
- * {@link BrowserLoggingProfile} with the global logging registry so the
- * application's Logging panel can tune the browser's log output (module
- * {@code browser}).
+ * Legacy browser logging provider. It is not registered at runtime because
+ * browser and CEF loggers are JVM-global and are configured by the System profile.
  *
  * @see application.utils.logging.ModuleLoggingProvider
  */

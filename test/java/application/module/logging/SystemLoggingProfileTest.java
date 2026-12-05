@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * Tests for {@link SystemLoggingProfile} — the L0 defaults of the single
@@ -26,10 +26,15 @@ class SystemLoggingProfileTest {
     }
 
     @Test
-    @DisplayName("L0 defaults carry the global root level and the system console buffer")
+    @DisplayName("L0 defaults carry JVM-global, shared library and static logger settings")
     void defaults() {
         Map<String, String> d = profile.getDefaults();
         assertEquals("INFO", d.get("level"), "the global (system) root level L0 default");
         assertEquals("1500", d.get("console.maxLines"), "the system console buffer L0 default (SSOT, F4)");
+        assertEquals("WARN", d.get("com.zaxxer.hikari.level"), "shared database connection-pool logger");
+        assertEquals("OFF", d.get("org.jooq.level"), "shared query-engine logger");
+        assertEquals("WARN", d.get("org.mariadb.jdbc.level"), "shared MariaDB JDBC driver logger");
+        assertEquals("INFO", d.get("application.module.browser.level"), "static browser loggers are global");
+        assertFalse(d.containsKey("node.level"), "node-profile levels are not system settings");
     }
 }

@@ -18,7 +18,8 @@ import java.util.function.Consumer;
 
 /**
  * The main panel of the Logging module. Contains an internal {@link JTabbedPane} with one
- * tab per registered logging provider (Node, Database, …), added dynamically via
+ * tab per registered profile-scoped logging provider (Node, Database), plus the
+ * dedicated JVM-global System tab, added dynamically via
  * {@link LoggingModuleRegistry} listeners.
  * <p>
  * Each module tab is itself a {@link JTabbedPane} with:

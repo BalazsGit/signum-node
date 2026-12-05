@@ -70,11 +70,14 @@ class LoggingProfileRepositoryTest {
         assertEquals(2, loaded.size(), "exactly the seeded entries are written");
     }
 
-    @DisplayName("create refuses the reserved names")
+    @Test
+    @DisplayName("create refuses virtual and legacy reserved names")
     void create_reservedName_rejected() {
+        assertThrows(IllegalArgumentException.class, () -> repo.create(MODULE,
+                LoggingProfileRepository.RESERVED_PROFILE_NAME, (java.util.Properties) null));
         assertThrows(IllegalArgumentException.class, () -> repo.create(MODULE, "logging-default", (java.util.Properties) null));
         assertThrows(IllegalArgumentException.class, () -> repo.create(MODULE, "default", (java.util.Properties) null),
-                "the canonical L1 name must be reserved as well");
+                "legacy default markers cannot be file-backed profile names");
     }
 
     @Test
@@ -91,12 +94,16 @@ class LoggingProfileRepositoryTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("logging-default.properties"), "node.level=INFO\n");
         Files.writeString(dir.resolve("default.properties"), "node.level=INFO\n");
+        Files.writeString(dir.resolve(LoggingProfileRepository.RESERVED_PROFILE_NAME + ".properties"),
+                "node.level=INFO\n");
         Files.writeString(dir.resolve("alpha.properties"), "node.level=INFO\n");
 
         List<String> names = repo.listProfiles(MODULE);
         assertTrue(names.contains("alpha"));
         assertFalse(names.contains("logging-default"));
-        assertFalse(names.contains("default"), "the canonical L1 name must be excluded");
+        assertFalse(names.contains("default"), "the legacy default marker must be excluded");
+        assertFalse(names.contains(LoggingProfileRepository.RESERVED_PROFILE_NAME),
+                "the virtual default sentinel must never be discovered as a file-backed profile");
     }
 
     @Test
@@ -172,6 +179,22 @@ class LoggingProfileRepositoryTest {
         assertTrue(repo.hasProfile(MODULE, "exists"));
         assertFalse(repo.hasProfile(MODULE, "missing"));
         assertFalse(repo.hasProfile(MODULE, null));
+    }
+
+    @Test
+    @DisplayName("the virtual default remains virtual even if a shadow file exists")
+    void virtualDefaultCannotResolveToShadowFile() throws IOException {
+        String virtualDefault = LoggingProfileRepository.RESERVED_PROFILE_NAME;
+        Path file = repo.getProfileFile(MODULE, virtualDefault);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "rootLogger.level=OFF\n");
+
+        assertTrue(repo.isReserved(virtualDefault));
+        assertFalse(repo.hasProfile(MODULE, virtualDefault));
+        assertEquals(virtualDefault, repo.resolveEffective(MODULE, virtualDefault));
+        assertTrue(repo.loadProps(MODULE, virtualDefault).isEmpty(),
+                "the virtual baseline never loads shadow-file content");
+        assertFalse(repo.listProfiles(MODULE).contains(virtualDefault));
     }
 
     @Test

@@ -114,7 +114,7 @@ class LoggingPanelTest {
     }
 
     @Test
-    @DisplayName("The System tab has only the 'Logging Profiles' panel (no Assignments sub-tab)")
+    @DisplayName("The System tab uses its dedicated panel (no Assignments sub-tab)")
     void systemTab_hasNoAssignmentsSubTab() throws Exception {
         new application.module.logging.SystemLoggingProvider().register();
         LoggingPanel panel = new LoggingPanel(context);
@@ -124,11 +124,10 @@ class LoggingPanelTest {
         assertEquals(1, tabs.getTabCount(), "one tab for the system provider");
         assertEquals("System", tabs.getTitleAt(0), "the tab title is the system display name");
         // The system context is a single context: it has no node-profile → logging-profile
-        // associations, so its tab is the bare 'Logging Profiles' panel — NOT an inner
-        // JTabbedPane carrying an Assignments sub-tab (decision D5 / §5).
+        // associations, so it uses the dedicated SystemLoggingPanel, not an Assignments tab.
         Component tab = tabs.getComponentAt(0);
-        assertTrue(tab instanceof ModuleLoggingProfilePanel,
-                "the system tab must be the bare Logging Profiles panel (no Assignments sub-tab)");
+        assertTrue(tab instanceof SystemLoggingPanel,
+                "the system tab must use the dedicated logging panel");
     }
 
     /** Finds the toolbar Help (question mark) button in the component tree by its tooltip. */

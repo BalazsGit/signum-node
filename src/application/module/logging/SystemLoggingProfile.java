@@ -14,7 +14,7 @@ import org.slf4j.LoggerFactory;
  * global (system) {@code LoggerContext}, exposed as a first-class "System" tab
  * in the Logging module.
  * <p>
- * Unlike the node/database/browser module providers, the system context is a
+ * Unlike the node and database profile providers, the system context is a
  * <b>single</b> context: it has no per-profile L2 set and no node-assignments,
  * so its tab follows the node pattern with L0/L1 only and its "Assignments"
  * sub-tab is hidden (decision D5, {@code implementation/logging-implementation.md}
@@ -35,9 +35,8 @@ public class SystemLoggingProfile extends ModuleLoggingProfile {
     public static final String MODULE_ID = ModuleIds.SYSTEM;
     public static final String DISPLAY_NAME = "System";
     public static final String DESCRIPTION =
-            "Controls the system-level (JVM-global) logging context: the global root level "
-                    + "and the system console buffer. Per-module logger levels live in their "
-                    + "own tabs (Node, Database, Browser).";
+            "Controls the JVM-global logging context: the application root level and loggers "
+                    + "shared across node profiles, including database drivers and the browser.";
 
     /** L0 default of the global (system) context root level. */
     public static final String DEFAULT_ROOT_LEVEL = "INFO";
@@ -60,11 +59,9 @@ public class SystemLoggingProfile extends ModuleLoggingProfile {
     }
 
     /**
-     * Returns the L0 defaults of the system (global) context: the global root
-     * level and the system console buffer. Per-module class overrides are NOT
-     * duplicated here — they are contributed by their own module providers
-     * (Node, Database, Browser) and merged into the global context by the
-     * resolver.
+     * Returns the L0 defaults for the JVM-global context. These include the
+     * application root, shared third-party libraries, and modules whose
+     * loggers are global rather than isolated per node profile.
      */
     @Override
     public Map<String, String> getDefaults() {
@@ -73,6 +70,26 @@ public class SystemLoggingProfile extends ModuleLoggingProfile {
         defaults.put("level", DEFAULT_ROOT_LEVEL);
         // System GUI console buffer (lines) — the SSOT for the System console (F4).
         defaults.put("console.maxLines", String.valueOf(DEFAULT_CONSOLE_MAX_LINES));
+        defaults.put("org.eclipse.jetty.level", "OFF");
+        defaults.put("javax.servlet.level", "OFF");
+        defaults.put("com.zaxxer.hikari.level", "WARN");
+        defaults.put("com.zaxxer.hikari.HikariConfig.level", "INFO");
+        defaults.put("com.zaxxer.hikari.pool.PoolBase.level", "ERROR");
+        defaults.put("sun.rmi.level", "INFO");
+        defaults.put("javax.management.level", "INFO");
+        defaults.put("org.jooq.level", "OFF");
+        defaults.put("org.jooq.tools.LoggerListener.level", "OFF");
+        defaults.put("org.mariadb.jdbc.level", "WARN");
+        defaults.put("org.sqlite.level", "WARN");
+        defaults.put("org.postgresql.level", "WARN");
+        defaults.put("application.module.browser.level", "INFO");
+        defaults.put("org.cef.level", "WARN");
+        defaults.put("application.module.node.Block.level", "INFO");
+        defaults.put("application.module.node.Transaction.level", "INFO");
+        defaults.put("application.module.node.TransactionType.level", "INFO");
+        defaults.put("application.module.node.Account.level", "INFO");
+        defaults.put("application.module.node.NodeModule.level", "INFO");
+        defaults.put("application.module.node.db.sql.DatabaseAvailabilityChecker.level", "INFO");
         LOGGER.debug("SystemLoggingProfile defaults initialized with {} entries", defaults.size());
         return Collections.unmodifiableMap(defaults);
     }

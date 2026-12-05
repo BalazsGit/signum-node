@@ -27,13 +27,15 @@ class ReservedNamesTest {
     }
 
     @Test
-    @DisplayName("logging reserved names are empty in the 2-layer architecture")
-    void loggingReservedNames_AreEmpty() {
-        assertTrue(ReservedNames.LOGGING_RESERVED_NAMES.isEmpty());
-        assertFalse(ReservedNames.LOGGING_RESERVED_NAMES.contains("default"));
-        assertFalse(ReservedNames.LOGGING_RESERVED_NAMES.contains("logging-default"));
+    @DisplayName("logging reserved names include virtual and legacy default markers")
+    void loggingReservedNames_IncludeDefaultMarkers() {
+        assertTrue(ReservedNames.LOGGING_RESERVED_NAMES.contains(ReservedNames.VIRTUAL_DEFAULT_PROFILE_NAME));
+        assertTrue(ReservedNames.LOGGING_RESERVED_NAMES.contains("default"));
+        assertTrue(ReservedNames.LOGGING_RESERVED_NAMES.contains("logging-default"));
         assertFalse(ReservedNames.LOGGING_RESERVED_NAMES.contains("system-default"));
-        assertFalse(ReservedNames.isLoggingReservedName("default"));
+        assertTrue(ReservedNames.isLoggingReservedName(ReservedNames.VIRTUAL_DEFAULT_PROFILE_NAME));
+        assertTrue(ReservedNames.isLoggingReservedName("default"));
+        assertTrue(ReservedNames.isLoggingReservedName("logging-default"));
         assertFalse(ReservedNames.isLoggingReservedName(null));
     }
 
@@ -42,6 +44,7 @@ class ReservedNamesTest {
     void isDefaultMarker_CoversAllDefaultDenotations() {
         assertTrue(ReservedNames.isDefaultMarker(null));
         assertTrue(ReservedNames.isDefaultMarker("  "));
+        assertTrue(ReservedNames.isDefaultMarker(ReservedNames.VIRTUAL_DEFAULT_PROFILE_NAME));
         assertTrue(ReservedNames.isDefaultMarker("default"));
         assertTrue(ReservedNames.isDefaultMarker("logging-default"));
         assertFalse(ReservedNames.isDefaultMarker("verbose"));
