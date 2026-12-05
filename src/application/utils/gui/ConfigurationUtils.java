@@ -50,6 +50,10 @@ public class ConfigurationUtils {
 
     private static final String COMBO_EDITOR_POPUP_DISMISS_LISTENER =
             ConfigurationUtils.class.getName() + ".comboEditorPopupDismissListener";
+    private static final String CLICK_POSITION_CARET_LISTENER =
+            ConfigurationUtils.class.getName() + ".clickPositionCaretListener";
+    /** How long after a click a focus-induced caret jump is still re-asserted. */
+    private static final long CLICK_PIN_WINDOW_MS = 500L;
 
     /**
      * THE single, uniformly adjustable gap between an input field and the
@@ -373,6 +377,7 @@ public class ConfigurationUtils {
             return;
         }
         installEditableComboPopupDismissal(combo, textField);
+        installClickPositionCaret(textField);
         textField.setFont(UIManager.getFont("Label.font"));
         // TARGET: where a plain (non-editable) combo of this L&F starts its
         // value text — the shared, single-place measurement (the text inputs
@@ -464,6 +469,65 @@ public class ConfigurationUtils {
                 }
             }
         });
+    }
+
+    /**
+     * Guarantees that a single left click inside the field places the caret exactly
+     * at the clicked offset. Some look-and-feels / focus side effects move the caret
+     * to the text end when the editor gains focus; the pin is asserted on every
+     * mouse event of the click sequence AND on the focus transition while the click
+     * is still "fresh", so any placement that races the click loses. Double /
+     * triple click keeps the default word / paragraph selection behaviour.
+     *
+     * @param field the editable text field whose click caret is pinned to the click
+     *              offset; a no-op for null fields and for repeated installs
+     */
+    public static void installClickPositionCaret(JTextField field) {
+        if (field == null || Boolean.TRUE.equals(field.getClientProperty(CLICK_POSITION_CARET_LISTENER))) {
+            return;
+        }
+        field.putClientProperty(CLICK_POSITION_CARET_LISTENER, Boolean.TRUE);
+        final long[] lastClick = { 0L };
+        final int[] clickOffset = { -1 };
+        field.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override
+            public void mousePressed(java.awt.event.MouseEvent event) {
+                if (isSingleLeftClick(event)) {
+                    lastClick[0] = System.currentTimeMillis();
+                    clickOffset[0] = field.viewToModel(event.getPoint());
+                    field.setCaretPosition(clickOffset[0]);
+                }
+            }
+
+            @Override
+            public void mouseReleased(java.awt.event.MouseEvent event) {
+                reassertClickCaret(field, lastClick, clickOffset);
+            }
+
+            @Override
+            public void mouseClicked(java.awt.event.MouseEvent event) {
+                reassertClickCaret(field, lastClick, clickOffset);
+            }
+        });
+        // The click's focus transition can move the caret after mousePressed (an
+        // L&F focus side effect); re-assert the pin while the click is fresh.
+        field.addFocusListener(new java.awt.event.FocusAdapter() {
+            @Override
+            public void focusGained(java.awt.event.FocusEvent event) {
+                reassertClickCaret(field, lastClick, clickOffset);
+            }
+        });
+    }
+
+    private static boolean isSingleLeftClick(java.awt.event.MouseEvent event) {
+        return event.getButton() == java.awt.event.MouseEvent.BUTTON1 && event.getClickCount() == 1;
+    }
+
+    private static void reassertClickCaret(JTextField field, long[] lastClick, int[] clickOffset) {
+        if (lastClick[0] > 0 && clickOffset[0] >= 0
+                && System.currentTimeMillis() - lastClick[0] <= CLICK_PIN_WINDOW_MS) {
+            field.setCaretPosition(clickOffset[0]);
+        }
     }
 
     /**
