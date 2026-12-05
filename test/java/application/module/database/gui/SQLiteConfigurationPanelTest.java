@@ -6,6 +6,7 @@ import application.module.node.props.Props;
 import application.utils.config.ModuleIds;
 import application.utils.config.PropertiesProfileLoader;
 import application.utils.gui.GuiColors;
+import application.utils.gui.TableUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -994,6 +995,29 @@ class SQLiteConfigurationPanelTest {
         assertEquals("Node/node_listed", table.getValueAt(0, 2));
         assertFalse(table.isCellEditable(0, 0), "the tab is read-only");
         assertFalse(table.isCellEditable(0, 2), "the tab is read-only");
+    }
+
+    @Test
+    @DisplayName("the SQLite assignments table carries the shared read-only assignments template")
+    void sqliteAssignmentsTableCarriesSharedTemplate() throws Exception {
+        temporaryConfRoot = Files.createTempDirectory("sqlite-template-conf");
+
+        AtomicReference<SQLiteDatabaseAssignmentPanel> assignments = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() ->
+                assignments.set(new SQLiteDatabaseAssignmentPanel(temporaryConfRoot.toString())));
+
+        Field tableField = SQLiteDatabaseAssignmentPanel.class.getDeclaredField("table");
+        tableField.setAccessible(true);
+        JTable table = (JTable) tableField.get(assignments.get());
+        // The shared template (TableUtils.configureReadOnlyAssignmentTable) is
+        // the ONE baseline every assignments surface builds on: uniform row
+        // height, both grid directions, no persistent cell selection - so a
+        // future profile-assignment-tab override layers on the same look.
+        assertEquals(TableUtils.ASSIGNMENT_ROW_HEIGHT, table.getRowHeight(),
+                "the shared assignments row height");
+        assertTrue(table.getShowHorizontalLines(), "horizontal grid lines");
+        assertTrue(table.getShowVerticalLines(), "vertical grid lines");
+        assertFalse(table.getCellSelectionEnabled(), "no persistent cell selection");
     }
 
     @Test

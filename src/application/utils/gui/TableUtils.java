@@ -22,6 +22,41 @@ import java.awt.event.MouseMotionAdapter;
 public class TableUtils {
 
     /**
+     * Applies the shared presentation for read-only assignment tables: a
+     * consistent row height and grid, no persistent cell selection, and a
+     * subtle hover band for identifying the row under the pointer.
+     * <p>
+     * This is the ONE template every read-only assignments surface builds on
+     * (the database/SQLite assignments table is the reference look): a surface
+     * that needs a profile-assignment-tab-specific override calls this method
+     * FIRST and then layers its own adjustments on top, so the baseline look
+     * stays uniform across all assignments tabs.
+     * </p>
+     * <p>
+     * NOTE: row selection STAYS allowed (the read-only tables still report the
+     * selected row for CRUD actions and selection bands); only cell selection
+     * remains off, which is the JTable default — {@code
+     * setCellSelectionEnabled(false)} must NOT be called here because it also
+     * clears row-selection-allowed and would kill row selection entirely.
+     * </p>
+     *
+     * @param table the assignment table; null is a no-op
+     */
+    public static void configureReadOnlyAssignmentTable(JTable table) {
+        if (table == null) {
+            return;
+        }
+        table.setRowHeight(ASSIGNMENT_ROW_HEIGHT);
+        table.setShowHorizontalLines(true);
+        table.setShowVerticalLines(true);
+        table.clearSelection();
+        installRowHoverHighlight(table, GuiColors.getHoverRow());
+    }
+
+    /** The shared row height (px) of every read-only assignments table. */
+    public static final int ASSIGNMENT_ROW_HEIGHT = 28;
+
+    /**
      * Resizes all columns in the given table to fit their content.
      * <p>
      * This method iterates through every column in the table and adjusts its width

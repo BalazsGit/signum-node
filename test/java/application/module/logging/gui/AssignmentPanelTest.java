@@ -4,6 +4,7 @@ import application.api.ModuleContext;
 import application.module.logging.LoggingAssignmentStore;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
+import application.utils.gui.TableUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -174,6 +175,12 @@ class AssignmentPanelTest {
         // table) so the associated row values stay unambiguous.
         assertTrue(table.getShowHorizontalLines(), "horizontal grid lines drawn");
         assertTrue(table.getShowVerticalLines(), "vertical grid lines drawn");
+        // The shared read-only assignments template (same baseline as the
+        // database/SQLite assignments table): uniform row height, no
+        // persistent cell selection.
+        assertEquals(TableUtils.ASSIGNMENT_ROW_HEIGHT, table.getRowHeight(),
+                "the shared assignments row height");
+        assertFalse(table.getCellSelectionEnabled(), "no persistent cell selection");
         // The (default) sentinel renders italic (the SSOT font cue).
         javax.swing.JLabel sentinel = (javax.swing.JLabel) renderOnEdt(table, 0, 1);
         assertTrue((sentinel.getFont().getStyle() & java.awt.Font.ITALIC) != 0,

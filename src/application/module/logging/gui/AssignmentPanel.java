@@ -149,12 +149,6 @@ public class AssignmentPanel extends JPanel {
             }
         };
         table = new JTable(model);
-        // The table is a bordered grid (the same flags the database assignments
-        // table sets): the LAF may default to a borderless table (FlatLaf does),
-        // so both grid directions are enabled explicitly — the associated values
-        // of one row stay unambiguous.
-        table.setShowHorizontalLines(true);
-        table.setShowVerticalLines(true);
         // Rows with a pending (unsaved) change are marked with the unsaved star
         // + palette color on the "Node profile" cell (the row's identity — the
         // same convention the node configuration panel uses). The star is
@@ -163,11 +157,11 @@ public class AssignmentPanel extends JPanel {
         table.getColumn(COL_NODE_PROFILE).setCellRenderer(new NodeProfileCellRenderer());
         // The assignment column paints the (default) sentinel italic (SSOT).
         table.getColumn(COL_LOGGING_PROFILE).setCellRenderer(new AssignmentValueCellRenderer());
-        // Row hover band distinct from the click selection: neither plain
-        // Swing nor FlatLaf ships a built-in row hover for a JTable, so the
-        // utility wraps every column renderer (AFTER the column renderers are
-        // set above, or the wrap would be overwritten) and tracks the pointer.
-        TableUtils.installRowHoverHighlight(table, GuiColors.getHoverRow());
+        // Shared read-only assignments template (the same baseline the
+        // database/SQLite assignments table uses): row height, both grid
+        // directions, hover band, no persistent cell selection. Called AFTER
+        // the column renderers are set (the hover wrap wraps them).
+        TableUtils.configureReadOnlyAssignmentTable(table);
         // A model change (a delete reset) makes the row unsaved — repaint it
         // with the new marker state.
         model.addTableModelListener(e -> table.repaint());

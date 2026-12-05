@@ -222,16 +222,12 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         table.getColumn(COL_SQLITE_PROFILE).setCellRenderer(new ProfileCellRenderer(0));
         table.getColumn(COL_DATABASE_FILE).setCellRenderer(new ProfileCellRenderer(1));
         table.getColumn(COL_MODULE).setCellRenderer(new ProfileCellRenderer(2));
-        table.setRowHeight(28);
-        // The table is a bordered grid: the LAF may default to a borderless
-        // table (FlatLaf does - both flags are false there), so enable both
-        // grid directions explicitly; the lines are painted by paintGrid.
-        table.setShowHorizontalLines(true);
-        table.setShowVerticalLines(true);
-        // Row hover band distinct from the click selection (no built-in in
-        // Swing/FlatLaf): the utility wraps every column renderer and tracks
-        // the pointer row; paintCells paints the wrapped renderer components.
-        TableUtils.installRowHoverHighlight(table, GuiColors.getHoverRow());
+        // Shared read-only assignments template (the reference look every
+        // assignments surface builds on): row height, both grid directions,
+        // hover band, no persistent cell selection. Called AFTER the column
+        // renderers are set (the hover wrap wraps them); paintCells paints the
+        // wrapped renderer components.
+        TableUtils.configureReadOnlyAssignmentTable(table);
         // No explicit column widths: the default auto-resize mode keeps the
         // three columns EVENLY sized (the resize delta is distributed over
         // all of them), mirroring the old two-column look.

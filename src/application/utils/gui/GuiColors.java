@@ -333,10 +333,8 @@ public final class GuiColors {
     }
 
     /**
-     * Gets the row HOVER band color for the assignment tables: a subtle blend
-     * of the table background toward the selection background - deliberately
-     * distinct from BOTH the plain row background and the click selection,
-     * and theme-aware because it is derived from the active LAF.
+     * Gets the theme-aware row HOVER band color for read-only assignment tables:
+     * a subtle blend of the table background toward the selection background.
      *
      * @return The color for the hovered-row band.
      */
