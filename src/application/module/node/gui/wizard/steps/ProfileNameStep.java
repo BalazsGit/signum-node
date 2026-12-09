@@ -64,7 +64,7 @@ public class ProfileNameStep implements WizardStep {
     // suggested name follows the choice live; SSOT: {@link Network}). Mocknet is
     // intentionally not offered (yet) — the network stays part of the suggested
     // name convention (mainnet / testnet).
-    private final JRadioButton mainnetRadio = new JRadioButton("Mainnet (default)", true);
+    private final JRadioButton mainnetRadio = new JRadioButton("Mainnet", true);
     private final JRadioButton testnetRadio = new JRadioButton("Testnet");
     private final JRadioButton suggestedRadio = new JRadioButton("Use suggested name", true);
     private final JRadioButton customRadio = new JRadioButton("Custom name");

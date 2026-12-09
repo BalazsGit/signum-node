@@ -134,7 +134,7 @@ class ProfileNameStepTest {
                 networkRadios.add(rb.getText());
             }
         }
-        assertEquals(List.of("Mainnet (default)", "Testnet"), networkRadios,
+        assertEquals(List.of("Mainnet", "Testnet"), networkRadios,
                 "only mainnet / testnet are offered (mocknet removed for now)");
         // Back to mainnet: the suggested name follows again.
         findByClass(step.getPanel(), javax.swing.JRadioButton.class,
