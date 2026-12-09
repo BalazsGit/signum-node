@@ -1,4 +1,4 @@
-package application.module.node.gui.wizard;
+package application.module.node.logging;
 
 import application.module.logging.LoggingProfileRepository;
 import application.utils.config.ModuleIds;
@@ -11,19 +11,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Headless tests for {@link NodeLoggingProfileWizard} — the single SSOT creation path
- * (plan AD-03), driven without the GUI. A unique profile is created in the default conf
- * root and removed again (the same probe pattern as the other wizard tests).
+ * Headless tests for {@link NodeLoggingProfileCreator#createProfile} — the single SSOT
+ * creation path (plan AD-03), driven without the GUI. A unique profile is created in
+ * the default conf root and removed again (the same probe pattern as the other wizard
+ * tests).
  */
-@DisplayName("NodeLoggingProfileWizard (G5: node logging profile creation)")
-class NodeLoggingProfileWizardTest {
+@DisplayName("NodeLoggingProfileCreator (G5: node logging profile creation)")
+class NodeLoggingProfileCreatorTest {
 
     @Test
     @DisplayName("createProfile persists the chosen root + file levels (single SSOT write)")
     void createProfilePersistsLevels() throws Exception {
         String name = "wiz_logging_probe_" + System.nanoTime();
         try (Probe ignored = new Probe(name)) {
-            assertEquals(name, NodeLoggingProfileWizard.createProfile(name, "DEBUG", "WARN"));
+            assertEquals(name, NodeLoggingProfileCreator.createProfile(name, "DEBUG", "WARN"));
             Properties props = new LoggingProfileRepository().loadProps(ModuleIds.NODE, name);
             assertEquals("DEBUG", props.getProperty("rootLogger.level"));
             assertEquals("WARN", props.getProperty("node.fileLog.level"));
@@ -35,7 +36,7 @@ class NodeLoggingProfileWizardTest {
     void createProfileDefaultsLevels() throws Exception {
         String name = "wiz_logging_probe_" + System.nanoTime();
         try (Probe ignored = new Probe(name)) {
-            NodeLoggingProfileWizard.createProfile(name, null, "   ");
+            NodeLoggingProfileCreator.createProfile(name, null, "   ");
             Properties props = new LoggingProfileRepository().loadProps(ModuleIds.NODE, name);
             assertEquals("INFO", props.getProperty("rootLogger.level"));
             assertEquals("INFO", props.getProperty("node.fileLog.level"));
@@ -45,16 +46,16 @@ class NodeLoggingProfileWizardTest {
     @Test
     @DisplayName("createProfile rejects a blank name")
     void createProfileRejectsBlankName() {
-        assertThrows(IllegalArgumentException.class, () -> NodeLoggingProfileWizard.createProfile("", "INFO", "INFO"));
-        assertThrows(IllegalArgumentException.class, () -> NodeLoggingProfileWizard.createProfile("   ", "INFO", "INFO"));
-        assertThrows(IllegalArgumentException.class, () -> NodeLoggingProfileWizard.createProfile(null, "INFO", "INFO"));
+        assertThrows(IllegalArgumentException.class, () -> NodeLoggingProfileCreator.createProfile("", "INFO", "INFO"));
+        assertThrows(IllegalArgumentException.class, () -> NodeLoggingProfileCreator.createProfile("   ", "INFO", "INFO"));
+        assertThrows(IllegalArgumentException.class, () -> NodeLoggingProfileCreator.createProfile(null, "INFO", "INFO"));
     }
 
     @Test
     @DisplayName("createProfile rejects the reserved canonical profile name")
     void createProfileRejectsReservedName() {
         assertThrows(IllegalArgumentException.class,
-                () -> NodeLoggingProfileWizard.createProfile("default", "INFO", "INFO"));
+                () -> NodeLoggingProfileCreator.createProfile("default", "INFO", "INFO"));
     }
 
     /** Cleanup guard: removes the probe logging profile (best effort). */
