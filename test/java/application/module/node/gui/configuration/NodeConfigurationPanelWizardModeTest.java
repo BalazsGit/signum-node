@@ -130,7 +130,17 @@ class NodeConfigurationPanelWizardModeTest {
         JComponent content = (JComponent) method.invoke(panel);
         String text = String.join("\n", labelTexts(content));
 
-        assertTrue(text.contains("Toolbar actions"), "the profile help uses the shared toolbar section");
+        // The two big sections now sit in side-by-side tabs; "Toolbar actions" is the first
+        // tab title (not a heading label), so check the tabbed pane directly.
+        javax.swing.JTabbedPane tabs = null;
+        for (Component c : content.getComponents()) {
+            if (c instanceof javax.swing.JTabbedPane t) {
+                tabs = t;
+                break;
+            }
+        }
+        assertNotNull(tabs, "the profile help splits its sections into tabs");
+        assertEquals("Toolbar actions", tabs.getTitleAt(0), "the profile help uses the shared toolbar section");
         assertFalse(text.contains("Show values"), "the profile help does not repeat the filter explanation");
         assertFalse(text.contains("Unsaved Applied"), "value-state details stay in the dedicated popup");
         assertFalse(text.contains("Saved Applied"), "value-state details stay in the dedicated popup");

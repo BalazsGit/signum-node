@@ -132,8 +132,6 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
      * null when the panel is used standalone.
      */
     private final Runnable applyAction;
-    private String initialProfileName;
-    private Properties initialValues = new Properties();
 
     /** The check-icon press hook bound to the popup list (rebound on L&F changes). */
     private MouseListener boundAssignmentIconClickAdapter;
@@ -184,7 +182,10 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
                 "This panel edits the logging profile of the node. Each row is a "
                         + "<b>key/value entry</b> written to the node's profile-scoped logging configuration: level rows "
                         + "are dropdowns, other rows accept text (e.g. FileHandler limit/count).");
-        HelpDialog.addToolbarActions(content,
+        // The two big sections sit in side-by-side tabs to keep the dialog short; the
+        // search note stays below the tabs.
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                         "New Profile", "Creates a new profile with this module's default values."),
                 HelpDialog.actionItem(FontAwesome.CLIPBOARD, GuiColors.getButtonIcon(), "Copy Configuration",
@@ -210,35 +211,38 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
                         "Re-reads the profiles and the selected profile from disk."),
                 HelpDialog.actionItem(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
                         "Permanently deletes the selected profile — the built-in "
-                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
-        HelpDialog.addSection(content, "Reading the profile list");
-        HelpDialog.addSubsection(content, "Color descriptions");
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted.")));
+        JPanel reading = HelpDialog.tabContent();
+        HelpDialog.addSubsection(reading, "Color descriptions");
         JLabel appliedSquare = new JLabel("\u25A0");
         appliedSquare.setForeground(GuiColors.getApplied());
-        content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile whose values are currently applied to this node."));
+        reading.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile whose values are currently applied to this node."));
         JLabel selectedSquare = new JLabel("\u25A0");
         selectedSquare.setForeground(GuiColors.getSelected());
-        content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile selected in the editor when it is not the applied profile."));
-        HelpDialog.addRowGap(content);
-        HelpDialog.addSubsection(content, "Sign descriptions");
-        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
+        reading.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile selected in the editor when it is not the applied profile."));
+        HelpDialog.addRowGap(reading);
+        HelpDialog.addSubsection(reading, "Sign descriptions");
+        reading.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
                 GuiConstants.getHelpIconSize(), GuiColors.getApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; assigned to this node profile; Default is checked when there is no explicit assignment."));
-        HelpDialog.addRowGap(content);
-        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
+                "Assigned to this node profile; Default is checked when there is no explicit assignment."));
+        HelpDialog.addRowGap(reading);
+        reading.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
                 GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; not assigned to this node profile."));
-        HelpDialog.addSubsection(content, "Text types");
-        content.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile selected when this panel opened."));
-        HelpDialog.addRowGap(content);
-        content.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
-        HelpDialog.addRowGap(content);
-        content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; unsaved profile changes."));
+                "Not assigned to this node profile."));
+        HelpDialog.addSubsection(reading, "Text types");
+        reading.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile selected when this panel opened."));
+        HelpDialog.addRowGap(reading);
+        reading.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
+        HelpDialog.addRowGap(reading);
+        reading.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "Unsaved profile changes."));
+        tabs.addTab("Reading the profile list", reading);
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value."));
@@ -424,12 +428,9 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
     }
 
     private void captureInitialLoggingState() {
-        initialProfileName = selectedProfileName();
-        Properties snapshot = new Properties();
-        for (String key : rowKeys()) {
-            snapshot.setProperty(key, appliedBaselineFor(key));
+        if (initialProfileName == null) {
+            initialProfileName = selectedProfileName();
         }
-        initialValues = snapshot;
         reevaluateRowStates();
     }
 
@@ -644,13 +645,9 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
 
     @Override
     protected int valueEntryStyle(String key, String value) {
-        int style = 0;
+        int style = super.valueEntryStyle(key, value);
         if (sameValue(value, defaultRowValue(key))) {
             style |= Font.ITALIC;
-        }
-        String initialValue = initialValues == null ? null : initialValues.getProperty(key);
-        if (initialValue != null && sameValue(value, initialValue)) {
-            style |= Font.BOLD;
         }
         return style;
     }
@@ -659,7 +656,7 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
     protected Set<String> additionalValueComboItems(String key) {
         Set<String> values = new LinkedHashSet<>();
         String defaultValue = defaultRowValue(key);
-        String initialValue = initialValues == null ? null : initialValues.getProperty(key);
+        String initialValue = sessionInit.initializedValue(currentProfileName, key);
         if (defaultValue != null && !defaultValue.isBlank()) {
             values.add(defaultValue);
         }

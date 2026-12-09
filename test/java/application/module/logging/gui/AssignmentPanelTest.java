@@ -224,6 +224,53 @@ class AssignmentPanelTest {
     }
 
     @Test
+    @DisplayName("the cell look mirrors the database/SQLite reference (no state colors; the band is the renderer's own background)")
+    void cellLookMirrorsTheReference() throws IOException {
+        // The database/SQLite assignments table is the reference look, and it
+        // is authoritative: the logging assignments tab must paint the plain
+        // table foreground (NO applied/unsaved state coloring), and the band
+        // (hover or click selection) must come from the renderer's own
+        // background — non-opaque unless selected — so both paint paths (the
+        // standard LAF one here, the custom one on the reference) render the
+        // same pixels.
+        newPushPanel();
+        writeNodeProfile("push-node");
+        LoggingAssignmentStore.fireProfileChanged();
+        onEdt(() -> { });
+        assertEquals(1, pushRowCount());
+
+        JTable table = findTable(pushPanel);
+        // Not selected: the plain table foreground/background, non-opaque
+        // (the reference ProfileCellRenderer pattern) — no state coloring.
+        javax.swing.JComponent plain = (javax.swing.JComponent) renderOnEdt(table, 0, 0);
+        assertEquals(table.getForeground(), plain.getForeground(),
+                "the node-profile cell uses the plain table foreground (no applied/unsaved color)");
+        assertEquals(table.getBackground(), plain.getBackground(),
+                "the node-profile cell uses the plain table background");
+        assertFalse(plain.isOpaque(), "a non-selected cell is non-opaque (the reference pattern)");
+
+        // An unsaved row keeps the star SIGN but still NO state color on the text.
+        String current = pushCell(0, 1);
+        onEdt(() -> pushPanel.model().setValueAt(
+                "(default)".equals(current) ? "unsaved-probe" : "(default)", 0, 1));
+        javax.swing.JComponent unsaved = (javax.swing.JComponent) renderOnEdt(table, 0, 0);
+        assertTrue(((javax.swing.JLabel) unsaved).getText().endsWith(" *"),
+                "the unsaved row keeps the star sign");
+        assertEquals(table.getForeground(), unsaved.getForeground(),
+                "the unsaved row keeps the plain table foreground (the star is a sign, not a color)");
+
+        // Selected: the table's selection pair, opaque — the band is painted
+        // by the renderer's own background (identical in both paint paths).
+        onEdt(() -> table.setRowSelectionInterval(0, 0));
+        javax.swing.JComponent selected = (javax.swing.JComponent) renderOnEdt(table, 0, 0);
+        assertEquals(table.getSelectionForeground(), selected.getForeground(),
+                "the selected cell uses the table selection foreground");
+        assertEquals(table.getSelectionBackground(), selected.getBackground(),
+                "the selected cell uses the table selection background");
+        assertTrue(selected.isOpaque(), "the selected cell paints its own selection band");
+    }
+
+    @Test
     @DisplayName("a changed assignment is starred on the node-profile cell; Refresh clears it")
     void changedAssignmentIsStarred() {
         AssignmentPanel panel = newPanel();

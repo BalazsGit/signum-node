@@ -39,6 +39,21 @@ public class TableUtils {
      * setCellSelectionEnabled(false)} must NOT be called here because it also
      * clears row-selection-allowed and would kill row selection entirely.
      * </p>
+     * <p>
+     * Renderer contract (the database/SQLite assignments table is the
+     * reference look, and it is AUTHORITATIVE): column renderers paint the
+     * plain {@code Table.foreground} text — no state coloring — and are
+     * non-opaque UNLESS selected (the table's selection pair otherwise). The
+     * hovered-row band is added by this template's hover wrap, and the
+     * selected-row band by the renderer's own background. The renderer's
+     * opacity is what makes the bands render in BOTH the standard LAF paint
+     * path (the logging assignments tab) and the custom one (the reference
+     * tab) — JDK 25's {@code BasicTableUI.paintCell} paints no cell
+     * background of its own, it only hands the prepared renderer component to
+     * {@code CellRendererPane} — so a non-opaque selected cell shows no band.
+     * This keeps every assignments tab pixel-identical in all four states
+     * (plain, hover, selected, hover+selected).
+     * </p>
      *
      * @param table the assignment table; null is a no-op
      */

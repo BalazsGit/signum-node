@@ -13,9 +13,11 @@ import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JTabbedPane;
 import javax.swing.JScrollPane;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingConstants;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -178,10 +180,22 @@ public final class HelpDialog {
 
     private static void pinContentRowHeights(JComponent content) {
         for (Component child : content.getComponents()) {
-            Dimension preferred = child.getPreferredSize();
-            Dimension maximum = child.getMaximumSize();
-            int height = Math.max(preferred.height, child.getMinimumSize().height);
-            child.setMaximumSize(new Dimension(maximum.width, height));
+            if (child instanceof JTabbedPane tabs) {
+                // Pin the tabbed pane to its natural height (the tallest tab plus the
+                // tab strip), then pin each tab's content rows — they are not top-level,
+                // so pin them explicitly, exactly like the flat layout's rows.
+                Dimension panePreferred = child.getPreferredSize();
+                int paneHeight = Math.max(panePreferred.height, child.getMinimumSize().height);
+                child.setMaximumSize(new Dimension(Integer.MAX_VALUE, paneHeight));
+                for (int i = 0; i < tabs.getTabCount(); i++) {
+                    pinContentRowHeights((JComponent) tabs.getComponentAt(i));
+                }
+            } else {
+                Dimension preferred = child.getPreferredSize();
+                Dimension maximum = child.getMaximumSize();
+                int height = Math.max(preferred.height, child.getMinimumSize().height);
+                child.setMaximumSize(new Dimension(maximum.width, height));
+            }
         }
     }
 
@@ -253,6 +267,54 @@ public final class HelpDialog {
     }
 
     /**
+     * Returns a styled {@link JTabbedPane} for a help dialog's tabbed sections. Help
+     * dialogs split their two big sections ("Toolbar actions" and "Reading the profile
+     * list" / "Value markings") into side-by-side tabs so only one is shown at a time —
+     * the dialog stays short instead of stacking every section vertically. Build the tab
+     * contents with {@link #tabContent()} (or {@link #toolbarActionsTab(ActionItem...)});
+     * {@link #pinContentRowHeights(JComponent)} pins the tab contents so their rows do
+     * not stretch when the dialog is resized.
+     *
+     * @return the tabbed pane (non-opaque, matching the dialog background)
+     */
+    public static JTabbedPane tabs() {
+        JTabbedPane pane = new JTabbedPane();
+        pane.setOpaque(false);
+        pane.setAlignmentX(JComponent.LEFT_ALIGNMENT);
+        return pane;
+    }
+
+    /**
+     * @return a tab content panel (the standard top-to-bottom {@link #content()} layout,
+     * with a small inset so the rows do not touch the tab edges).
+     */
+    public static JPanel tabContent() {
+        JPanel panel = content();
+        panel.setBorder(BorderFactory.createEmptyBorder(10, 12, 12, 12));
+        return panel;
+    }
+
+    /**
+     * Builds the "Toolbar actions" tab content: the action rows in toolbar order, WITHOUT
+     * the "Toolbar actions" heading — the tab title supplies it (the caller adds this
+     * panel under a tab titled "Toolbar actions").
+     *
+     * @param actions the toolbar actions, in the same order as the toolbar
+     * @return the tab content panel
+     */
+    public static JPanel toolbarActionsTab(ActionItem... actions) {
+        JPanel panel = tabContent();
+        for (int i = 0; i < actions.length; i++) {
+            ActionItem action = actions[i];
+            panel.add(actionRow(action.icon(), action.name(), action.description()));
+            if (i + 1 < actions.length) {
+                addRowGap(panel);
+            }
+        }
+        return panel;
+    }
+
+    /**
      * Creates an action item with the shared FontAwesome glyph size.
      */
     public static ActionItem actionItem(
@@ -265,6 +327,13 @@ public final class HelpDialog {
 
     /**
      * Shows the standardized explanation for a value-state filter such as "Show values".
+     * The color legend is followed by the shared configuration-value "Text types"
+     * cue rows (bold, italic, unsaved marker), so the popup documents both the row
+     * colors and the font cues the configuration data carries.
+     *
+     * @param owner        the owner component
+     * @param introduction the introductory sentence
+     * @param items        the color-legend rows (one per visible state)
      */
     public static void showValues(Component owner, String introduction, List<LegendItem> items) {
         JPanel content = profileContent("Show values", introduction);
@@ -276,37 +345,62 @@ public final class HelpDialog {
                 addRowGap(content);
             }
         }
+        addValueTextTypes(content);
         show(owner, "Show values", content);
     }
 
     /**
-     * @return the dialog title label (bold, larger font).
+     * Appends the shared configuration-value "Text types" cue rows (the font cues of the
+     * configuration data) to a help content panel: <b>Bold</b> is the initialized (saved)
+     * value, <i>Italic</i> is the built-in default value, and the trailing {@code *} marks
+     * unsaved changes.
+     */
+    private static void addValueTextTypes(JComponent content) {
+        addSubsection(content, "Text types");
+        content.add(cueRow(new JLabel("<html><b>Bold</b></html>"), CUE_GLYPH_COLUMN_WIDTH,
+                "The initialized (saved) value."));
+        addRowGap(content);
+        content.add(cueRow(new JLabel("<html><i>Italic</i></html>"), CUE_GLYPH_COLUMN_WIDTH,
+                "The built-in default value."));
+        addRowGap(content);
+        content.add(cueRow(new JLabel("*"), CUE_GLYPH_COLUMN_WIDTH,
+                "A marker of unsaved changes."));
+    }
+
+    /**
+     * @return the dialog title label (bold, larger font, left-aligned).
      */
     public static JComponent title(String text) {
         JLabel label = new JLabel("<html><b>" + text + "</b></html>");
         label.setFont(label.getFont().deriveFont(label.getFont().getSize() + 4f));
         label.setAlignmentX(JComponent.LEFT_ALIGNMENT);
         label.setAlignmentY(JComponent.TOP_ALIGNMENT);
+        label.setHorizontalAlignment(SwingConstants.LEFT);
+        label.setMaximumSize(new Dimension(label.getPreferredSize().width, Integer.MAX_VALUE));
         return label;
     }
 
     /**
-     * @return a section heading label (bold, the L&F's normal text color — headings
-     *         stay plain text-color, not a gray accent).
+     * @return a section heading label (bold, the L&F's normal text color, left-aligned —
+     *         headings stay plain text-color, not a gray accent).
      */
     public static JComponent heading(String text) {
         JLabel label = new JLabel("<html><b>" + text + "</b></html>");
         label.setAlignmentX(JComponent.LEFT_ALIGNMENT);
+        label.setHorizontalAlignment(SwingConstants.LEFT);
+        label.setMaximumSize(new Dimension(label.getPreferredSize().width, Integer.MAX_VALUE));
         return label;
     }
 
     /**
-     * @return a wrapped paragraph label (HTML body fragment, with a fixed body width).
+     * @return a wrapped paragraph label (HTML body fragment, with a fixed body width, left-aligned).
      */
     public static JComponent paragraph(String htmlText) {
         JLabel label = wrappedLabel(htmlText, PARAGRAPH_OFFSET);
         label.setAlignmentX(JComponent.LEFT_ALIGNMENT);
         label.setAlignmentY(JComponent.TOP_ALIGNMENT);
+        label.setHorizontalAlignment(SwingConstants.LEFT);
+        label.setMaximumSize(new Dimension(label.getPreferredSize().width, Integer.MAX_VALUE));
         return label;
     }
 
@@ -333,13 +427,14 @@ public final class HelpDialog {
     /**
      * A ONE-LINE cue-legend row: the cue's actual visual glyph (a palette-colored square,
      * a real row/toolbar icon, a styled text sample) in a fixed-width column, followed by
-     * a wrapped description (prefix it with {@code &mdash;}). The format of the
+     * a wrapped description. The description is a plain sentence — it starts with a
+     * capital letter and ends with a full stop (no leading dash). The format of the
      * profile-list cue groups (Color descriptions / Sign descriptions / Text types).
      *
      * @param glyph           the cue's actual visual (its real color / icon / text style)
      * @param minGlyphWidth   the minimum px width of the glyph column (wider glyphs keep
      *                        their natural width)
-     * @param descriptionHtml the description text (HTML body fragment, no leading dash)
+     * @param descriptionHtml the description text (HTML body fragment, a plain sentence)
      * @return the one-line cue row
      */
     public static JComponent cueRow(JComponent glyph, int minGlyphWidth, String descriptionHtml) {

@@ -19,6 +19,7 @@ import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Font;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -358,6 +359,44 @@ class ModuleLoggingProfilePanelTwoStateModeTest {
             Properties saved = repo.loadProps(MODULE, name);
             assertEquals("after.handler", saved.getProperty("test.handler"),
                     "the edited value is persisted by Save");
+        } finally {
+            cleanupProfiles(name);
+        }
+    }
+
+    @Test
+    @DisplayName("the row tooltip carries the Init value, the value is bold on init and italic on default (two-state module mode)")
+    void rowTooltipAndBoldItalicCarryInitAndDefault() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository();
+        String name = "two-state-init-" + System.nanoTime();
+        Properties seed = new Properties();
+        seed.setProperty("test.level", "DEBUG");
+        repo.create(MODULE, name, seed);
+        try {
+            ModuleLoggingProfilePanel panel = newTwoStatePanel();
+            JComboBox<String> combo = panel.getProfileCombo();
+            onEdt(() -> combo.setSelectedItem(name));
+
+            // The label tooltip surfaces the init (saved) value as a standing reference.
+            JLabel levelLabel = findRowLabel(panel, "test.level");
+            assertNotNull(levelLabel, "the level row label is present");
+            String labelTooltip = levelLabel.getToolTipText();
+            assertNotNull(labelTooltip, "the level row label carries a tooltip");
+            assertTrue(labelTooltip.contains("Init value: DEBUG"),
+                    "the label tooltip surfaces the init value; got: " + labelTooltip);
+
+            // The value cell is bold while it shows the init (saved) value
+            // (DEBUG is not the built-in default, so no italic here).
+            JComboBox<?> level = (JComboBox<?>) editorAfterLabel(panel, "test.level");
+            assertNotNull(level, "the level row editor is present");
+            assertEquals(Font.BOLD, level.getFont().getStyle(),
+                    "the value is bold while it shows the init value");
+
+            // Editing to the built-in default: the bold (init) cue clears and the
+            // italic (default) cue appears — the same two cues as the system tab.
+            onEdt(() -> level.setSelectedItem("INFO"));
+            assertEquals(Font.ITALIC, level.getFont().getStyle(),
+                    "editing to the default value swaps bold for the italic (default) cue");
         } finally {
             cleanupProfiles(name);
         }

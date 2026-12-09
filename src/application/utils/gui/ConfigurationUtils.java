@@ -38,6 +38,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.lang.ref.WeakReference;
 import java.util.WeakHashMap;
 import java.util.Properties;
@@ -1017,6 +1018,30 @@ public class ConfigurationUtils {
      */
     public static ListCellRenderer<Object> createProfileComboBoxRenderer(Supplier<String> runningProfileSupplier,
             Supplier<String> activeProfileSupplier, Supplier<Set<String>> unsavedProfilesSupplier) {
+        return createProfileComboBoxRenderer(runningProfileSupplier, activeProfileSupplier, unsavedProfilesSupplier,
+                null);
+    }
+
+    /**
+     * The profile combo renderer with the unsaved-changes marker AND the
+     * initialized (launch) profile cue: the profile the application started
+     * with is displayed BOLD — the appearance / logging / node profile menus'
+     * consistent cue.
+     *
+     * @param runningProfileSupplier  Supplier for the name of the currently running
+     *                                profile.
+     * @param activeProfileSupplier   Supplier for the name of the currently active
+     *                                (applied) profile.
+     * @param unsavedProfilesSupplier Supplier for the set of profile names that
+     *                                 currently carry unsaved changes (may be null
+     *                                 for the plain running / active highlighting).
+     * @param initProfileSupplier     Supplier for the initialized (launch) profile
+     *                                name (may be null for no launch cue).
+     * @return A custom cell renderer.
+     */
+    public static ListCellRenderer<Object> createProfileComboBoxRenderer(Supplier<String> runningProfileSupplier,
+            Supplier<String> activeProfileSupplier, Supplier<Set<String>> unsavedProfilesSupplier,
+            Supplier<String> initProfileSupplier) {
         return new DefaultListCellRenderer() {
             @Override
             public Component getListCellRendererComponent(JList<?> list, Object value, int index,
@@ -1028,8 +1053,12 @@ public class ConfigurationUtils {
                     String active = activeProfileSupplier.get();
                     boolean isRunning = valStr.equals(running);
                     boolean isActive = valStr.equals(active);
+                    // The initialized (launch) profile carries the BOLD cue —
+                    // the appearance / logging / node profile menus' consistent
+                    // rule (the running / active status colors stay as before).
+                    boolean isInit = initProfileSupplier != null && valStr.equals(initProfileSupplier.get());
 
-                    if (isRunning || isActive) {
+                    if (isRunning || isActive || isInit) {
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
                         // The running (applied, green) / active (selected) status
                         // colors must stay visible even while the item is highlighted by
@@ -1922,5 +1951,115 @@ public class ConfigurationUtils {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * When {@code false}, the BOLD init-value cue is disabled everywhere:
+     * no BOLD font style on the closed value display or dropdown items,
+     * no "Init value: X" line in any tooltip, and no init value added to
+     * the dropdown entry list. Set to {@code false} to suppress the entire
+     * init-value feature across all configuration surfaces.
+     */
+    public static boolean SHOW_INIT_CUE = true;
+
+    /**
+     * When {@code false}, the ITALIC default-value cue is disabled everywhere:
+     * no ITALIC font style on the closed value display or dropdown items,
+     * no "Default value: X" line in any tooltip, and no default value added
+     * to the dropdown entry list. Set to {@code false} to suppress the entire
+     * default-value feature across all configuration surfaces.
+     */
+    public static boolean SHOW_DEFAULT_CUE = true;
+
+    /**
+     * The shared 2-state value-state font style bits (the appearance profile
+     * combo's per-row font rule): BOLD for the initialized (saved / launch)
+     * value, ITALIC for the built-in default value, composing to bold-italic.
+     * Respects the {@link #SHOW_INIT_CUE} and {@link #SHOW_DEFAULT_CUE}
+     * feature flags: a disabled cue contributes no style bits.
+     *
+     * @param initialized whether the value equals the initialized (saved) baseline
+     * @param isDefault   whether the value equals the built-in default
+     * @return the derived font style ({@code Font.PLAIN} / BOLD / ITALIC / both)
+     */
+    public static int valueStateStyle(boolean initialized, boolean isDefault) {
+        int style = Font.PLAIN;
+        if (initialized && SHOW_INIT_CUE) {
+            style |= Font.BOLD;
+        }
+        if (isDefault && SHOW_DEFAULT_CUE) {
+            style |= Font.ITALIC;
+        }
+        return style;
+    }
+
+    /**
+     * When sizing a non-editable combo's DISPLAY area the L&F invokes the
+     * renderer with a NULL list (BasicComboBoxUI.getDisplaySize), and this JDK's
+     * DefaultListCellRenderer does not tolerate that (NPE) — a shared throwaway
+     * list stands in.
+     */
+    private static final JList<?> RENDERER_FALLBACK_LIST = new JList<>(new String[0]);
+
+    /**
+     * The shared dropdown renderer of the state-aware value selects (the
+     * appearance profile combo's per-row font rule in its value form): every
+     * popup entry is colored by the state of its OWN value (saved yellow,
+     * unsaved the normal text color) and its font style is re-derived per
+     * entry — BOLD for the initialized (saved) value, ITALIC for the built-in
+     * default, composing to bold-italic — so no derived font leaks between
+     * rows (the popup list's font would otherwise inherit the combo's).
+     *
+     * @param currentValue the supplier of the row's current (editor/selected) value
+     * @param saved        the supplier of the row's saved (initialized) baseline (may return null)
+     * @param defaultValue the supplier of the row's built-in default value (may return null)
+     * @return the state-aware dropdown renderer
+     */
+    public static DefaultListCellRenderer stateAwareDropdownRenderer(
+            Supplier<String> currentValue, Supplier<String> saved, Supplier<String> defaultValue) {
+        return stateAwareDropdownRenderer(currentValue, saved, defaultValue, null);
+    }
+
+    /**
+     * The shared dropdown renderer of the state-aware value selects, with a
+     * session-stable initialized-value supplier: when non-null, the BOLD cue
+     * marks the value the session initialized with (the saved value at open
+     * time) instead of the live saved baseline, so saving later in the session
+     * never moves the cue.
+     *
+     * @param currentValue        the supplier of the row's current (editor/selected) value
+     * @param saved               the supplier of the row's saved (live) baseline (may return null)
+     * @param defaultValue        the supplier of the row's built-in default value (may return null)
+     * @param initializedSupplier the supplier of the session-stable initialized value (nullable ->
+     *                            falls back to the live saved baseline for the BOLD cue)
+     * @return the state-aware dropdown renderer
+     */
+    public static DefaultListCellRenderer stateAwareDropdownRenderer(
+            Supplier<String> currentValue, Supplier<String> saved, Supplier<String> defaultValue,
+            Supplier<String> initializedSupplier) {
+        return new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                    boolean isSelected, boolean cellHasFocus) {
+                Component c = super.getListCellRendererComponent(
+                        list == null ? RENDERER_FALLBACK_LIST : list, value, index, isSelected, cellHasFocus);
+                if (value instanceof String item) {
+                    String savedBaseline = saved.get();
+                    c.setForeground(item.equals(savedBaseline) ? GuiColors.getSaved() : GuiColors.getUnsaved());
+                    Font baseFont = list != null ? list.getFont() : null;
+                    if (baseFont == null) {
+                        baseFont = UIManager.getFont("List.font");
+                    }
+                    if (baseFont != null) {
+                        boolean initialized = initializedSupplier != null
+                                ? item.equals(initializedSupplier.get())
+                                : item.equals(savedBaseline);
+                        c.setFont(baseFont.deriveFont(valueStateStyle(
+                                initialized, item.equals(defaultValue.get()))));
+                    }
+                }
+                return c;
+            }
+        };
     }
 }

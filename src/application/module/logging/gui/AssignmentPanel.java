@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -150,10 +151,11 @@ public class AssignmentPanel extends JPanel {
         };
         table = new JTable(model);
         // Rows with a pending (unsaved) change are marked with the unsaved star
-        // + palette color on the "Node profile" cell (the row's identity — the
-        // same convention the node configuration panel uses). The star is
-        // DISPLAY-ONLY (applied by the renderer): the model values stay clean,
-        // because the CRUD actions read them back by name.
+        // on the "Node profile" cell (the row's identity — the same SIGN the
+        // node configuration panel uses; the text itself keeps the reference
+        // assignments look with no state coloring). The star is DISPLAY-ONLY
+        // (applied by the renderer): the model values stay clean, because the
+        // CRUD actions read them back by name.
         table.getColumn(COL_NODE_PROFILE).setCellRenderer(new NodeProfileCellRenderer());
         // The assignment column paints the (default) sentinel italic (SSOT).
         table.getColumn(COL_LOGGING_PROFILE).setCellRenderer(new AssignmentValueCellRenderer());
@@ -168,7 +170,7 @@ public class AssignmentPanel extends JPanel {
 
         JScrollPane scroll = new JScrollPane(table);
         scroll.setBorder(BorderFactory.createTitledBorder(
-                "Logging profile assignments for module '" + moduleId + "'"));
+                "Logging profile assignments"));
 
         JButton deleteBtn = new JButton("Delete selected");
         deleteBtn.setToolTipText("Remove the logging-profile association of the selected node profile");
@@ -382,6 +384,41 @@ public class AssignmentPanel extends JPanel {
         }
     }
 
+    /**
+     * The reference (database/SQLite assignments tab) cell look, applied by
+     * both column renderers: the plain {@code Table.foreground} text (NO state
+     * coloring) or the table's selection pair, and non-opaque UNLESS selected,
+     * so the band (hover or click selection) is painted by the renderer's own
+     * background. That is what makes both assignments tabs render identically
+     * in every hover/selection state — the standard LAF paint path (this
+     * panel) and the custom one (the reference panel) both hand the cell to
+     * the component, and JDK 25's {@code BasicTableUI.paintCell} paints no
+     * selection background of its own (verified: it only delegates to
+     * {@code CellRendererPane.paintComponent}); the band must therefore come
+     * from an opaque renderer, exactly as
+     * {@code SQLiteDatabaseAssignmentPanel.ProfileCellRenderer} does it.
+     *
+     * @param t          the table (the source of the fg/bg pair)
+     * @param isSelected whether the cell is selected
+     * @param cell       the renderer component to configure
+     */
+    private static void applyReferenceCellLook(JTable t, boolean isSelected, JComponent cell) {
+        if (isSelected) {
+            cell.setForeground(t.getSelectionForeground());
+            cell.setBackground(t.getSelectionBackground());
+        } else {
+            cell.setForeground(t.getForeground());
+            cell.setBackground(t.getBackground());
+        }
+        cell.setOpaque(isSelected);
+    }
+
+    /**
+     * The "Node profile" column renderer: the reference (database/SQLite
+     * assignments) look — no state coloring on the text (the plain table
+     * foreground), and the only state cue is the trailing {@code " *"} star on
+     * unsaved rows (a text SIGN, not a color).
+     */
     private class NodeProfileCellRenderer extends DefaultTableCellRenderer {
         @Override
         public Component getTableCellRendererComponent(JTable t, Object value,
@@ -390,20 +427,17 @@ public class AssignmentPanel extends JPanel {
             boolean unsaved = !isSelected && isRowUnsaved(row);
             String text = value == null ? "" : value.toString();
             setText(unsaved ? text + " *" : text);
-            // The node configuration panel's semantics: a row that matches
-            // the loaded (baseline) value is APPLIED (green); a row with a
-            // pending change is UNSAVED (unsaved color + the star).
-            setForeground(isSelected
-                    ? t.getSelectionForeground()
-                    : (unsaved ? GuiColors.getUnsaved() : GuiColors.getApplied()));
+            applyReferenceCellLook(t, isSelected, this);
             return this;
         }
     }
 
     /**
-     * The "Logging profile" column renderer: the built-in {@code (default)}
-     * sentinel reads italic (the appearance / combo convention), straight from
-     * the SSOT name; every other value stays plain.
+     * The "Logging profile" column renderer: the reference look (the plain
+     * table foreground — no state coloring — and the band via the renderer's
+     * own background); the built-in {@code (default)} sentinel reads italic
+     * (the appearance / combo convention), straight from the SSOT name; every
+     * other value stays plain.
      */
     private class AssignmentValueCellRenderer extends DefaultTableCellRenderer {
         @Override
@@ -414,6 +448,7 @@ public class AssignmentPanel extends JPanel {
             setFont(text.equals(DEFAULT)
                     ? getFont().deriveFont(Font.ITALIC)
                     : getFont().deriveFont(Font.PLAIN));
+            applyReferenceCellLook(t, isSelected, this);
             return this;
         }
     }

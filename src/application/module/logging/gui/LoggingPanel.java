@@ -95,11 +95,14 @@ public class LoggingPanel extends JPanel {
      * <p>
      * The profile panels run in the two-state module mode (see
      * {@link ModuleLoggingProfilePanel}): a module logging profile is a definition
-     * only — it has no Apply concept, no applied state and no init state, so the
-     * rows carry only the Unsaved / Saved states. The node profile logging tab
-     * ({@code NodeLoggingPanel}) and the system tab ({@link SystemLoggingPanel})
-     * are separate, full-state panels and keep their own four-state value model
-     * (runtime no-restart Apply + check-icon assignment).
+     * only — it has no Apply concept, no applied state, and its rows carry only the
+     * Unsaved / Saved states (no init <i>state</i>; the "Show values" filter keeps
+     * just those two). The row's initialized value is nonetheless surfaced as a
+     * visual cue: the row tooltip shows it as "Init value" and the value is bolded
+     * while it matches. The node profile logging tab ({@code NodeLoggingPanel}) and
+     * the system tab ({@link SystemLoggingPanel}) are separate, full-state panels and
+     * keep their own four-state value model (runtime no-restart Apply + check-icon
+     * assignment).
      *
      * @param provider the module's logging provider
      * @return the composite tab component

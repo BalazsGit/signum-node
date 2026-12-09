@@ -28,6 +28,7 @@ import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.ComboSearchHighlightRenderer;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.SessionValueInitialization;
 import application.utils.gui.DialogUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
@@ -80,6 +81,8 @@ import java.util.stream.Collectors;
 public class NodeConfigurationPanel extends JPanel {
 
     private NodeProfile savedProfile;
+    /** Session-stable, per-profile initialized-value snapshot (the BOLD value cue). */
+    private final SessionValueInitialization sessionInit = new SessionValueInitialization();
     /** Values accepted by this editor session; distinct from the wizard's accepted-value baseline. */
     private NodeProfile editorProfile;
     private NodeProfile appliedProfile;
@@ -1418,6 +1421,14 @@ public class NodeConfigurationPanel extends JPanel {
      * stop matching once it is edited away).
      */
     private void addPropertyRow(PropertyRow row) {
+        if (!wizardMode && row.input != null) {
+            // Non-wizard: keep a usable minimum width on the row input so
+            // narrowing the window overflows the viewport and surfaces the
+            // horizontal scrollbar (the MigLayout column stays shrink-friendly;
+            // a 'wmin' column constraint would break the lazy row build).
+            java.awt.Dimension min = row.input.getMinimumSize();
+            row.input.setMinimumSize(new java.awt.Dimension(Math.max(min.width, 120), min.height));
+        }
         allPropertyRows.add(row);
         // Save the parts' child indices so the row can be re-inserted at its
         // original position when the search view is dismissed. (The reduced
@@ -3135,7 +3146,10 @@ public class NodeConfigurationPanel extends JPanel {
                 "A node configuration profile is a set of settings for one node profile. The selected profile "
                         + "is edited here; Save writes changes to its configuration file, while Apply selects "
                         + "it for the node and restarts it when required. Use the toolbar to manage profiles.");
-        HelpDialog.addToolbarActions(content,
+        // The two big sections sit in side-by-side tabs to keep the dialog short; the
+        // "Profile links and files" note stays below the tabs.
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
                 "Opens the dialog to launch the setup wizard (guided database/connection/node setup) "
                         + "or to create a new empty profile pre-filled with the application default "
@@ -3165,7 +3179,35 @@ public class NodeConfigurationPanel extends JPanel {
                 new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
                 "Permanently deletes the selected profile — its node is stopped (if running, and "
                         + "not restarted), the profile settings are removed (optionally its SQLite "
-                        + "database data) and its tab is closed."));
+                        + "database data) and its tab is closed.")));
+        JComponent markings = HelpDialog.tabContent();
+        HelpDialog.addSubsection(markings, "Color descriptions");
+        JLabel appliedSquare = new JLabel("■");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        markings.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The value the running node is applying (applied)."));
+        HelpDialog.addRowGap(markings);
+        JLabel savedSquare = new JLabel("■");
+        savedSquare.setForeground(GuiColors.getSaved());
+        markings.add(HelpDialog.cueRow(savedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The value saved in the profile file (initialized)."));
+        HelpDialog.addRowGap(markings);
+        JLabel unsavedSquare = new JLabel("■");
+        unsavedSquare.setForeground(GuiColors.getUnsaved());
+        markings.add(HelpDialog.cueRow(unsavedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "A value differing from the saved one (unsaved)."));
+        HelpDialog.addSubsection(markings, "Text types");
+        markings.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH, "The initialized (saved) value."));
+        HelpDialog.addRowGap(markings);
+        markings.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH, "The built-in default value."));
+        HelpDialog.addRowGap(markings);
+        markings.add(HelpDialog.cueRow(new JLabel("*"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH, "A marker of unsaved changes."));
+        tabs.addTab("Value markings", markings);
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addSection(content, "Profile links and files");
         content.add(HelpDialog.paragraph(
                 "The <b>database</b> profile link is managed on the Database tab's \"Linked "
@@ -3532,7 +3574,9 @@ public class NodeConfigurationPanel extends JPanel {
         }
         // Non-wizard: 3 explicit columns.
         // Column 1 (labels): ABSOLUTE width 380, never shrinks (shrink 0).
-        // Column 2 (inputs): grows and absorbs ALL shrink (shrink 100).
+        // Column 2 (inputs): grows and absorbs the shrink; the row inputs carry
+        // a component-level minimum width (see addPropertyRow) so narrowing the
+        // window overflows and surfaces the horizontal scrollbar.
         // Column 3 (help buttons): content-sized.
         // capPreferredToMin=true so the panel's preferred width equals its
         // minimum — when the JViewport stops tracking the viewport width
@@ -3621,8 +3665,8 @@ public class NodeConfigurationPanel extends JPanel {
             }
         }
         // Non-wizard (console) mode: the default AS_NEEDED policy is fine —
-        // the row inputs use 'growx, shrink, wmin 0' so they always compress
-        // to fit the viewport and the content never overflows horizontally.
+        // the row inputs compress down to their wmin and then overflow, so
+        // narrowing the window surfaces the horizontal scrollbar.
         return scrollPane;
     }
 
@@ -4229,6 +4273,23 @@ public class NodeConfigurationPanel extends JPanel {
             for (String baseline : propertyDropdownBaselines(prop, current, saved, applied)) {
                 items.add(baseline);
             }
+            // Include the session-initialized value (BOLD cue) and the built-in
+            // default (ITALIC cue) as selectable entries, so the user can pick
+            // them directly from the dropdown — the same baselines the font
+            // style marks on the closed value display. Each is gated by its
+            // feature flag: a disabled cue contributes no dropdown entry.
+            if (ConfigurationUtils.SHOW_INIT_CUE) {
+                String initValue = sessionInit.initializedValue(loadedProfileName, prop.getName());
+                if (initValue != null && !initValue.isBlank()) {
+                    items.add(initValue);
+                }
+            }
+            if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+                String defaultValue = getSafeDefault(prop);
+                if (defaultValue != null && !defaultValue.isBlank()) {
+                    items.add(defaultValue);
+                }
+            }
             // Every editor / model touch below is PROGRAMMATIC, so it runs
             // flagged: the restore fires document events (and the pre-swap
             // selection can fire the combo's action), and neither may schedule
@@ -4278,6 +4339,17 @@ public class NodeConfigurationPanel extends JPanel {
      * row's label/input itself), an applied baseline green only when it is
      * also saved (otherwise gray unsaved-applied), a saved baseline yellow,
      * everything else normal text color.
+     * <p>
+     * Every entry's TOOLTIP carries the same baseline lines the closed
+     * editor and the logging profile panels' dropdowns show (their
+     * {@code valueTooltip}): "Default value: X" when the entry equals the
+     * built-in default, "Init value: X" when it equals the session-initialized
+     * value — each gated by its feature flag — followed by the entry's own
+     * state ("Status: ..."). Both hover paths (the popup list's
+     * {@link ComboBoxItemToolTips} supplier and the rendered cell) build it
+     * with the shared {@link #buildValueTooltip}, so the closed display and
+     * the open dropdown never disagree.
+     * </p>
      */
     /**
      * When sizing a non-editable combo's DISPLAY area the L&F invokes the
@@ -4308,7 +4380,12 @@ public class NodeConfigurationPanel extends JPanel {
                         }
                         saved = propertyValueForEditing(prop, saved);
                         applied = propertyValueForEditing(prop, applied);
-                        return propertyItemStatus(prop, text, currentValue.get(), saved, applied).tooltip();
+                        // The shared value tooltip (the closed editor and the
+                        // logging panels' dropdown use the same recipe): the
+                        // Default / Init baseline lines when this entry equals
+                        // those baselines, then the entry's own state.
+                        return buildValueTooltip(prop.getName(), text, getSafeDefault(prop),
+                                propertyItemStatus(prop, text, currentValue.get(), saved, applied));
                     });
                 }
                 Component c = super.getListCellRendererComponent(
@@ -4322,10 +4399,32 @@ public class NodeConfigurationPanel extends JPanel {
                         applied = getSafeDefault(prop);
                     saved = propertyValueForEditing(prop, saved);
                     applied = propertyValueForEditing(prop, applied);
+                    // Session-stable initialized cue: the saved value at the
+                    // profile's first render (open time) is captured once per
+                    // profile+key and never moves during the session.
+                    sessionInit.capture(loadedProfileName, prop.getName(), saved);
                     ValueStatus status = propertyItemStatus(
                             prop, (String) value, currentValue.get(), saved, applied);
                     c.setForeground(status.color());
-                    ((JComponent) c).setToolTipText(status.tooltip());
+                    // The per-entry font style cue (the appearance profile
+                    // combo's rule): BOLD for the initialized value,
+                    // ITALIC for the built-in default — derived per row so no
+                    // derived font leaks between the popup rows.
+                    java.awt.Font baseFont = list != null ? list.getFont() : null;
+                    if (baseFont == null) {
+                        baseFont = javax.swing.UIManager.getFont("List.font");
+                    }
+                    if (baseFont != null) {
+                        ((JComponent) c).setFont(baseFont.deriveFont(ConfigurationUtils.valueStateStyle(
+                                sessionInit.isInitialized(loadedProfileName, prop.getName(), (String) value),
+                                ((String) value).equals(getSafeDefault(prop)))));
+                    }
+                    // The entry's tooltip (the rendered-cell path — the popup
+                    // list's hover goes through the ComboBoxItemToolTips
+                    // supplier above): the shared value tooltip with the
+                    // Default / Init baseline lines plus the entry's state.
+                    ((JComponent) c).setToolTipText(
+                            buildValueTooltip(prop.getName(), (String) value, getSafeDefault(prop), status));
                 }
                 return c;
             }
@@ -5286,7 +5385,7 @@ public class NodeConfigurationPanel extends JPanel {
                 ? valueStatus(comp instanceof JCheckBox, value, savedValue, applied)
                 : propertyValueStatus(prop, value, savedValue, applied);
         Color color = status.color();
-        String tooltip = status.tooltip();
+        String tooltip = buildValueTooltip(propName, value, defaultValue, status);
         // The state-aware select's dropdown follows the state: rebuild its
         // selectable baseline entries (saved / applied) after every
         // re-resolution so they can never disagree with the row color.
@@ -5314,6 +5413,10 @@ public class NodeConfigurationPanel extends JPanel {
                 isDirty = !value.equals(savedValue);
             }
             row.label.setText(isDirty ? row.labelText + " *" : row.labelText);
+            // The label tooltip: the property key, the init value, the default
+            // value, and the row's state — the same content the logging profile
+            // panels' label tooltip shows (unsavedTooltip).
+            row.label.setToolTipText(buildLabelTooltip(propName, defaultValue, status));
         }
 
         target.setForeground(color);
@@ -5325,10 +5428,122 @@ public class NodeConfigurationPanel extends JPanel {
             if (currentEditorText != null) {
                 currentEditorText.setForeground(color);
                 currentEditorText.setToolTipText(tooltip);
+                // BOLD/ITALIC cue on the collapsed (closed) editor text: the
+                // BOLD marks the session-initialized value, the ITALIC marks the
+                // built-in default — the same per-value rule the dropdown
+                // (stateAwareItemRenderer) and the logging panels apply.
+                // deriveFont(style) REPLACES the style bits, so a value that
+                // loses its cue reverts to plain on every restyle; the font is
+                // set only when a cue is active or a stale style must be
+                // cleared — rows without a cue never touch the font at all.
+                boolean isInit = sessionInit.isInitialized(loadedProfileName, propName, value);
+                boolean isDefault = defaultValue != null && !defaultValue.isBlank()
+                        && value != null && value.equals(defaultValue);
+                int valueStyle = ConfigurationUtils.valueStateStyle(isInit, isDefault);
+                if (valueStyle != 0 || currentEditorText.getFont().getStyle() != Font.PLAIN) {
+                    currentEditorText.setFont(currentEditorText.getFont().deriveFont(valueStyle));
+                }
+            }
+        } else if (comp instanceof JComboBox<?> comboBox) {
+            // Non-editable combo: the closed value is painted with the combo's
+            // own font (FlatLaf's paintCurrentValue copies it onto the value
+            // cell), so the BOLD/ITALIC cue is applied to the combo's font —
+            // the L&F default as base, so a stale style never leaks across an
+            // L&F change.
+            boolean isInit = sessionInit.isInitialized(loadedProfileName, propName, value);
+            boolean isDefault = defaultValue != null && !defaultValue.isBlank()
+                    && value != null && value.equals(defaultValue);
+            int valueStyle = ConfigurationUtils.valueStateStyle(isInit, isDefault);
+            if (valueStyle != 0 || comboBox.getFont().getStyle() != Font.PLAIN) {
+                Font comboBase = UIManager.getFont("ComboBox.font");
+                if (comboBase == null) {
+                    comboBase = comboBox.getFont();
+                }
+                comboBox.setFont(comboBase.deriveFont(valueStyle));
+            }
+            if (target != comp) {
+                target.setToolTipText(tooltip);
             }
         } else if (target != comp) {
             target.setToolTipText(tooltip);
         }
+    }
+
+    /**
+     * Builds the value tooltip shared by the row's editor / combo (the closed
+     * display) and its dropdown entries (the {@code stateAwareItemRenderer}
+     * cells and their {@code ComboBoxItemToolTips} supplier): when the
+     * described value matches the built-in default it lists "Default value: X",
+     * when it matches the session-initialized value it lists "Init value: X"
+     * (each gated by its feature flag), and always ends with the value's state
+     * ("Status: ...") — the same content and order the logging profile
+     * panels' {@code valueTooltip} uses. The initialized value is read from
+     * the session-stable snapshot ({@link SessionValueInitialization}); the
+     * default is the panel's per-property L0 default (the {@code defaultValue}
+     * parameter; for dropdown entries {@link #getSafeDefault(Prop)}).
+     *
+     * @param propName     the property name (the key into the session snapshot)
+     * @param value        the value being described (the current editor value
+     *                     or one dropdown entry)
+     * @param defaultValue the built-in default for this property (may be null)
+     * @param status       the described value's resolved {@link ValueStatus}
+     * @return the HTML tooltip string
+     */
+    private String buildValueTooltip(String propName, String value, String defaultValue, ValueStatus status) {
+        StringBuilder sb = new StringBuilder("<html>");
+        boolean first = true;
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE && value != null && defaultValue != null
+                && !defaultValue.isBlank() && value.equals(defaultValue)) {
+            sb.append("Default value: ").append(defaultValue);
+            first = false;
+        }
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String initValue = sessionInit.initializedValue(loadedProfileName, propName);
+            if (value != null && initValue != null && !initValue.isBlank() && value.equals(initValue)) {
+                if (!first)
+                    sb.append("<br>");
+                sb.append("Init value: ").append(initValue);
+                first = false;
+            }
+        }
+        if (status != null) {
+            if (!first)
+                sb.append("<br>");
+            sb.append(status.tooltip());
+        }
+        return sb.append("</html>").toString();
+    }
+
+    /**
+     * Builds the label tooltip shown on the row's key label (the property name
+     * on the left): the property key, the init value, the default value, and
+     * the row's state — the same content order the logging profile panels'
+     * {@code unsavedTooltip} uses. Unlike the value tooltip (which is
+     * conditional on the current value matching the baselines), the label
+     * tooltip always lists both baselines when they exist, so the user can
+     * see the reference values regardless of the current editor content.
+     *
+     * @param propName     the property name (the key into the session snapshot)
+     * @param defaultValue the built-in default for this property (may be null)
+     * @param status       the row's resolved {@link ValueStatus}
+     * @return the HTML tooltip string
+     */
+    private String buildLabelTooltip(String propName, String defaultValue, ValueStatus status) {
+        StringBuilder sb = new StringBuilder("<html>");
+        sb.append(propName);
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String initValue = sessionInit.initializedValue(loadedProfileName, propName);
+            if (initValue != null && !initValue.isBlank()) {
+                sb.append("<br>Init value: ").append(initValue);
+            }
+        }
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE && defaultValue != null && !defaultValue.isBlank()) {
+            sb.append("<br>Default value: ").append(defaultValue);
+        }
+        if (status != null) {
+            sb.append("<br>Status: ").append(status.displayName());
+        }
+        return sb.append("</html>").toString();
     }
 
     /**
@@ -5516,8 +5731,8 @@ public class NodeConfigurationPanel extends JPanel {
                         + "<br>Ensure this port is not blocked by firewalls if you intend to access the node from other devices.");
 
         helpTexts.put(Props.API_LISTEN.getName(),
-                "The API listener binds to a single interface IP address or hostname; "
-                        + "multiple interfaces are not supported."
+                "The API listener binds to a single interface IP address or hostname. "
+                        + "Multiple interfaces are not supported."
                         + "<br><br><b>Examples:</b>"
                         + "<ul>"
                         + "<li>0.0.0.0: Listen on all IPv4 interfaces.</li>"
@@ -5760,8 +5975,8 @@ public class NodeConfigurationPanel extends JPanel {
                         + "<br>This port must be open and forwarded to allow other peers to connect to your node.");
 
         helpTexts.put(Props.P2P_LISTEN.getName(),
-                "The P2P listener binds to a single interface IP address or hostname; "
-                        + "multiple interfaces are not supported."
+                "The P2P listener binds to a single interface IP address or hostname. "
+                        + "Multiple interfaces are not supported."
                         + "<br><br><b>Examples:</b>"
                         + "<ul>"
                         + "<li>0.0.0.0: Listen on all IPv4 interfaces.</li>"

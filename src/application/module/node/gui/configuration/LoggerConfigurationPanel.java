@@ -24,6 +24,7 @@ import java.io.FileInputStream;
 
 import application.utils.config.ReservedNames;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.SessionValueInitialization;
 import application.utils.gui.DialogUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
@@ -96,7 +97,11 @@ public class LoggerConfigurationPanel extends JPanel {
     private JPanel contentContainer;
     private String runningProfileName;
     private String activeProfileName;
+    /** The initialized (launch) profile name — the BOLD cue in the profile menu. */
+    private String initialProfileName;
     private String loadedProfileName;
+    /** Session-stable, per-profile initialized-value snapshot (the BOLD value cue). */
+    private final SessionValueInitialization sessionInit = new SessionValueInitialization();
     private boolean isProgrammaticChange = false;
     private JCheckBox linkToNodeCheck;
     private final Consumer<String> onLinkAction;
@@ -118,6 +123,9 @@ public class LoggerConfigurationPanel extends JPanel {
         // Determine the currently applied profile name from metadata once at startup
         this.runningProfileName = Signum.LOGGING_PROPERTIES_NAME;
         this.activeProfileName = this.runningProfileName;
+        if (initialProfileName == null) {
+            initialProfileName = this.runningProfileName;
+        }
         this.loadedProfileName = this.runningProfileName;
 
         this.propertiesFile = getPropertiesPath(this.loadedProfileName);
@@ -165,7 +173,8 @@ public class LoggerConfigurationPanel extends JPanel {
         profilePanel.add(profileComboBox);
 
         profileComboBox.setRenderer(
-                ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName, () -> activeProfileName));
+                ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName, () -> activeProfileName,
+                        null, () -> initialProfileName));
 
         newProfileBtn = new JButton("New Default Profile");
         newProfileBtn.setToolTipText("Create a new profile initialized with application defaults");
@@ -1289,10 +1298,31 @@ public class LoggerConfigurationPanel extends JPanel {
         }
     }
 
+    /**
+     * The per-entry font style cue (the appearance profile combo's rule): BOLD
+     * for the initialized (saved) value, ITALIC for the built-in default value,
+     * composing to bold-italic — derived per row so no derived font leaks
+     * between the popup rows.
+     */
+    private static void applyValueStateFont(Component c, JList<?> list, boolean initialized,
+            boolean isDefault) {
+        java.awt.Font baseFont = list != null ? list.getFont() : null;
+        if (baseFont == null) {
+            baseFont = javax.swing.UIManager.getFont("List.font");
+        }
+        if (baseFont != null) {
+            ((JComponent) c)
+                    .setFont(baseFont.deriveFont(ConfigurationUtils.valueStateStyle(initialized, isDefault)));
+        }
+    }
+
     private void showProfileHelp() {
         JPanel content = HelpDialog.profileContent("Logger Configuration Profiles",
                 "Profiles let you maintain separate sets of logging configuration.");
-        HelpDialog.addToolbarActions(content,
+        // The two big sections sit in side-by-side tabs to keep the dialog short; the
+        // storage note stays below the tabs.
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Default Profile",
                         "Creates a profile initialized with application defaults."),
                 new HelpDialog.ActionItem(saveProfileBtn.getIcon(), "Save Profile",
@@ -1308,7 +1338,35 @@ public class LoggerConfigurationPanel extends JPanel {
                 new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Reload Profile",
                         "Reloads the selected profile from disk and discards unsaved edits."),
                 new HelpDialog.ActionItem(refreshProfilesBtn.getIcon(), "Refresh Profiles",
-                        "Synchronizes the profile list with the files available on disk."));
+                        "Synchronizes the profile list with the files available on disk.")));
+        JComponent markings = HelpDialog.tabContent();
+        HelpDialog.addSubsection(markings, "Color descriptions");
+        JLabel appliedSquare = new JLabel("■");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        markings.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The value the running node is applying (applied)."));
+        HelpDialog.addRowGap(markings);
+        JLabel savedSquare = new JLabel("■");
+        savedSquare.setForeground(GuiColors.getSaved());
+        markings.add(HelpDialog.cueRow(savedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The value saved in the profile file (initialized)."));
+        HelpDialog.addRowGap(markings);
+        JLabel unsavedSquare = new JLabel("■");
+        unsavedSquare.setForeground(GuiColors.getUnsaved());
+        markings.add(HelpDialog.cueRow(unsavedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "A value differing from the saved one (unsaved)."));
+        HelpDialog.addSubsection(markings, "Text types");
+        markings.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH, "The initialized (saved) value."));
+        HelpDialog.addRowGap(markings);
+        markings.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH, "The built-in default value."));
+        HelpDialog.addRowGap(markings);
+        markings.add(HelpDialog.cueRow(new JLabel("*"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH, "A marker of unsaved changes."));
+        tabs.addTab("Value markings", markings);
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "Profiles are stored as <b>.properties</b> files in the logging configuration directory."));
@@ -1368,6 +1426,13 @@ public class LoggerConfigurationPanel extends JPanel {
                     } else {
                         c.setForeground(GuiColors.getUnsaved());
                     }
+                    // Session-stable initialized cue: the saved value at the
+                    // profile's first render (open time) is captured once per
+                    // profile+key and never moves during the session.
+                    sessionInit.capture(loadedProfileName, propertyKey, savedVal);
+                    applyValueStateFont(c, list,
+                            sessionInit.isInitialized(loadedProfileName, propertyKey, valStr),
+                            valStr.equals(defaultValue));
                     return c;
                 }
             });
@@ -1583,6 +1648,13 @@ public class LoggerConfigurationPanel extends JPanel {
                 } else {
                     c.setForeground(GuiColors.getUnsaved());
                 }
+                // Session-stable initialized cue: the saved value at the
+                // profile's first render (open time) is captured once per
+                // profile+key and never moves during the session.
+                sessionInit.capture(loadedProfileName, propertyKey, savedVal);
+                applyValueStateFont(c, list,
+                        sessionInit.isInitialized(loadedProfileName, propertyKey, valStr),
+                        valStr.equals(defaultValue));
                 return c;
             }
         });

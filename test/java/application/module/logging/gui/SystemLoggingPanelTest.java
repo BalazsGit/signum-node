@@ -425,7 +425,7 @@ class SystemLoggingPanelTest {
             assertEquals(GuiColors.getUnsaved(), label.getForeground(),
                     "the row label reads unsaved (white); color=" + label.getForeground());
             assertFalse(field.getFont().isItalic(), "the stale italic cue is cleared; font=" + field.getFont());
-            assertFalse(field.getFont().isBold(), "15002 is not the app-startup value; font=" + field.getFont());
+            assertFalse(field.getFont().isBold(), "15002 is not this profile's initialized value; font=" + field.getFont());
         } finally {
             restoreSystemAppliedMarker(previous);
             deleteSystemProfileQuietly(profile);
@@ -839,7 +839,7 @@ class SystemLoggingPanelTest {
     }
 
     @Test
-    @DisplayName("the editable value combo's dropdown offers the saved, applied, L0 default and app-startup values (styled by their cue)")
+    @DisplayName("the editable value combo's dropdown offers the saved, applied and L0 default values (styled by the per-profile cue)")
     void valueDropdownOffersBaselineAndCueValues() throws Exception {
         LoggingProfileRepository repo = new LoggingProfileRepository();
         String startup = "sys-dl-startup-" + System.nanoTime();
@@ -864,20 +864,24 @@ class SystemLoggingPanelTest {
             assertTrue(items.contains("1500"),
                     "the saved/current (and L0 default) value is in the dropdown; items=" + items);
             assertTrue(items.contains("1200"),
-                    "the applied + app-startup value is in the dropdown; items=" + items);
-            // Every dropdown entry is styled by its OWN cue: 1500 (the L0 default)
-            // is italic, 1200 (the value the app loaded with at startup) is bold.
+                    "the applied baseline (the startup profile's value) is in the dropdown; items=" + items);
+            // The value cue (bold = this profile's OWN initialized value, italic =
+            // the L0 default) is per-profile, not one app-startup snapshot: with the
+            // OTHER profile (1500) open, 1500 is both the L0 default and this
+            // profile's own initialized value -> bold + italic. 1200 is the applied
+            // baseline of a DIFFERENT (startup) profile: neither this profile's
+            // initialized value nor the L0 default -> no value cue.
+            assertEquals(Font.BOLD | Font.ITALIC, panel.valueEntryStyle("console.maxLines", "1500"),
+                    "1500 (the L0 default and this profile's own initialized value) reads bold + italic");
+            assertEquals(Font.PLAIN, panel.valueEntryStyle("console.maxLines", "1200"),
+                    "1200 (the applied baseline of the other startup profile) carries no value cue");
+            // The cue is painted onto the dropdown cell (1500 keeps bold + italic).
             @SuppressWarnings("unchecked")
             javax.swing.ListCellRenderer<String> renderer = (javax.swing.ListCellRenderer<String>) combo.getRenderer();
             javax.swing.JList<String> list = new javax.swing.JList<>();
             JLabel defaultCell = (JLabel) renderer.getListCellRendererComponent(list, "1500", -1, false, false);
-            assertTrue(defaultCell.getFont().isItalic(),
-                    "the L0 default value reads italic in the dropdown; font=" + defaultCell.getFont());
-            assertFalse(defaultCell.getFont().isBold(), "the L0 default value is not the startup value here");
-            JLabel startupCell = (JLabel) renderer.getListCellRendererComponent(list, "1200", -1, false, false);
-            assertTrue(startupCell.getFont().isBold(),
-                    "the app-startup value reads bold in the dropdown; font=" + startupCell.getFont());
-            assertFalse(startupCell.getFont().isItalic(), "the app-startup value is not the L0 default here");
+            assertTrue(defaultCell.getFont().isBold() && defaultCell.getFont().isItalic(),
+                    "the L0 default / this profile's initialized value paints bold + italic in the dropdown; font=" + defaultCell.getFont());
         } finally {
             restoreSystemAppliedMarker(previous);
             deleteSystemProfileQuietly(startup);

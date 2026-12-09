@@ -110,6 +110,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private String loadedProfileName;
     private String runningProfileName = "";
     private String activeProfileName = "";
+    /** The initialized (launch) profile name — the BOLD cue in the profile menu. */
+    private String initialProfileName;
     private JComboBox<String> majorVersionCombo;
     private JComboBox<String> minorVersionCombo;
     private JComboBox<String> patchVersionCombo;
@@ -310,6 +312,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         this.runningProfileName = lastProfileName;
         this.activeProfileName = lastProfileName;
+        if (initialProfileName == null) {
+            initialProfileName = lastProfileName;
+        }
 
         this.currentProfile = new PostgresProfile(null);
 
@@ -365,7 +370,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         updateProfileButtonsUI();
 
         profileComboBox.setRenderer(
-                ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName, () -> activeProfileName));
+                ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName, () -> activeProfileName,
+                        null, () -> initialProfileName));
         profileComboBox.addActionListener(e -> {
             if (isInitialized)
                 loadProfileInternal((String) profileComboBox.getSelectedItem());

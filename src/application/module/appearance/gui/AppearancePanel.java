@@ -2256,9 +2256,12 @@ public class AppearancePanel extends JPanel {
     JPanel buildProfileHelpContent() {
         JPanel help = HelpDialog.profileContent("Look and Feel Profiles",
                 "Appearance profiles save and load themes, fonts and color settings.");
-        // Keep this list in the same order as the icon toolbar, and use each
-        // button's installed glyph so the help cannot drift from the UI.
-        HelpDialog.addToolbarActions(help,
+        // Keep the action list in the same order as the icon toolbar, and use each
+        // button's installed glyph so the help cannot drift from the UI. The two big
+        // sections sit in side-by-side tabs to keep the dialog short; the storage note
+        // stays below the tabs.
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
                         "Creates a new profile from the application's default appearance."),
                 new HelpDialog.ActionItem(copyProfileBtn.getIcon(), "Copy Configuration",
@@ -2276,12 +2279,14 @@ public class AppearancePanel extends JPanel {
                 new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Refresh",
                         "Re-reads the profiles and the selected profile from disk."),
                 new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
-                        "Permanently deletes the selected profile."));
-        addProfileHelpReadingCues(help);
+                        "Permanently deletes the selected profile.")));
+        tabs.addTab("Reading the profile list", addProfileHelpReadingCues());
+        HelpDialog.addGap(help, 20);
+        help.add(tabs);
         HelpDialog.addGap(help, 12);
         help.add(HelpDialog.paragraph(
                 "Profiles are stored as <b>.properties</b> files in <b>conf/appearance/profiles/</b>."));
-        return (JPanel) help;
+        return help;
     }
 
     /**
@@ -2297,39 +2302,40 @@ public class AppearancePanel extends JPanel {
      * trailing-asterisk (unsaved changes) samples.</li>
      * </ul>
      */
-    private void addProfileHelpReadingCues(JComponent help) {
-        HelpDialog.addSection(help, "Reading the profile list");
+    private JPanel addProfileHelpReadingCues() {
+        JPanel help = HelpDialog.tabContent();
         HelpDialog.addSubsection(help, "Color descriptions");
         JLabel selectedSquare = new JLabel("\u25A0");
         selectedSquare.setForeground(GuiColors.getSelected());
         help.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile selected in the editor, but not currently applied."));
+                "The profile selected in the editor, but not currently applied."));
         HelpDialog.addRowGap(help);
         JLabel appliedSquare = new JLabel("\u25A0");
         appliedSquare.setForeground(GuiColors.getApplied());
         help.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile currently applied to the application."));
+                "The profile currently applied to the application."));
 
         HelpDialog.addSubsection(help, "Sign descriptions");
         help.add(HelpDialog.cueRow(new JLabel(IconFontSwing.buildIcon(FontAwesome.CIRCLE_O,
                 GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())),
                 HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the L&F appearance profile is not assigned to the application."));
+                "The L&F appearance profile is not assigned to the application."));
         HelpDialog.addRowGap(help);
         help.add(HelpDialog.cueRow(new JLabel(IconFontSwing.buildIcon(FontAwesome.CHECK_CIRCLE,
                 GuiConstants.getHelpIconSize(), GuiColors.getApplied())),
                 HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the L&F appearance profile is assigned to the application."));
+                "The L&F appearance profile is assigned to the application."));
 
         HelpDialog.addSubsection(help, "Text types");
         help.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the initially loaded profile."));
+                "The initially loaded profile."));
         HelpDialog.addRowGap(help);
         help.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the " + DEFAULT_PROFILE_NAME_HTML + " profile."));
+                "The " + DEFAULT_PROFILE_NAME_HTML + " profile."));
         HelpDialog.addRowGap(help);
         help.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; a marker of unsaved changes."));
+                "A marker of unsaved changes."));
+        return help;
     }
 
     public void deleteProfile(String profileName) {

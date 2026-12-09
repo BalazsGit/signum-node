@@ -1456,35 +1456,38 @@ class AppearancePanelTest {
                     "a label starts with a raw, un-rendered tag: " + t);
         }
 
-        // The section headings use the L&F's NORMAL text color, not the gray help accent.
-        JLabel colorHeading = null;
+        // The two big sections now sit in side-by-side tabs (to keep the dialog short);
+        // the storage note stays below the tabs. Verify the tabbed structure.
+        javax.swing.JTabbedPane tabs = null;
         for (Component c : content.getComponents()) {
-            if (c instanceof JLabel l && l.getText() != null && l.getText().contains("Color descriptions")) {
-                colorHeading = l;
+            if (c instanceof javax.swing.JTabbedPane t) {
+                tabs = t;
                 break;
             }
         }
-        assertNotNull(colorHeading, "the 'Color descriptions' group heading is present");
-        assertNotEquals(GuiColors.getHelpIcon(), colorHeading.getForeground(),
-                "section headings are painted in the normal text color, not the gray help accent");
-        assertEquals(UIManager.getColor("Label.foreground"), colorHeading.getForeground(),
-                "section headings use the L&F's normal label foreground color");
+        assertNotNull(tabs, "the two big sections sit in a tabbed pane (shorter dialog)");
+        assertEquals(2, tabs.getTabCount(), "exactly two sections: toolbar actions + reading legend");
+        assertEquals("Toolbar actions", tabs.getTitleAt(0), "first tab title");
+        assertEquals("Reading the profile list", tabs.getTitleAt(1), "second tab title");
 
-        // The subsections are separated by blank lines (12px struts): before each group
-        // heading, after the "Reading the profile list" heading, and before the closing
-        // storage paragraph — the rows WITHIN a group stay tight.
+        // The "Color descriptions" group heading (inside the Reading tab) uses the L&F's
+        // NORMAL text color, not the gray help accent.
+        JLabel colorHeading = findLabel(tabs.getComponentAt(1), "Color descriptions");
+        assertNotNull(colorHeading, "the 'Color descriptions' group heading is present in the Reading tab");
+        assertEquals(UIManager.getColor("Label.foreground"), colorHeading.getForeground(),
+                "section headings use the L&F's normal label foreground color, not the gray help accent");
+
+        // The storage note sits BELOW the tabs (a top-level component after the tabbed pane).
         Component[] comps = content.getComponents();
-        for (String group : new String[] { "Color descriptions", "Sign descriptions", "Text types" }) {
-            int idx = labelIndex(comps, group);
-            assertTrue(idx > 0, "missing the '" + group + "' group heading");
-            assertTrue(isBlankLine(comps[idx - 1]),
-                    "a blank line separates the subsections before '" + group + "'");
+        int tabsIndex = -1;
+        for (int i = 0; i < comps.length; i++) {
+            if (comps[i] == tabs) {
+                tabsIndex = i;
+                break;
+            }
         }
-        int reading = labelIndex(comps, "Reading the profile list");
-        assertTrue(reading >= 0 && reading + 1 < comps.length && isBlankLine(comps[reading + 1]),
-                "a blank line follows the 'Reading the profile list' heading");
-        assertTrue(isBlankLine(comps[comps.length - 2]),
-                "a blank line separates the legend from the closing storage paragraph");
+        assertTrue(tabsIndex >= 0 && tabsIndex < comps.length - 1,
+                "the storage note follows the tabbed pane");
     }
 
     @Test
@@ -1769,6 +1772,22 @@ class AppearancePanelTest {
             }
         }
         return out;
+    }
+
+    /** Recursively finds a {@link JLabel} whose text contains {@code text} (or {@code null}). */
+    private static JLabel findLabel(Component c, String text) {
+        if (c instanceof JLabel label && label.getText() != null && label.getText().contains(text)) {
+            return label;
+        }
+        if (c instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                JLabel found = findLabel(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     /**

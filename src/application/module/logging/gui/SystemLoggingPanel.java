@@ -165,23 +165,18 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
     private String runtimeAppliedProfileName;
 
     /**
-     * The value the app LOADED WITH at startup (the system's effective logging
-     * profile at panel construction, before any runtime Apply). Stable — profile
-     * switches and runtime Apply never change it. The bold cue marks the value
-     * equal to this startup value (the appearance module's launch-profile analog,
-     * applied to values rather than profiles).
-     */
-    private Properties startupValues;
-
-    /**
      * The profile the app started with (the system's effective logging profile at
      * construction) — the bold cue in the profile menu (the appearance module's
-     * launch-profile analog). The reserved default name while unassigned.
+     * launch-profile analog). Stored in the inherited {@code initialProfileName}
+     * (single source of truth).
      */
-    private String startupProfileName;
+    private void captureStartupProfileName() {
+        if (initialProfileName == null) {
+            initialProfileName = resolveSystemAppliedProfileName();
+        }
+    }
 
-    /**
-     * The system tab's help content — the same structured {@code HelpDialog} family as the
+    /** The system tab's help content — the same structured {@code HelpDialog} family as the
      * core's default help and the appearance profile help: short plain-text rows, real
      * toolbar icons, profile-list cues, and the value
      * font cues (italic = the built-in default, bold = the startup value).
@@ -193,7 +188,10 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
                         + "are dropdowns, other rows accept text (e.g. the system console buffer). "
                         + "Changes here can affect every node profile; node-engine levels and node file "
                         + "logging are configured on the Node profile tab.");
-        HelpDialog.addToolbarActions(content,
+        // The two big sections sit in side-by-side tabs to keep the dialog short; the
+        // search/value-styling note stays below the tabs.
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(ProfileActionIcon.NEW_PROFILE.normal(GuiConstants.getButtonIconSize()),
                         "New Profile", "Creates a new profile with the built-in default values."),
                 HelpDialog.actionItem(FontAwesome.CLIPBOARD, GuiColors.getButtonIcon(), "Copy Configuration",
@@ -218,35 +216,38 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
                         "Re-reads the profiles and the selected profile from disk."),
                 HelpDialog.actionItem(FontAwesome.TRASH_O, GuiColors.getContrastRed(), "Delete",
                         "Permanently deletes the selected profile — the built-in "
-                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
-        HelpDialog.addSection(content, "Reading the profile list");
-        HelpDialog.addSubsection(content, "Color descriptions");
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted.")));
+        JComponent reading = HelpDialog.tabContent();
+        HelpDialog.addSubsection(reading, "Color descriptions");
         JLabel appliedSquare = new JLabel("\u25A0");
         appliedSquare.setForeground(GuiColors.getApplied());
-        content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile whose values are currently applied to the global system context."));
-        HelpDialog.addRowGap(content);
+        reading.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile whose values are currently applied to the global system context."));
+        HelpDialog.addRowGap(reading);
         JLabel selectedSquare = new JLabel("\u25A0");
         selectedSquare.setForeground(GuiColors.getSelected());
-        content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile selected in the editor when it is not the applied profile."));
-        HelpDialog.addSubsection(content, "Sign descriptions");
-        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
+        reading.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile selected in the editor when it is not the applied profile."));
+        HelpDialog.addSubsection(reading, "Sign descriptions");
+        reading.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
                 GuiConstants.getHelpIconSize(), GuiColors.getApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; selected for system startup; Default is checked when there is no explicit assignment."));
-        HelpDialog.addRowGap(content);
-        content.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
+                "Selected for system startup; Default is checked when there is no explicit assignment."));
+        HelpDialog.addRowGap(reading);
+        reading.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CIRCLE_O,
                 GuiConstants.getHelpIconSize(), GuiColors.getUnsavedApplied())), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; not selected for system startup."));
-        HelpDialog.addSubsection(content, "Text types");
-        content.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile the application started with."));
-        HelpDialog.addRowGap(content);
-        content.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
-        HelpDialog.addRowGap(content);
-        content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; unsaved profile changes."));
+                "Not selected for system startup."));
+        HelpDialog.addSubsection(reading, "Text types");
+        reading.add(HelpDialog.cueRow(new JLabel("<html><b>Bold</b></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile the application started with."));
+        HelpDialog.addRowGap(reading);
+        reading.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The " + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " profile."));
+        HelpDialog.addRowGap(reading);
+        reading.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "Unsaved profile changes."));
+        tabs.addTab("Reading the profile list", reading);
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value. Value styling is independent "
@@ -320,11 +321,11 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         // while unassigned the system runs with the built-in L0 defaults.
         selectAppliedProfileByDefault();
 
-        // Capture the value the app started with (the effective profile resolved
-        // by refreshAppliedMarker above, before any runtime Apply). Stable for the
-        // panel's lifetime — the bold cue marks the value equal to this startup
-        // baseline.
-        captureStartupValues();
+        // Capture the profile the app started with (the effective profile resolved
+        // by refreshAppliedMarker above): the bold cue of the profile menu. The
+        // value-row bold cue is per-profile (the inherited init snapshot), so no
+        // single app-startup value is captured here.
+        captureStartupState();
 
         // The system's profile menu carries the assignment check icon (green = the
         // system's applied profile, gray = not); clicking the icon toggles the
@@ -504,36 +505,28 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
     // ── The bold / italic value + profile cues (the appearance-module analog) ──
 
     /**
-     * Captures the value the app started with: the system's effective logging
-     * profile resolved by {@link #refreshAppliedMarker()} at construction, before
-     * any runtime Apply. Every row key is recorded (a missing key falls back to
-     * the built-in L0 default, matching the applied baseline's own fallback), so
-     * the bold cue below can judge any row against its startup value.
+     * Captures the profile the app started with (the system's effective logging
+     * profile resolved by {@link #refreshAppliedMarker()} at construction): the
+     * bold cue of the profile menu. The value-row bold cue is per-profile and
+     * comes from the inherited per-profile init snapshot (see
+     * {@link #valueEntryStyle(String, String)}), so no single app-startup value
+     * is captured here.
      */
-    private void captureStartupValues() {
+    private void captureStartupState() {
         recomputeRowStates();
-        Properties snapshot = new Properties();
-        for (String key : rowKeys()) {
-            String value = appliedBaselineFor(key);
-            snapshot.setProperty(key, value == null ? "" : value);
-        }
-        startupValues = snapshot;
-        startupProfileName = resolveSystemAppliedProfileName();
-    }
-
-    /** @return the row's app-startup value (the captured effective value, default-fallbacked). */
-    private String startupValue(String key) {
-        String value = startupValues == null ? null : startupValues.getProperty(key);
-        return value != null ? value : defaultRowValue(key);
+        captureStartupProfileName();
     }
 
     /**
      * The bold / italic cue for a logging value (the appearance-module analog,
      * applied to values rather than profiles): the built-in (L0) <b>default</b>
-     * value is rendered <i>italic</i> and the value the app <b>loaded with at
-     * startup</b> is rendered <b>bold</b> (bold-italic when a value is both). The
-     * comparison uses the state resolver's normalization, so the cue always
-     * agrees with the row's state color.
+     * value is rendered <i>italic</i> and this profile's own <b>initialized</b>
+     * (saved-at-open) value is rendered <b>bold</b> (bold-italic when a value is
+     * both). The bold cue is <b>per-profile</b>: each profile marks its OWN
+     * initialized value, independent of every other profile (the base
+     * {@link ModuleLoggingProfilePanel#valueEntryStyle(String, String)} reads the
+     * inherited per-profile init snapshot). The comparison uses the state
+     * resolver's normalization, so the cue always agrees with the row's state color.
      *
      * @param key   the row key
      * @param value the value to style (a row's editor value or a dropdown option)
@@ -541,12 +534,13 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
      */
     @Override
     protected int valueEntryStyle(String key, String value) {
-        int style = 0;
+        // BOLD = this profile's own initialized (saved-at-open) value — the
+        // inherited per-profile init snapshot (independent of every other
+        // profile). The system tab adds the ITALIC cue for the built-in (L0)
+        // default on top of it (the same composition as the node tab).
+        int style = super.valueEntryStyle(key, value);
         if (valueEquals(value, defaultRowValue(key))) {
             style |= Font.ITALIC; // the built-in (L0) default value
-        }
-        if (valueEquals(value, startupValue(key))) {
-            style |= Font.BOLD; // the value the app loaded with at startup
         }
         return style;
     }
@@ -558,16 +552,15 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
 
     /**
      * The system tab's extra dropdown entries: the built-in (L0) <b>default</b>
-     * value (the italic cue) and the <b>app-startup</b> value (the bold cue).
-     * The base offers the current / saved / (init) / applied values — the
-     * system tab keeps no init snapshot, so the app-startup value is THIS tab's
-     * "init" reference — and this tab's two font cues deserve a place in the
-     * dropdown too: whenever the user edits a value away from them, the
-     * default and the startup value remain selectable from the list (each
-     * styled by its own cue, see {@link #valueEntryStyle}).
+     * value (the italic cue) and this profile's own <b>initialized</b>
+     * (saved-at-open) value (the bold cue). The base offers the current / saved /
+     * (init) / applied values; this tab's two font cues deserve a place in the
+     * dropdown too — whenever the user edits a value away from them, the default
+     * and the initialized value remain selectable from the list (each styled by
+     * its own cue, see {@link #valueEntryStyle}).
      *
      * @param key the row key
-     * @return the row's L0 default and app-startup values (order: default, then startup)
+     * @return the row's L0 default and this profile's initialized values (order: default, then initialized)
      */
     @Override
     protected Set<String> additionalValueComboItems(String key) {
@@ -576,9 +569,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         if (def != null && !def.isBlank()) {
             items.add(def);
         }
-        String startup = startupValue(key);
-        if (startup != null && !startup.isBlank()) {
-            items.add(startup);
+        String init = sessionInit.initializedValue(currentProfileName, key);
+        if (init != null && !init.isBlank()) {
+            items.add(init);
         }
         return items;
     }
@@ -620,9 +613,9 @@ public final class SystemLoggingPanel extends ModuleLoggingProfilePanel {
         if (name != null && isDefaultEntry(name)) {
             style |= Font.ITALIC;
         }
-        boolean isStartup = name != null && (name.equals(startupProfileName)
-                || (startupProfileName != null
-                        && isDefaultEntry(name) && isDefaultEntry(startupProfileName)));
+        boolean isStartup = name != null && (name.equals(initialProfileName)
+                || (initialProfileName != null
+                        && isDefaultEntry(name) && isDefaultEntry(initialProfileName)));
         if (isStartup) {
             style |= Font.BOLD;
         }

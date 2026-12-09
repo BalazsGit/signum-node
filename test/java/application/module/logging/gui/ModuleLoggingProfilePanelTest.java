@@ -27,6 +27,7 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JScrollPane;
+import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 import javax.swing.Timer;
 import javax.swing.ListCellRenderer;
@@ -251,6 +252,25 @@ class ModuleLoggingProfilePanelTest {
                 out.add(button.getText());
             } else if (child instanceof Container container) {
                 collectButtonTexts(container, out);
+            }
+        }
+    }
+
+    private static List<String> allTabTitles(Container root) {
+        List<String> out = new ArrayList<>();
+        collectTabTitles(root, out);
+        return out;
+    }
+
+    private static void collectTabTitles(Container c, List<String> out) {
+        for (int i = 0; i < c.getComponentCount(); i++) {
+            Component child = c.getComponent(i);
+            if (child instanceof JTabbedPane tabs) {
+                for (int t = 0; t < tabs.getTabCount(); t++) {
+                    out.add(tabs.getTitleAt(t));
+                }
+            } else if (child instanceof Container container) {
+                collectTabTitles(container, out);
             }
         }
     }
@@ -615,7 +635,7 @@ class ModuleLoggingProfilePanelTest {
                     "the Saved Init row label is bold — the init state's cue instead of a dedicated color");
 
             JTextField editor = rowEditorText(panel, "test.handler");
-            assertEquals("Status: Saved Init", editor.getToolTipText(),
+            assertEquals("<html>Init value: initial.handler<br>Status: Saved Init</html>", editor.getToolTipText(),
                     "the current editor value exposes its state on hover");
             onEdt(() -> editor.setText("edited.handler"));
             onEdt(() -> { });
@@ -624,7 +644,7 @@ class ModuleLoggingProfilePanelTest {
                     "editing the value makes the row unsaved");
             assertEquals(Font.PLAIN, editedLabel.getFont().getStyle(),
                     "leaving the init state clears the bold cue (plain unsaved)");
-            assertEquals("Status: Unsaved", editor.getToolTipText(),
+            assertEquals("<html>Status: Unsaved</html>", editor.getToolTipText(),
                     "typing refreshes the current-value status tooltip");
 
             @SuppressWarnings("unchecked")
@@ -637,7 +657,7 @@ class ModuleLoggingProfilePanelTest {
                     "the init value in the dropdown uses the saved color (the init state has no color of its own)");
             assertEquals(Font.BOLD, ((JLabel) initOption).getFont().getStyle(),
                     "the Saved Init dropdown option is bold (the init state's cue)");
-            assertEquals("Status: Saved Init", ((JComponent) initOption).getToolTipText(),
+            assertEquals("<html>Init value: initial.handler<br>Status: Saved Init</html>", ((JComponent) initOption).getToolTipText(),
                     "the dropdown option exposes its own state on hover");
             assertEquals(new JList<>().getBackground(), initOption.getBackground(),
                     "the Saved Init dropdown option keeps the normal dropdown background");
@@ -655,7 +675,7 @@ class ModuleLoggingProfilePanelTest {
                     "after saving a changed value, it is Saved rather than Saved Init");
             assertEquals(Font.PLAIN, savedLabel.getFont().getStyle(),
                     "a plain Saved row carries no bold cue (only the init states are bold)");
-            assertEquals("Status: Saved", editor.getToolTipText(),
+            assertEquals("<html>Status: Saved</html>", editor.getToolTipText(),
                     "saving updates the editor's status tooltip");
 
             onEdt(() -> editor.setText("initial.handler"));
@@ -669,13 +689,13 @@ class ModuleLoggingProfilePanelTest {
                     "the editor text uses the unsaved color in the Unsaved Init state");
             assertEquals(Font.BOLD, editor.getFont().getStyle(),
                     "the collapsed editor display is bold in the Unsaved Init state");
-            assertEquals("Status: Unsaved Init", editor.getToolTipText(),
+            assertEquals("<html>Init value: initial.handler<br>Status: Unsaved Init</html>", editor.getToolTipText(),
                     "restoring the init value updates the editor's status tooltip");
             assertEquals(GuiColors.getUnsaved(),
                     renderer.getListCellRendererComponent(new JList<>(), "initial.handler", 0, false, false)
                             .getForeground(),
                     "the init option uses the unsaved color when it differs from saved/applied");
-            assertEquals("Status: Unsaved Init",
+            assertEquals("<html>Init value: initial.handler<br>Status: Unsaved Init</html>",
                     ((JComponent) renderer.getListCellRendererComponent(
                             new JList<>(), "initial.handler", 0, false, false)).getToolTipText(),
                     "the dropdown option tooltip follows its newly resolved state");
@@ -714,7 +734,7 @@ class ModuleLoggingProfilePanelTest {
         onEdt(() -> { });
         assertEquals(GuiColors.getUnsaved(), labelWithText(panel, "test.handler").getForeground(),
                 "editing the value diverges from the running baseline -> Not applied (yellow)");
-        assertEquals("Status: Not applied", editor.getToolTipText(),
+        assertEquals("<html>Status: Not applied</html>", editor.getToolTipText(),
                 "the no-profile state reads on the applied axis");
         // The "Show values" filter is relabeled to the applied axis.
         List<JCheckBox> boxes = findAll(panel, JCheckBox.class);
@@ -854,7 +874,7 @@ class ModuleLoggingProfilePanelTest {
         assertEquals(combo.getToolTipText(), fresh.getToolTipText(),
                 "after the L&F pass the (possibly replaced) editor field carries the same status tooltip");
         assertNotNull(fresh.getToolTipText(), "the status tooltip survives the L&F pass");
-        assertTrue(fresh.getToolTipText().startsWith("Status: "),
+        assertTrue(fresh.getToolTipText().contains("Status: "),
                 "the surviving tooltip is the status one: " + fresh.getToolTipText());
         if (original != fresh) {
             assertEquals(original.getForeground(), fresh.getForeground(),
@@ -978,8 +998,8 @@ class ModuleLoggingProfilePanelTest {
                 "after a theme round-trip the empty scroll border must persist (no inner frame)");
         assertEquals(new Insets(0, 0, 0, 0), gridBorderAfter.getBorderInsets(gridScroll),
                 "no inner frame may reappear after switching the theme back");
-        assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER, gridScroll.getHorizontalScrollBarPolicy(),
-                "the logger editor must not introduce a horizontal scrollbar");
+        assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED, gridScroll.getHorizontalScrollBarPolicy(),
+                "the logger editor scrolls horizontally when the window is narrowed");
         assertTrue(gridScroll.getVerticalScrollBar().getMaximum()
                         > gridScroll.getVerticalScrollBar().getVisibleAmount(),
                 "the short editor viewport must expose a vertical scrollbar for the add section");
@@ -2377,6 +2397,7 @@ class ModuleLoggingProfilePanelTest {
                         String text = dialog.getTitle();
                         text = text + " | " + String.join(" ", allButtonTexts(dialog));
                         text = text + " | " + String.join(" ", allLabels(dialog));
+                        text = text + " | " + String.join(" ", allTabTitles(dialog));
                         captured.set(text);
                         capturedWidth.set(dialog.getWidth());
                         JScrollPane scroll = findFirst(dialog, JScrollPane.class);
@@ -2975,16 +2996,13 @@ class ModuleLoggingProfilePanelTest {
             assertFalse(allLabels(panel).stream().anyMatch(l -> l.endsWith(" *")),
                     "no row may carry the unsaved star right after seeding; " + allLabels(panel));
 
-            // Change a value: the row is starred in place and its tooltip says so.
+            // Change a value: the row is starred in place.
             JComboBox<?> level = assertInstanceOf(JComboBox.class, editorAfterLabel(panel, "test.level"));
             onEdt(() -> level.setSelectedItem("DEBUG"));
             List<String> labels = allLabels(panel);
             assertTrue(labels.stream().anyMatch(l -> l != null && l.startsWith("test.level") && l.endsWith("*")),
                     "the changed row carries the trailing star; labels=" + labels);
-            SearchMatchLabel starred = labelWithText(panel, "test.level *");
-            assertNotNull(starred, "the starred row label is present");
-            assertTrue(starred.getToolTipText() != null && starred.getToolTipText().contains("Unsaved change"),
-                    "the tooltip marks the unsaved change: " + starred.getToolTipText());
+            assertNotNull(labelWithText(panel, "test.level *"), "the starred row label is present");
 
             // Save: the editor now mirrors the saved content — the star clears.
             onEdt(() -> findButtonByTooltip(panel, "Save<br>").doClick());

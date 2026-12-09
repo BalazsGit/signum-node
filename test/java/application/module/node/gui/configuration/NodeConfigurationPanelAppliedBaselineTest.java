@@ -145,17 +145,22 @@ class NodeConfigurationPanelAppliedBaselineTest {
 
                     JComponent valueInput = propertyInput((NodeConfigurationPanel) panelRef[0], "node.valueSuffix");
                     assertNotNull(valueInput, "the profile value editor is available");
-                    assertEquals("Status: Saved Applied", valueInput.getToolTipText(),
-                            "the current configuration value exposes its state on hover");
+                    // The tooltip follows the logging reference: the value equals
+                    // the session-initialized (loaded) baseline TESTCOIN (the
+                    // built-in default is SIGNA), so it lists the Init line and
+                    // its own state — no Default line for a non-default value.
+                    String expectedTip = "<html>Init value: TESTCOIN<br>Status: Saved Applied</html>";
+                    assertEquals(expectedTip, valueInput.getToolTipText(),
+                            "the current configuration value exposes its init baseline and state on hover");
                     if (valueInput instanceof JComboBox<?> combo && combo.isEditable()) {
                         JTextComponent editorText = findTextComponent(
                                 (Component) combo.getEditor().getEditorComponent());
                         assertNotNull(editorText, "the editable select exposes its text field");
-                        assertEquals("Status: Saved Applied", editorText.getToolTipText(),
-                                "the visible editable-select text exposes its state on hover");
-                        assertEquals("Status: Saved Applied",
+                        assertEquals(expectedTip, editorText.getToolTipText(),
+                                "the visible editable-select text exposes its init baseline and state on hover");
+                        assertEquals(expectedTip,
                                 renderedTooltip(combo.getRenderer(), combo.getEditor().getItem()),
-                                "the dropdown option exposes its own state on hover");
+                                "the dropdown option exposes its own init baseline and state on hover");
                     }
                 } catch (Exception e) {
                     throw new RuntimeException(e);

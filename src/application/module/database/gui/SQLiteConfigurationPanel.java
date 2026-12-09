@@ -11,8 +11,10 @@ import application.module.node.Signum;
 import application.module.node.profile.SqliteDatabasePaths;
 import application.module.node.gui.wizard.SqliteDatabaseProfileWizard;
 import application.utils.gui.CheckboxGroupPanel;
+import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.ComboSearchHighlightRenderer;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.SessionValueInitialization;
 import application.utils.gui.DialogUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
@@ -85,6 +87,10 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private String loadedProfileName;
     private String runningProfileName = "";
     private String activeProfileName = "";
+    /** The initialized (launch) profile name — the BOLD cue in the profile menu. */
+    private String initialProfileName;
+    /** Session-stable, per-profile initialized-value snapshot (the BOLD value cue). */
+    private final SessionValueInitialization sessionInit = new SessionValueInitialization();
     /**
      * The profiles whose editor state currently carries unsaved changes: listed
      * with a trailing {@code " *"} in the profile selector (the node / logging
@@ -138,6 +144,9 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         if (lastProfile != null && lastProfile.startsWith("SQLite:")) {
             this.runningProfileName = lastProfile.split(":")[1];
             this.activeProfileName = this.runningProfileName;
+            if (initialProfileName == null) {
+                initialProfileName = this.runningProfileName;
+            }
         }
 
         initUI();
@@ -224,7 +233,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         profileComboBox.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
         profileComboBox.setRenderer(
                 ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName,
-                        () -> activeProfileName, () -> unsavedProfiles));
+                        () -> activeProfileName, () -> unsavedProfiles, () -> initialProfileName));
         profileComboBox.addActionListener(e -> {
             if (isInitialized)
                 loadProfileInternal((String) profileComboBox.getSelectedItem());
@@ -378,22 +387,26 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         // possible value is already in the catalog. (A select that can hold
         // custom values — the cache size — stays editable.)
         JComboBox<String> journalMode = createStateAwareValueCombo(
+                SQLiteProfile.CFG_JOURNAL_MODE,
                 new String[] { "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "WAL", "OFF" },
-                currentProfile.getConfiguration().getOrDefault(SQLiteProfile.CFG_JOURNAL_MODE, "WAL"), false);
+                currentProfile.getConfiguration().getOrDefault(SQLiteProfile.CFG_JOURNAL_MODE, "WAL"), false,
+                SQLiteProfile.DEFAULTS.get(SQLiteProfile.CFG_JOURNAL_MODE));
         addProperty(settingsContentPanel, SQLiteProfile.CFG_JOURNAL_MODE, "SQLite Journal Mode", journalMode,
                 () -> comboEditorText(journalMode));
         setHelpAction(allPropertyRows, SQLiteProfile.CFG_JOURNAL_MODE,
                 "Controls how SQLite manages its rollback journal.\n\n"
-                        + "<b>WAL</b> (Write-Ahead Logging) — recommended: allows concurrent reads and writes, better performance.\n"
-                        + "<b>DELETE</b> — the default journal mode; the journal file is deleted after each transaction.\n"
-                        + "<b>TRUNCATE</b> — the journal file is truncated to zero length after each transaction.\n"
-                        + "<b>PERSIST</b> — the journal file is left on disk but not deleted.\n"
-                        + "<b>MEMORY</b> — the journal is kept in RAM (not persistent across crashes).\n"
-                        + "<b>OFF</b> — journaling disabled (NOT recommended; risk of corruption on crash).");
+                        + "WAL (Write-Ahead Logging) — recommended: allows concurrent reads and writes, better performance.\n"
+                        + "DELETE — the default journal mode; the journal file is deleted after each transaction.\n"
+                        + "TRUNCATE — the journal file is truncated to zero length after each transaction.\n"
+                        + "PERSIST — the journal file is left on disk but not deleted.\n"
+                        + "MEMORY — the journal is kept in RAM (not persistent across crashes).\n"
+                        + "OFF — journaling disabled (NOT recommended; risk of corruption on crash).");
 
         JComboBox<String> cacheSize = createStateAwareValueCombo(
+                SQLiteProfile.CFG_CACHE_SIZE,
                 new String[] { "-131072", "-65536", "-32768", "-16384", "-8192", "-4096", "0" },
-                currentProfile.getConfiguration().getOrDefault(SQLiteProfile.CFG_CACHE_SIZE, "-131072"), true);
+                currentProfile.getConfiguration().getOrDefault(SQLiteProfile.CFG_CACHE_SIZE, "-131072"), true,
+                SQLiteProfile.DEFAULTS.get(SQLiteProfile.CFG_CACHE_SIZE));
         addProperty(settingsContentPanel, SQLiteProfile.CFG_CACHE_SIZE, "SQLite Cache Size", cacheSize,
                 () -> comboEditorText(cacheSize));
         setHelpAction(allPropertyRows, SQLiteProfile.CFG_CACHE_SIZE,
@@ -461,65 +474,16 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     }
 
     /**
-     * When sizing a non-editable combo's DISPLAY area the L&F invokes the
-     * renderer with a NULL list (BasicComboBoxUI.getDisplaySize), and this JDK's
-     * DefaultListCellRenderer does not tolerate that (NPE) — a shared throwaway
-     * list stands in; the renderer overwrites the foreground it would copy from
-     * the list for every value entry anyway (the node configuration panel's
-     * stateAwareItemRenderer uses the same guard).
-     */
-    private static final JList<?> RENDERER_FALLBACK_LIST = new JList<>(new String[0]);
-
-    /**
-     * The 2-state (unsaved/saved) form of the node configuration panel's
-     * item-state rule: the state of ONE select dropdown entry — every entry
-     * displays the state of its OWN value. The entry equal to the row's current
-     * value displays the row's own state (saved only while the current value is
-     * still the saved one), the entry equal to the saved baseline is saved,
-     * everything else unsaved. (The database profile knows no applied baseline
-     * — only unsaved and saved exist here.)
-     */
-    private static ValueStatus dropdownItemStatus(String item, String current, String saved) {
-        if (item.equals(current)) {
-            return current.equals(saved) ? ValueStatus.SAVED : ValueStatus.UNSAVED;
-        }
-        return item.equals(saved) ? ValueStatus.SAVED : ValueStatus.UNSAVED;
-    }
-
-    /**
-     * The dropdown renderer of the state-aware selects: every entry is colored
-     * by the state of its OWN value via {@link #dropdownItemStatus} (saved
-     * yellow, unsaved the normal text color) — the node configuration panel's
-     * stateAwareItemRenderer in its 2-state form.
-     *
-     * @param currentValue the supplier of the row's current (editor/selected) value
-     * @param saved the row's saved (profile-on-disk) baseline value
-     */
-    private DefaultListCellRenderer stateAwareItemRenderer(Supplier<String> currentValue, String saved) {
-        return new DefaultListCellRenderer() {
-            @Override
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
-                    boolean isSelected, boolean cellHasFocus) {
-                Component c = super.getListCellRendererComponent(
-                        list == null ? RENDERER_FALLBACK_LIST : list, value, index, isSelected, cellHasFocus);
-                if (value instanceof String item) {
-                    c.setForeground(dropdownItemStatus(item, currentValue.get(), saved).color());
-                }
-                return c;
-            }
-        };
-    }
-
-    /**
      * The state-aware select that is the input of the SQLite value rows (the
      * node configuration panel's createStateAwareValueCombo in its 2-state
      * form): the editor text is the row's current value and the dropdown model
      * is rebuilt on every value change by
      * {@link #rebuildStateAwareComboModel} with the option catalog plus the
      * current (unsaved) and the saved baseline values, so the user can always
-     * pick either back in one click. The dropdown entries are colored per item
-     * by {@link #stateAwareItemRenderer}; the row's own value coloring stays
-     * driven by the editor text (the value supplier reads it too).
+     * pick either back in one click. The dropdown entries are colored and
+     * styled per item by the shared {@link ConfigurationUtils
+     * #stateAwareDropdownRenderer} template; the row's own value coloring
+     * stays driven by the editor text (the value supplier reads it too).
      * <p>A select whose value set is CLOSED (the journal mode — every
      * possible value is in the catalog) is created NOT editable; a select
      * that can hold custom values (the cache size) stays editable.
@@ -528,7 +492,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
      * @param savedValue the row's saved (profile-on-disk) baseline value
      * @param editable whether the user may type values beyond the catalog
      */
-    private JComboBox<String> createStateAwareValueCombo(String[] options, String savedValue, boolean editable) {
+    private JComboBox<String> createStateAwareValueCombo(String rowKey, String[] options, String savedValue,
+            boolean editable, String defaultValue) {
         JComboBox<String> comboBox = new JComboBox<>(new String[0]);
         comboBox.setEditable(editable);
         stateAwareCombos.put(comboBox, new StateAwareCombo(options, savedValue));
@@ -573,7 +538,50 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         } finally {
             isProgrammaticChange = prevFlag;
         }
-        comboBox.setRenderer(stateAwareItemRenderer(() -> comboEditorText(comboBox), savedValue));
+        comboBox.setRenderer(new DefaultListCellRenderer() {
+            private final DefaultListCellRenderer delegate = ConfigurationUtils.stateAwareDropdownRenderer(
+                    () -> comboEditorText(comboBox), () -> savedValue, () -> defaultValue,
+                    () -> {
+                        sessionInit.capture(activeProfileName, rowKey, savedValue);
+                        return sessionInit.initializedValue(activeProfileName, rowKey);
+                    });
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                    boolean isSelected, boolean cellHasFocus) {
+                if (list != null && index >= 0) {
+                    ComboBoxItemToolTips.install(list, item -> {
+                        if (!(item instanceof String text)) {
+                            return null;
+                        }
+                        StringBuilder sb = new StringBuilder("<html>");
+                        boolean first = true;
+                        if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+                            String defValue = SQLiteProfile.DEFAULTS.get(rowKey);
+                            if (defValue != null && !defValue.isBlank() && text.equals(defValue)) {
+                                sb.append("Default value: ").append(defValue);
+                                first = false;
+                            }
+                        }
+                        if (ConfigurationUtils.SHOW_INIT_CUE) {
+                            String initValue = sessionInit.initializedValue(activeProfileName, rowKey);
+                            if (initValue != null && !initValue.isBlank() && text.equals(initValue)) {
+                                if (!first)
+                                    sb.append("<br>");
+                                sb.append("Init value: ").append(initValue);
+                                first = false;
+                            }
+                        }
+                        boolean isSaved = savedValue != null && text.equals(savedValue);
+                        if (!first)
+                            sb.append("<br>");
+                        sb.append("Status: ").append(isSaved ? "Saved" : "Unsaved");
+                        return sb.append("</html>").toString();
+                    });
+                }
+                return delegate.getListCellRendererComponent(
+                        list == null ? null : list, value, index, isSelected, cellHasFocus);
+            }
+        });
         return comboBox;
     }
 
@@ -605,6 +613,29 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
             }
             if (info.saved() != null && !info.saved().trim().isEmpty()) {
                 items.add(info.saved());
+            }
+            // Include the session-initialized value (BOLD cue) and the built-in
+            // default (ITALIC cue) as selectable entries, so the user can pick
+            // them directly from the dropdown — the same baselines the font
+            // style marks on the closed value display. Each is gated by its
+            // feature flag: a disabled cue contributes no dropdown entry.
+            String propertyKey = propertyComponents.entrySet().stream()
+                    .filter(e -> e.getValue() == comboBox)
+                    .map(e -> e.getKey())
+                    .findFirst().orElse(null);
+            if (propertyKey != null) {
+                if (ConfigurationUtils.SHOW_INIT_CUE) {
+                    String initValue = sessionInit.initializedValue(activeProfileName, propertyKey);
+                    if (initValue != null && !initValue.isBlank()) {
+                        items.add(initValue);
+                    }
+                }
+                if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+                    String defaultValue = SQLiteProfile.DEFAULTS.get(propertyKey);
+                    if (defaultValue != null && !defaultValue.isBlank()) {
+                        items.add(defaultValue);
+                    }
+                }
             }
             // Every editor / model touch below is PROGRAMMATIC, so it runs
             // flagged: the restore fires editor events (and the pre-swap
@@ -862,18 +893,28 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     }
 
     /**
-     * Sets a left-click info dialog on the HelpButton of the property row with
-     * the given key (the row must already be in {@code allPropertyRows}).
-     *
-     * @param rows the property rows list
-     * @param key  the property key to locate
-     * @param message the HTML-capable info message
+     * Shows the "what does this property do" popup in the structured
+     * {@link HelpDialog} family (the logging profile panel's pattern):
+     * the label as the title, the property key and default value, then the
+     * description paragraph.
      */
+    private void showPropertyInfoDialog(String labelText, String key, String description) {
+        String defaultValue = SQLiteProfile.DEFAULTS.getOrDefault(key, "\u2014");
+        JPanel content = HelpDialog.content();
+        content.add(HelpDialog.title(labelText));
+        content.add(Box.createVerticalStrut(8));
+        content.add(HelpDialog.paragraph(
+                "<b>Property Key:</b> " + key + "<br>"
+                        + "<b>Default Value:</b> " + defaultValue));
+        content.add(Box.createVerticalStrut(12));
+        content.add(HelpDialog.paragraph(description.replace("\n", "<br>")));
+        HelpDialog.show(this, "Property Information", content);
+    }
+
     private void setHelpAction(List<PropertyRow> rows, String key, String message) {
         for (PropertyRow row : rows) {
             if (key.equals(row.propertyKey) && row.help != null) {
-                row.help.addActionListener(e -> JOptionPane.showMessageDialog(this,
-                        message, row.labelText, JOptionPane.INFORMATION_MESSAGE));
+                row.help.addActionListener(e -> showPropertyInfoDialog(row.labelText, key, message));
                 return;
             }
         }
@@ -883,18 +924,57 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         updateRowDirtyMarker(key);
         Color color = valueColor(key);
         if (SQLiteProfile.CFG_URL.equals(key)) {
-            // The database-file list uses per-item state coloring: each file row
-            // is colored by its OWN membership in the saved and applied file
-            // lists (the NodeConfigurationPanel list-editor pattern).
             if (databaseFileEditor != null) {
                 databaseFileEditor.applyPerItemForegrounds(fileItemColors());
             }
             return;
         }
+        ValueStatus status = valueStatus(key);
+        String current = valueSuppliers.getOrDefault(key, () -> "").get();
+        String defaultValue = SQLiteProfile.DEFAULTS.get(key);
+        String tooltip = buildValueTooltip(key, current, defaultValue, status);
         comp.setForeground(color);
+        comp.setToolTipText(tooltip);
         if (comp instanceof JComboBox<?> combo && combo.isEditable()
                 && combo.getEditor().getEditorComponent() instanceof JComponent editor) {
             editor.setForeground(color);
+            editor.setToolTipText(tooltip);
+            // BOLD/ITALIC cue on the collapsed (closed) editor text: the
+            // BOLD marks the session-initialized value, the ITALIC marks the
+            // built-in default — the same per-value rule the dropdown renderer
+            // and the node configuration panel apply.
+            if (editor instanceof JTextComponent editorText) {
+                boolean isInit = sessionInit.isInitialized(activeProfileName, key, current);
+                boolean isDefault = defaultValue != null && !defaultValue.isBlank()
+                        && current != null && current.equals(defaultValue);
+                int valueStyle = ConfigurationUtils.valueStateStyle(isInit, isDefault);
+                if (valueStyle != 0 || editorText.getFont().getStyle() != Font.PLAIN) {
+                    editorText.setFont(editorText.getFont().deriveFont(valueStyle));
+                }
+            }
+        } else if (comp instanceof JComboBox<?> combo) {
+            // Non-editable combo: the closed value is painted with the combo's
+            // own font, so the BOLD/ITALIC cue is applied to the combo's font.
+            boolean isInit = sessionInit.isInitialized(activeProfileName, key, current);
+            boolean isDefault = defaultValue != null && !defaultValue.isBlank()
+                    && current != null && current.equals(defaultValue);
+            int valueStyle = ConfigurationUtils.valueStateStyle(isInit, isDefault);
+            if (valueStyle != 0 || combo.getFont().getStyle() != Font.PLAIN) {
+                Font comboBase = UIManager.getFont("ComboBox.font");
+                if (comboBase == null) {
+                    comboBase = combo.getFont();
+                }
+                combo.setFont(comboBase.deriveFont(valueStyle));
+            }
+        }
+        // The label tooltip: the property key, the init value, the default
+        // value, and the row's state — the same content the logging profile
+        // panels' label tooltip shows (unsavedTooltip).
+        for (PropertyRow row : allPropertyRows) {
+            if (key.equals(row.propertyKey) && row.label != null) {
+                row.label.setToolTipText(buildLabelTooltip(key, defaultValue, status));
+                break;
+            }
         }
         // The state-aware selects keep their dropdown model in sync with the
         // edited value: the option catalog plus the current (unsaved) and the
@@ -905,6 +985,62 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
             JComboBox<String> stateCombo = (JComboBox<String>) candidate;
             rebuildStateAwareComboModel(stateCombo);
         }
+    }
+
+    /**
+     * Builds the value tooltip shown on the row's editor / combo: when the
+     * current value matches the built-in default it lists "Default value: X",
+     * when it matches the session-initialized value it lists "Init value: X",
+     * and always ends with the row's state — the same content order the logging
+     * profile panels' {@code valueTooltip} uses.
+     */
+    private String buildValueTooltip(String key, String value, String defaultValue, ValueStatus status) {
+        StringBuilder sb = new StringBuilder("<html>");
+        boolean first = true;
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE && value != null && defaultValue != null
+                && !defaultValue.isBlank() && value.equals(defaultValue)) {
+            sb.append("Default value: ").append(defaultValue);
+            first = false;
+        }
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String initValue = sessionInit.initializedValue(activeProfileName, key);
+            if (value != null && initValue != null && !initValue.isBlank() && value.equals(initValue)) {
+                if (!first)
+                    sb.append("<br>");
+                sb.append("Init value: ").append(initValue);
+                first = false;
+            }
+        }
+        if (status != null) {
+            if (!first)
+                sb.append("<br>");
+            sb.append("Status: ").append(status.name());
+        }
+        return sb.append("</html>").toString();
+    }
+
+    /**
+     * Builds the label tooltip shown on the row's key label: the property key,
+     * the init value, the default value, and the row's state — the same content
+     * order the logging profile panels' {@code unsavedTooltip} uses. Each
+     * baseline line is gated by its feature flag.
+     */
+    private String buildLabelTooltip(String key, String defaultValue, ValueStatus status) {
+        StringBuilder sb = new StringBuilder("<html>");
+        sb.append(key);
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String initValue = sessionInit.initializedValue(activeProfileName, key);
+            if (initValue != null && !initValue.isBlank()) {
+                sb.append("<br>Init value: ").append(initValue);
+            }
+        }
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE && defaultValue != null && !defaultValue.isBlank()) {
+            sb.append("<br>Default value: ").append(defaultValue);
+        }
+        if (status != null) {
+            sb.append("<br>Status: ").append(status.name());
+        }
+        return sb.append("</html>").toString();
     }
 
     /**
@@ -1288,10 +1424,12 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private void showProfileHelp() {
         JPanel content = HelpDialog.profileContent("SQLite Profiles",
                 "Use the profile toolbar to create, rename, delete, reload, or refresh SQLite profiles.");
-        // Keep this list in the same order as the icon toolbar, and use each
-        // button's installed glyph so the help cannot drift from the UI (the
-        // appearance module's pattern).
-        HelpDialog.addToolbarActions(content,
+        // Keep the action list in the same order as the icon toolbar, and use each
+        // button's installed glyph so the help cannot drift from the UI. The two big
+        // sections sit in side-by-side tabs to keep the dialog short; the storage note
+        // stays below the tabs.
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
                         "Creates a new SQLite database profile (setup wizard or empty)."),
                 new HelpDialog.ActionItem(resetToDefaultBtn.getIcon(), "Reset to Defaults",
@@ -1307,8 +1445,10 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
                 new HelpDialog.ActionItem(refreshProfilesBtn.getIcon(), "Refresh",
                         "Re-scans profiles on disk and reloads the selected profile."),
                 new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
-                        "Permanently deletes the selected profile."));
-        addProfileHelpReadingCues(content);
+                        "Permanently deletes the selected profile.")));
+        tabs.addTab("Reading the profile list", addProfileHelpReadingCues());
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "SQLite profiles are stored as <b>profile.json</b> files, one folder per profile."));
@@ -1322,21 +1462,22 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
      * asterisk, each rendered with its ACTUAL visual so the legend is
      * self-explanatory.
      */
-    private void addProfileHelpReadingCues(JComponent content) {
-        HelpDialog.addSection(content, "Reading the profile list");
+    private JPanel addProfileHelpReadingCues() {
+        JPanel content = HelpDialog.tabContent();
         HelpDialog.addSubsection(content, "Color descriptions");
         JLabel selectedSquare = new JLabel("■");
         selectedSquare.setForeground(GuiColors.getSelected());
         content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile selected in the editor (loaded), but not currently applied."));
+                "The profile selected in the editor (loaded), but not currently applied."));
         HelpDialog.addRowGap(content);
         JLabel appliedSquare = new JLabel("■");
         appliedSquare.setForeground(GuiColors.getApplied());
         content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; the profile currently applied (in use) by the node."));
+                "The profile currently applied (in use) by the node."));
         HelpDialog.addSubsection(content, "Text types");
         content.add(HelpDialog.cueRow(new JLabel("*"), HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "&mdash; a marker of unsaved changes."));
+                "A marker of unsaved changes."));
+        return content;
     }
 
     /**

@@ -1087,7 +1087,7 @@ class NodeLoggingPanelTest {
         assertEquals(combo.getToolTipText(), fresh.getToolTipText(),
                 "after the L&F pass the (possibly replaced) editor field carries the same status tooltip");
         assertNotNull(fresh.getToolTipText(), "the status tooltip survives the L&F pass");
-        assertTrue(fresh.getToolTipText().startsWith("Status: "),
+        assertTrue(fresh.getToolTipText().contains("Status: "),
                 "the surviving tooltip is the status one: " + fresh.getToolTipText());
         if (original != fresh) {
             assertEquals(original.getForeground(), fresh.getForeground(),

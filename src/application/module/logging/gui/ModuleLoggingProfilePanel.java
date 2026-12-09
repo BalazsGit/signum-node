@@ -7,6 +7,7 @@ import application.module.logging.LoggingProfileRepository;
 import application.utils.config.ReservedNames;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.SessionValueInitialization;
 import application.utils.gui.DialogUtils;
 import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.ComboSearchHighlightRenderer;
@@ -359,7 +360,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * null before the first load). A profile switch persists this
      * profile's dirty editor state into the workspace first.
      */
-    private String currentProfileName;
+    protected String currentProfileName;
+    /** The initialized (launch / startup) profile name — the BOLD cue in the profile menu.
+     *  Single source of truth: captured once on first load; subclasses must NOT shadow it. */
+    protected String initialProfileName;
+    /** Session-stable, per-profile initialized-value snapshot (the BOLD value cue). */
+    protected final SessionValueInitialization sessionInit = new SessionValueInitialization();
 
     /**
      * Guards the profile combo's action listener: programmatic selection
@@ -857,7 +863,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * @return the {@link Font} style bits (0 = plain)
      */
     protected int profileEntryStyle(String name) {
-        return DEFAULT_PROFILE_ENTRY.equals(name) ? Font.ITALIC : 0;
+        int style = 0;
+        // The bold (initialized) profile cue is not used in the generic logging
+        // profile panel: the subclasses (System/Node) add their own bold cue.
+        if (DEFAULT_PROFILE_ENTRY.equals(name)) {
+            style |= Font.ITALIC;
+        }
+        return style;
     }
 
     /**
@@ -1068,7 +1080,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // switching back — the borderless state is never restored. The empty
         // border is preserved on every switch, in both directions.
         scroll.setBorder(BorderFactory.createEmptyBorder());
-        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        // Horizontal overflow scrolls like the other configuration surfaces:
+        // narrowing the window surfaces a horizontal scrollbar instead of
+        // clipping the value combos at the right edge.
+        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         scroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
         scroll.getVerticalScrollBar().setUnitIncrement(16);
         wrap.add(scroll, BorderLayout.CENTER);
@@ -1945,27 +1960,30 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * @return the row label tooltip: the raw property key, the initially
-     *         loaded and used value (a standing reference of what the profile
-     *         loaded with), the row's state, and an unsaved-change note when
-     *         the row's value is not yet saved.
+     * @return the row label tooltip: the raw property key, the init value,
+     *         the default value, the row's state, and an unsaved-change note
+     *         when the row's value is not yet saved.
      */
     private String unsavedTooltip(String key) {
         RowState state = rowStates.get(key);
-        String tooltip = "<html>" + key;
-        // The initially loaded value reference is part of the init snapshot —
-        // the two-state module mode keeps none, so the line is omitted there.
-        String init = rowInitValues.get(key);
-        if (!twoStateModuleMode && init != null && !init.isBlank()) {
-            tooltip += "<br><br>Initially loaded and used value: " + init;
+        StringBuilder sb = new StringBuilder("<html>");
+        sb.append(key);
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String init = rowInitValues.get(key);
+            if (init != null && !init.isBlank()) {
+                sb.append("<br>Init value: ").append(init);
+            }
+        }
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+            String def = defaultRowValue(key);
+            if (def != null && !def.isBlank()) {
+                sb.append("<br>Default value: ").append(def);
+            }
         }
         if (state != null) {
-            tooltip += "<br><br>Status: " + stateDisplayName(state);
+            sb.append("<br>Status: ").append(stateDisplayName(state));
         }
-        if (isRowUnsaved(key)) {
-            tooltip += "<br><br>Unsaved change: the value differs from the selected profile's saved content (Save to persist).";
-        }
-        return tooltip + "</html>";
+        return sb.append("</html>").toString();
     }
 
     /**
@@ -2058,7 +2076,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             }
             label.setFont(labelBase.deriveFont(stateStyle));
         }
-        String tooltip = stateTooltip(state);
+        String tooltip = valueTooltip(key, editorValueOf(key), state);
         editor.setToolTipText(tooltip);
         if (editor instanceof JComboBox<?> combo) {
             // The bold/italic cue of the CURRENT value (the appearance-module
@@ -2111,8 +2129,38 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
     }
 
-    private String stateTooltip(RowState state) {
-        return "Status: " + stateDisplayName(state);
+    /**
+     * Builds the value tooltip: marks the value as <b>Default</b> or <b>Init</b>
+     * when it matches those baselines, then shows the row state.
+     *
+     * @param key    the row key
+     * @param value  the value being described (the current editor value or a dropdown item)
+     * @param state  the row's derived {@link RowState}
+     * @return the HTML tooltip string
+     */
+    private String valueTooltip(String key, String value, RowState state) {
+        StringBuilder sb = new StringBuilder("<html>");
+        boolean first = true;
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+            String def = defaultRowValue(key);
+            if (value != null && def != null && !def.isBlank() && value.equals(def)) {
+                sb.append("Default value: ").append(def);
+                first = false;
+            }
+        }
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String init = rowInitValues.get(key);
+            if (value != null && init != null && !init.isBlank() && value.equals(init)) {
+                if (!first) sb.append("<br>");
+                sb.append("Init value: ").append(init);
+                first = false;
+            }
+        }
+        if (state != null) {
+            if (!first) sb.append("<br>");
+            sb.append("Status: ").append(stateDisplayName(state));
+        }
+        return sb.append("</html>").toString();
     }
 
     /**
@@ -2209,16 +2257,33 @@ public class ModuleLoggingProfilePanel extends JPanel {
     /**
      * The font style for a single value (a row's editor value or one dropdown
      * option) beyond its state color — the appearance-module bold/italic cue
-     * carried onto the logging values. The base applies none (plain); a subclass
-     * (the system tab) marks the built-in (L0) default value italic and the
-     * app-startup value bold (bold-italic when a value is both).
+     * carried onto the logging values. The base marks the row's initialized
+     * value bold — the same value the row tooltips surface as "Init value"
+     * ({@link #rowInitValues}): the profile's saved value, saved-at-open in full
+     * mode and the current saved value in the two-state module mode — and the
+     * built-in (L0) default value italic (the same value the row tooltips surface
+     * as "Default value"); bold-italic when a value is both. A subclass (the
+     * system tab) may add its own cues on top.
      *
      * @param key   the row key
      * @param value the value to style
      * @return the {@link java.awt.Font} style bits (0 = plain)
      */
     protected int valueEntryStyle(String key, String value) {
-        return 0;
+        int style = 0;
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            String init = rowInitValues.get(key);
+            if (init != null && !init.isBlank() && init.equals(value)) {
+                style |= java.awt.Font.BOLD;
+            }
+        }
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+            String def = defaultRowValue(key);
+            if (def != null && !def.isBlank() && def.equals(value)) {
+                style |= java.awt.Font.ITALIC;
+            }
+        }
+        return style;
     }
 
     /**
@@ -2874,7 +2939,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         return (list, value, index, isSelected, cellHasFocus) -> {
             if (list != null && index >= 0) {
                 ComboBoxItemToolTips.install(list, item -> item instanceof String text
-                        ? stateTooltip(valueState(key, text))
+                        ? valueTooltip(key, text, valueState(key, text))
                         : null);
             }
             String text = value == null ? "" : value;
@@ -2883,7 +2948,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             RowState state = valueState(key, text);
             cell.setForeground(stateColor(state));
-            cell.setToolTipText(stateTooltip(state));
+            cell.setToolTipText(valueTooltip(key, text, state));
             // The bold/italic cue (the appearance-module analog) ORed with the
             // state-level cue (the init states are bold — they carry no palette
             // color of their own) is applied on top of the state color; the
@@ -2962,7 +3027,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // The two-state module mode has no init snapshot and no applied
         // baseline: only the saved baseline is offered for revert.
         String selected = selectedProfileName();
-        if (!twoStateModuleMode && selected != null && !DEFAULT_PROFILE_ENTRY.equals(selected)
+        if (ConfigurationUtils.SHOW_INIT_CUE && !twoStateModuleMode && selected != null
+                && !DEFAULT_PROFILE_ENTRY.equals(selected)
                 && !init.isBlank() && !init.equals(current)) {
             items.add(init);
         }
@@ -2971,10 +3037,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         // The subclass's reference values (the system tab's built-in default
         // and app-startup value): always offered so both cues can be selected
-        // back, styled by their own bold/italic cue in the dropdown.
-        for (String extra : additionalValueComboItems(key)) {
-            if (extra != null && !extra.isBlank() && !extra.equals(current)) {
-                items.add(extra);
+        // back, styled by their own bold/italic cue in the dropdown. Each
+        // reference value is gated by the default-cue feature flag.
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE) {
+            for (String extra : additionalValueComboItems(key)) {
+                if (extra != null && !extra.isBlank() && !extra.equals(current)) {
+                    items.add(extra);
+                }
             }
         }
         boolean prevFlag = isProgrammaticChange;
@@ -3425,6 +3494,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
             String value = source == null ? null : source.getProperty(key);
             setEditorValue(rowEditors.get(key), value != null ? value : defaultRowValue(key));
         }
+        // Session-stable initialized-value snapshot for the loaded profile:
+        // initialized = saved at open time; the BOLD cue stays on that value
+        // for the whole session even if the saved value changes later.
+        for (String key : rowKeys()) {
+            String value = source == null ? null : source.getProperty(key);
+            sessionInit.capture(name, key, value);
+        }
         // The applied baseline is module-level — loading a different profile
         // into the editor does not
         // change it.
@@ -3440,6 +3516,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private void switchProfile() {
         persistWorkspaceFor(currentProfileName);
         currentProfileName = selectedProfileName();
+        if (initialProfileName == null) {
+            initialProfileName = currentProfileName;
+        }
         loadProfileIntoEditor();
         updateProfileComboCollapsedStyle();
         onProfileSwitched();
@@ -4267,7 +4346,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 "This panel edits the logging profile of the current module. Each row is a "
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
                         + "are dropdowns, other rows accept text.");
-        HelpDialog.addToolbarActions(content,
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(toolbarNewButton.getIcon(), "New Profile",
                         "Creates a new profile with this module's default values."),
                 new HelpDialog.ActionItem(toolbarCopyButton.getIcon(), "Copy Configuration",
@@ -4292,7 +4372,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         "Re-reads the profiles and the selected profile from disk."),
                 new HelpDialog.ActionItem(toolbarDeleteButton.getIcon(), "Delete",
                         "Permanently deletes the selected profile — the built-in "
-                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted.")));
+        tabs.addTab("Reading the profile list", buildReadingProfileListTab());
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value."));
@@ -4340,7 +4423,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         + "<b>key/value setting</b> of that module's logging configuration: level rows "
                         + "are dropdowns, other rows accept text. A profile is a definition only: "
                         + "every value is compared against the selected profile's saved content.");
-        HelpDialog.addToolbarActions(content,
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
                 new HelpDialog.ActionItem(toolbarNewButton.getIcon(), "New Profile",
                         "Creates a new profile with this module's default values."),
                 new HelpDialog.ActionItem(toolbarCopyButton.getIcon(), "Copy Configuration",
@@ -4362,11 +4446,45 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         "Re-reads the profiles and the selected profile from disk."),
                 new HelpDialog.ActionItem(toolbarDeleteButton.getIcon(), "Delete",
                         "Permanently deletes the selected profile — the built-in "
-                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted."));
+                                + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be deleted.")));
+        tabs.addTab("Reading the profile list", buildReadingProfileListTab());
+        HelpDialog.addGap(content, 20);
+        content.add(tabs);
         HelpDialog.addGap(content, 12);
         content.add(HelpDialog.paragraph(
                 "The <b>Search</b> box matches the row label, key or value."));
         return content;
+    }
+
+    /**
+     * Builds the "Reading the profile list" tab for the logging profile help:
+     * the color cues (applied / selected), the applied sign, and the text-type
+     * cues (italic for the default, trailing asterisk for unsaved changes).
+     * The bold (initialized) cue is NOT included — it is not used in the
+     * generic logging profile combo (see {@link #profileEntryStyle}).
+     */
+    private JComponent buildReadingProfileListTab() {
+        JComponent tab = HelpDialog.tabContent();
+        HelpDialog.addSubsection(tab, "Color descriptions");
+        JLabel appliedSquare = new JLabel("\u25A0");
+        appliedSquare.setForeground(GuiColors.getApplied());
+        tab.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile currently applied to the running module."));
+        HelpDialog.addRowGap(tab);
+        JLabel selectedSquare = new JLabel("\u25A0");
+        selectedSquare.setForeground(GuiColors.getSelected());
+        tab.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The profile loaded into the editor."));
+
+        HelpDialog.addSubsection(tab, "Text types");
+        tab.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "The built-in default profile (the L0 baseline)."));
+        HelpDialog.addRowGap(tab);
+        tab.add(HelpDialog.cueRow(new JLabel("*"),
+                HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                "A marker of unsaved changes."));
+        return tab;
     }
 
     private void setEditorValue(JComponent editor, String value) {
