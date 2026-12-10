@@ -3,21 +3,16 @@ package application.module.database.gui;
 import application.module.database.api.MariaDbApiModels.MainVersionInfo;
 import application.module.database.profile.MariadbProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
-import jiconfont.icons.font_awesome.FontAwesome;
-import jiconfont.swing.IconFontSwing;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import javax.swing.SwingUtilities;
 import java.net.InetSocketAddress;
-import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,9 +36,11 @@ import static org.mockito.Mockito.when;
  * </p>
  * <p>
  * Since P2 the monolith is {@code MariaDBLegacyProfilePanel} (renamed, D3
- * name takeover by the new composed {@code MariaDBProfilePanel}); the
- * unsaved-changes goldens below target the legacy panel, whose behavior
- * must stay stable until the sections are extracted (P3/P5).
+ * name takeover by the new composed {@code MariaDBProfilePanel}). Since P5
+ * the unsaved-changes goldens below target the extracted headless
+ * {@link MariaDBPropertiesModel} SSOT (the monolith delegates to it) with the
+ * SAME assertions — green on both sides proves the extraction preserved the
+ * host contract.
  * </p>
  * <p>
  * Scope note: the Start/Stop/Restart SwingWorker flow is intentionally NOT
@@ -108,37 +105,34 @@ class MariaDBProfilePanelGoldenTest {
     @Test
     @DisplayName("hasUnsavedChanges is true when a value supplier diverges from the saved baseline")
     void unsavedChangesDetected() throws Exception {
-        MariaDBLegacyProfilePanel panel = panel();
+        MariaDBPropertiesModel model = new MariaDBPropertiesModel();
         MariadbProfile profile = mockProfileWithProperty("port", "3306");
-        injectProfile(panel, profile);
-        panel.getValueSuppliers().put("port", () -> "3307");
+        model.valueSuppliers().put("port", () -> "3307");
 
-        assertTrue(panel.hasUnsavedChanges(), "a diverged value supplier is an unsaved change");
-        assertEquals("MariaDB profile has unsaved configuration changes.", panel.getUnsavedChangesReport(),
-                "the report text is the panel's fixed unsaved-changes message");
+        assertTrue(model.hasUnsavedChanges(profile), "a diverged value supplier is an unsaved change");
+        assertEquals("MariaDB profile has unsaved configuration changes.", model.getUnsavedChangesReport(profile),
+                "the report text is the fixed unsaved-changes message");
     }
 
     @Test
     @DisplayName("hasUnsavedChanges is false while every value supplier matches the saved baseline")
     void noUnsavedChangesWhenMatching() throws Exception {
-        MariaDBLegacyProfilePanel panel = panel();
+        MariaDBPropertiesModel model = new MariaDBPropertiesModel();
         MariadbProfile profile = mockProfileWithProperty("port", "3306");
-        injectProfile(panel, profile);
-        panel.getValueSuppliers().put("port", () -> "3306");
+        model.valueSuppliers().put("port", () -> "3306");
 
-        assertFalse(panel.hasUnsavedChanges(), "matching values carry no unsaved change");
-        assertNull(panel.getUnsavedChangesReport(), "no unsaved change means no report");
+        assertFalse(model.hasUnsavedChanges(profile), "matching values carry no unsaved change");
+        assertNull(model.getUnsavedChangesReport(profile), "no unsaved change means no report");
     }
 
     @Test
     @DisplayName("a visible property without a supplier reads as an empty (diverged) value")
     void missingSupplierReadsAsEmpty() throws Exception {
-        MariaDBLegacyProfilePanel panel = panel();
+        MariaDBPropertiesModel model = new MariaDBPropertiesModel();
         MariadbProfile profile = mockProfileWithProperty("port", "3306");
-        injectProfile(panel, profile);
-        panel.getValueSuppliers().remove("port");
+        model.valueSuppliers().remove("port");
 
-        assertTrue(panel.hasUnsavedChanges(),
+        assertTrue(model.hasUnsavedChanges(profile),
                 "a visible key with no supplier contributes \"\" — diverged from the saved \"3306\"");
     }
 
@@ -175,39 +169,10 @@ class MariaDBProfilePanelGoldenTest {
         }
     }
 
-    /** The shared panel instance (built once on the EDT; heavy UI construction). */
-    private static final AtomicReference<MariaDBLegacyProfilePanel> PANEL = new AtomicReference<>();
-
-    private static MariaDBLegacyProfilePanel panel() throws InterruptedException,
-            java.lang.reflect.InvocationTargetException {
-        if (PANEL.get() == null) {
-            AtomicReference<Throwable> error = new AtomicReference<>();
-            SwingUtilities.invokeAndWait(() -> {
-                try {
-                    IconFontSwing.register(FontAwesome.getIconFont());
-                    // A null profile name: no on-disk profile is loaded (pure UI shell).
-                    PANEL.set(new MariaDBLegacyProfilePanel(null));
-                } catch (Throwable t) {
-                    error.set(t);
-                }
-            });
-            if (error.get() != null) {
-                throw new IllegalStateException("failed to construct the golden-test panel", error.get());
-            }
-        }
-        return PANEL.get();
-    }
-
     private static MariadbProfile mockProfileWithProperty(String key, String savedValue) {
         MariadbProfile profile = mock(MariadbProfile.class);
         when(profile.getVisibleProperties()).thenReturn(Set.of(key));
         when(profile.getConfiguration()).thenReturn(Map.of(key, savedValue));
         return profile;
-    }
-
-    private static void injectProfile(MariaDBLegacyProfilePanel panel, MariadbProfile profile) throws Exception {
-        Field field = MariaDBLegacyProfilePanel.class.getDeclaredField("currentProfile");
-        field.setAccessible(true);
-        field.set(panel, profile);
     }
 }

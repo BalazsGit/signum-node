@@ -104,8 +104,15 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     private MariadbProfile currentProfile; // Refactored: Use MariadbProfile object
-    private JsonObject appliedProfileSettings = new JsonObject();
-    private final Map<String, Supplier<String>> valueSuppliers = new HashMap<>();
+
+    /**
+     * The headless Properties-section state SSOT (P5 section extraction):
+     * owns the value-supplier registry and the applied-settings snapshot.
+     * This panel is the Swing view over it; the public accessors below
+     * delegate to it, so the facade/host contract is unchanged.
+     */
+    private final MariaDBPropertiesModel properties = new MariaDBPropertiesModel();
+
     private final Map<String, JComponent> propertyComponents = new HashMap<>();
     private final Map<String, String> helpTexts = new HashMap<>();
     private final Map<String, String> defaultValues = new HashMap<>();
@@ -229,19 +236,11 @@ public class MariaDBLegacyProfilePanel extends JPanel {
      */
 
     public String getUnsavedChangesReport() {
-        return hasUnsavedChanges() ? "MariaDB profile has unsaved configuration changes." : null;
+        return properties.getUnsavedChangesReport(currentProfile);
     }
 
     public boolean hasUnsavedChanges() {
-        if (currentProfile == null)
-            return false;
-        for (String key : currentProfile.getVisibleProperties()) {
-            String currentVal = valueSuppliers.get(key) != null ? valueSuppliers.get(key).get() : "";
-            String savedVal = currentProfile.getConfiguration().getOrDefault(key, "");
-            if (!currentVal.equals(savedVal))
-                return true;
-        }
-        return false;
+        return properties.hasUnsavedChanges(currentProfile);
     }
 
     public String getMariaDBProfileName() {
@@ -285,7 +284,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     public void setAppliedProfileSettings(JsonObject settings) {
-        this.appliedProfileSettings = settings;
+        properties.setAppliedProfileSettings(settings);
         refreshUIColors();
     }
 
@@ -301,7 +300,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     public Map<String, Supplier<String>> getValueSuppliers() {
-        return valueSuppliers;
+        return properties.valueSuppliers();
     }
 
     public Map<String, String> getHelpTexts() {
@@ -811,7 +810,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         allPropertyRows.removeIf(row -> row.originalParent == step2ContentPanel);
         configurationKeysTracked.forEach(key -> {
             propertyComponents.remove(key);
-            valueSuppliers.remove(key);
+            properties.valueSuppliers().remove(key);
         });
         configurationKeysTracked.clear();
 
@@ -1216,15 +1215,15 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             toggleConsole();
         appendLog("\n--- Creating Database: " + newDbName + " ---");
 
-        String appUser = valueSuppliers.containsKey("appUsername") ? valueSuppliers.get("appUsername").get() : "";
-        String permissions = valueSuppliers.containsKey("appUserPermissions")
-                ? valueSuppliers.get("appUserPermissions").get()
+        String appUser = properties.valueSuppliers().containsKey("appUsername") ? properties.valueSuppliers().get("appUsername").get() : "";
+        String permissions = properties.valueSuppliers().containsKey("appUserPermissions")
+                ? properties.valueSuppliers().get("appUserPermissions").get()
                 : "ALL";
 
-        if (valueSuppliers.containsKey("adminUsername"))
-            currentProfile.setAdminUsername(valueSuppliers.get("adminUsername").get());
-        if (valueSuppliers.containsKey("adminPassword"))
-            currentProfile.setAdminPassword(valueSuppliers.get("adminPassword").get());
+        if (properties.valueSuppliers().containsKey("adminUsername"))
+            currentProfile.setAdminUsername(properties.valueSuppliers().get("adminUsername").get());
+        if (properties.valueSuppliers().containsKey("adminPassword"))
+            currentProfile.setAdminPassword(properties.valueSuppliers().get("adminPassword").get());
 
         final JProgressBar progressBar = new JProgressBar(0, 100);
         progressBar.setStringPainted(true);
@@ -1306,8 +1305,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             return;
         }
 
-        currentProfile.setAdminUsername(valueSuppliers.get("adminUsername").get());
-        currentProfile.setAdminPassword(valueSuppliers.get("adminPassword").get());
+        currentProfile.setAdminUsername(properties.valueSuppliers().get("adminUsername").get());
+        currentProfile.setAdminPassword(properties.valueSuppliers().get("adminPassword").get());
 
         final JProgressBar progressBar = new JProgressBar(0, 100);
         progressBar.setStringPainted(true);
@@ -1427,7 +1426,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // Collect current UI values for all visible config properties and update the
         // profile object
         for (String key : currentProfile.getVisibleProperties()) {
-            Supplier<String> supplier = valueSuppliers.get(key);
+            Supplier<String> supplier = properties.valueSuppliers().get(key);
             if (supplier != null) {
                 currentProfile.getConfiguration().put(key, supplier.get());
             }
@@ -1527,7 +1526,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         for (Map.Entry<String, JComponent> entry : propertyComponents.entrySet()) {
             String key = entry.getKey();
             JComponent comp = entry.getValue();
-            String val = getProfileValue(currentProfile, key);
+            String val = properties.getProfileValue(currentProfile, key);
 
             if (val == null)
                 val = "";
@@ -1612,112 +1611,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         updateProfileButtonStates();
     }
 
-    // Helper to get value from MariadbProfile based on key
-    private String getProfileValue(MariadbProfile profile, String key) {
-        if (profile == null)
-            return "";
-        if (key != null && key.startsWith("db_name_")) {
-            String id = key.substring(8);
-            return profile.getCreatedDatabases().stream()
-                    .filter(db -> db.id.equals(id))
-                    .map(db -> db.name)
-                    .findFirst()
-                    .orElse("");
-        }
-        switch (key) {
-            case "profileName":
-                return profile.getProfileName();
-            case "installedVersion":
-                return profile.getInstalledVersion();
-            case "downloadedVersion":
-                return profile.getDownloadedVersion();
-            case "downloadedOs":
-                return profile.getDownloadedOs();
-            case "downloadedArch":
-                return profile.getDownloadedArch();
-            case "step1Completed":
-                return String.valueOf(profile.isStep1Completed());
-            case "step2Completed":
-                return String.valueOf(profile.isStep2Completed());
-            case "step3Completed":
-                return String.valueOf(profile.isStep3Completed());
-            case "isReady":
-                return String.valueOf(profile.isReady());
-            case "adminUsername":
-                return profile.getAdminUsername();
-            case "adminPassword":
-                return profile.getAdminPassword();
-            case "appUsername":
-                return profile.getAppUsername();
-            case "appUserPassword":
-                return profile.getAppUserPassword();
-            case "appUserPermissions":
-                return profile.getAppUserPermissions();
-            default:
-                return profile.getConfiguration().getOrDefault(key, "");
-        }
-    }
-
-    // Helper to set value in MariadbProfile based on key
-    private void setProfileValue(MariadbProfile profile, String key, String value) {
-        if (profile == null)
-            return;
-        if (key != null && key.startsWith("db_name_")) {
-            String id = key.substring(8);
-            profile.getCreatedDatabases().stream()
-                    .filter(db -> db.id.equals(id))
-                    .findFirst()
-                    .ifPresent(db -> db.name = value);
-            return;
-        }
-        switch (key) {
-            case "profileName":
-                profile.setProfileName(value);
-                break;
-            case "installedVersion":
-                profile.setInstalledVersion(value);
-                break;
-            case "downloadedVersion":
-                profile.setDownloadedVersion(value);
-                break;
-            case "downloadedOs":
-                profile.setDownloadedOs(value);
-                break;
-            case "downloadedArch":
-                profile.setDownloadedArch(value);
-                break;
-            case "step1Completed":
-                profile.setStep1Completed(Boolean.parseBoolean(value));
-                break;
-            case "step2Completed":
-                profile.setStep2Completed(Boolean.parseBoolean(value));
-                break;
-            case "step3Completed":
-                profile.setStep3Completed(Boolean.parseBoolean(value));
-                break;
-            case "isReady":
-                profile.setReady(Boolean.parseBoolean(value));
-                break;
-            case "adminUsername":
-                profile.setAdminUsername(value);
-                break;
-            case "adminPassword":
-                profile.setAdminPassword(value);
-                break; // Handle securely if needed
-            case "appUsername":
-                profile.setAppUsername(value);
-                break;
-            case "appUserPassword":
-                profile.setAppUserPassword(value);
-                break; // Handle securely if needed
-            case "appUserPermissions":
-                profile.setAppUserPermissions(value);
-                break;
-            default:
-                profile.getConfiguration().put(key, value);
-                break;
-        }
-    }
+    // Profile value mapping (get/set by key) lives in MariaDBPropertiesModel
+    // (P5 section extraction: the headless Properties SSOT).
 
     private void filterProperties(String text) {
         boolean isSearch = text != null && !text.trim().isEmpty();
@@ -2400,7 +2295,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
         // Transfer GUI data to profile for Step 2
         for (String key : currentProfile.getVisibleProperties()) {
-            Supplier<String> supplier = valueSuppliers.get(key);
+            Supplier<String> supplier = properties.valueSuppliers().get(key);
             if (supplier != null) {
                 currentProfile.getConfiguration().put(key, supplier.get());
             }
@@ -2513,16 +2408,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
      * }
      */
 
-    private JsonObject getDataFromUI() {
-        JsonObject data = new JsonObject();
-        for (Map.Entry<String, Supplier<String>> entry : valueSuppliers.entrySet()) {
-            String val = entry.getValue().get();
-            if (val != null) {
-                data.addProperty(entry.getKey(), val);
-            }
-        }
-        return data;
-    }
+    // The save/apply payload builder (all supplier values -> JsonObject) lives
+    // in MariaDBPropertiesModel#dataFromSuppliers (P5 section extraction).
 
     // Loads the persisted profile.json for the currently selected profile folder.
     // This method is responsible for producing the exact MariadbProfile object that
@@ -2626,14 +2513,14 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             Path jsonFile = appliedProfileFolder.resolve("profile.json");
             if (Files.exists(jsonFile)) {
                 try (BufferedReader reader = Files.newBufferedReader(jsonFile, StandardCharsets.UTF_8)) {
-                    this.appliedProfileSettings = JsonParser.parseReader(reader).getAsJsonObject();
+                    properties.setAppliedProfileSettings(JsonParser.parseReader(reader).getAsJsonObject());
                 } catch (Exception e) {
                     logger.warn("Could not load applied database profile settings: {}", e.getMessage());
-                    this.appliedProfileSettings = new JsonObject();
+                    properties.setAppliedProfileSettings(new JsonObject());
                 }
             }
         } else {
-            this.appliedProfileSettings = new JsonObject();
+            properties.setAppliedProfileSettings(new JsonObject());
         }
         refreshUIColors();
     }
@@ -2650,7 +2537,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         propertyComponents.keySet().removeIf(k -> k.startsWith("db_name_"));
         permissionCheckboxMaps.keySet().removeIf(k -> k.startsWith("db_name_"));
         propertyComponents.keySet().removeIf(k -> k.endsWith("_permissions_dialog")); // For dialogs
-        valueSuppliers.keySet().removeIf(key -> key.startsWith("db_name_"));
+        properties.valueSuppliers().keySet().removeIf(key -> key.startsWith("db_name_"));
 
         if (currentProfile != null && !currentProfile.getCreatedDatabases().isEmpty()) {
             for (MariadbProfile.DatabaseInfo db : currentProfile.getCreatedDatabases()) {
@@ -2665,7 +2552,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
                 JTextField nameField = createStyledTextField(db.name);
                 propertyComponents.put(propKey, nameField);
-                valueSuppliers.put(propKey, nameField::getText);
+                properties.valueSuppliers().put(propKey, nameField::getText);
 
                 nameField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
                     private void update() {
@@ -3254,7 +3141,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // propertyComponents and valueSuppliers are now set within PermissionsComboBox
         // constructor
         // propertyComponents.put(propertyKey, permissionPanel);
-        // valueSuppliers.put(propertyKey, () -> getPermissionsString(propertyKey));
+        // properties.valueSuppliers().put(propertyKey, () -> getPermissionsString(propertyKey));
 
         // Add help button
         JButton helpBtn = new HelpButton();
@@ -3306,7 +3193,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             ConfigurationUtils.styleInputComponent(combo);
             ConfigurationUtils.fixComponentSize(combo);
             inputComponent = combo;
-            valueSuppliers.put(propertyKey, () -> {
+            properties.valueSuppliers().put(propertyKey, () -> {
                 Object selectedItem = combo.getSelectedItem();
                 return selectedItem != null ? selectedItem.toString() : "";
             });
@@ -3316,7 +3203,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         } else {
             final JTextField textField = (existingTextField != null) ? existingTextField : createStyledTextField("");
             inputComponent = textField;
-            valueSuppliers.put(propertyKey, () -> {
+            properties.valueSuppliers().put(propertyKey, () -> {
                 String text = textField.getText();
                 return text != null ? text : "";
             });
@@ -3376,7 +3263,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 refreshBtn.setToolTipText("Sync this property to my.ini immediately");
                 refreshBtn.addActionListener(e -> {
                     try {
-                        currentProfile.getConfiguration().put(propertyKey, valueSuppliers.get(propertyKey).get());
+                        currentProfile.getConfiguration().put(propertyKey, properties.valueSuppliers().get(propertyKey).get());
                         currentProfile.writeConfigFile();
                         updateUIFromData();
                     } catch (IOException ex) {
@@ -3441,7 +3328,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         panel.add(passwordField, row.inputConstraints);
 
         propertyComponents.put(propertyKey, passwordField);
-        valueSuppliers.put(propertyKey, () -> {
+        properties.valueSuppliers().put(propertyKey, () -> {
             char[] password = passwordField.getPassword();
             return password != null ? new String(password) : "";
         });
@@ -3508,48 +3395,14 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     private void updateColor(JComponent comp, String propKey) {
-        String savedValue = getProfileValue(currentProfile, propKey); // Use MariadbProfile
-        String appliedValue = "";
-        if (propKey != null && propKey.startsWith("db_name_")) {
-            String id = propKey.substring(8);
-            if (appliedProfileSettings.has("createdDatabases")
-                    && !appliedProfileSettings.get("createdDatabases").isJsonNull()) {
-                JsonArray dbs = appliedProfileSettings.getAsJsonArray("createdDatabases");
-                for (JsonElement el : dbs) {
-                    JsonObject obj = el.getAsJsonObject();
-                    if (obj.has("id") && obj.get("id").getAsString().equals(id)) {
-                        appliedValue = obj.has("name") ? obj.get("name").getAsString() : "";
-                        break;
-                    }
-                }
-            }
-        } else {
-            appliedValue = appliedProfileSettings.has(propKey) ? appliedProfileSettings.get(propKey).getAsString()
-                    : "";
-        }
-
-        String currentValue = valueSuppliers.get(propKey) != null ? valueSuppliers.get(propKey).get() : "";
-        if (currentValue == null) {
-            currentValue = "";
-        }
-
-        boolean isMyIniProp = currentProfile != null && currentProfile.isMyIniProperty(propKey);
-        boolean isSavedInFile = currentProfile != null && currentProfile.isKeyInConfigFile(propKey);
-
-        Color color;
-        if ((isMyIniProp && !isSavedInFile) || !currentValue.equals(savedValue)) {
-            color = GuiColors.getUnsaved();
-        } else if (currentValue.equals(appliedValue)) {
-            color = GuiColors.getApplied();
-        } else {
-            color = GuiColors.getSaved();
-        }
-        comp.setForeground(color);
+        // The value-state decision (unsaved / applied / saved + modified) is
+        // the model's contract; this panel only applies the Swing result.
+        MariaDBPropertiesModel.ValueState state = properties.valueState(currentProfile, propKey);
+        comp.setForeground(state.getColor());
 
         PropertyRow row = allPropertyRows.stream().filter(r -> propKey.equals(r.propertyKey)).findFirst().orElse(null);
         if (row != null && row.label != null) {
-            boolean isModified = !currentValue.equals(savedValue) || (isMyIniProp && !isSavedInFile);
-            row.label.setText(isModified ? row.labelText + " *" : row.labelText);
+            row.label.setText(state.isModified() ? row.labelText + " *" : row.labelText);
         }
     }
 
@@ -3563,7 +3416,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         ConfigurationUtils.fixComponentSize(comboBox);
 
         propertyComponents.put(propertyKey, comboBox);
-        valueSuppliers.put(propertyKey, comboBox::getSelectedItemsString);
+        properties.valueSuppliers().put(propertyKey, comboBox::getSelectedItemsString);
 
         return comboBox;
     }
