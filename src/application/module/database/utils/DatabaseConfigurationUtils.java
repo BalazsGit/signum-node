@@ -15,6 +15,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import application.module.database.api.MariaDbApiModels;
 import application.module.database.gui.DatabaseConfigurationPanel;
 import application.module.database.profile.MariadbProfile;
 import application.module.database.profile.MariadbProfile.DatabaseInfo;
@@ -176,6 +177,55 @@ public class DatabaseConfigurationUtils {
      * Base URL for MariaDB version API.
      */
     public static final String MARIA_DB_API_BASE_URL = "https://downloads.mariadb.org/rest-api/mariadb/";
+
+    /**
+     * Fetches the list of available MariaDB major releases from the version
+     * API (the {@code major_releases} array; each entry's {@code release_id}
+     * becomes a {@link MariaDbApiModels.MainVersionInfo}).
+     * <p>
+     * Single source of truth for the MariaDB version API (the former
+     * {@code MariaDBProfilePanel.fetchMajorReleases} static, relocated here so
+     * both the MariaDB profile panel and the future profile wizard can share
+     * the headless logic).
+     * </p>
+     * <p>
+     * Failure-tolerant by contract: any error (HTTP status other than 200,
+     * malformed JSON, unreachable host) degrades to an EMPTY list — this
+     * method never throws.
+     * </p>
+     *
+     * @param apiUrl the version-API base URL to query
+     * @return the available major releases in API order (never null, possibly empty)
+     */
+    public static List<MariaDbApiModels.MainVersionInfo> fetchMajorReleases(String apiUrl) {
+        List<MariaDbApiModels.MainVersionInfo> mainVersions = new ArrayList<>();
+        try {
+            URL url = new URL(apiUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+
+            if (conn.getResponseCode() == HttpURLConnection.HTTP_OK) {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    JsonObject response = JsonParser.parseReader(reader).getAsJsonObject();
+                    if (response.has("major_releases")) {
+                        response.getAsJsonArray("major_releases").forEach(el -> {
+                            JsonObject obj = el.getAsJsonObject();
+                            MariaDbApiModels.MainVersionInfo mv = new MariaDbApiModels.MainVersionInfo();
+                            mv.name = obj.get("release_id").getAsString();
+                            mainVersions.add(mv);
+                        });
+                        logger.debug("Successfully fetched {} MariaDB major releases.", mainVersions.size());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            logger.error("Error fetching MariaDB major releases: {}", e.getMessage());
+        }
+        return mainVersions;
+    }
 
     /**
      * JDBC Connection URL parsing pattern.
@@ -432,6 +482,110 @@ public class DatabaseConfigurationUtils {
             logger.error("Error creating default global settings file {}: {}", settingsFile, e.getMessage());
         }
         return defaultSettings;
+    }
+
+    /**
+     * Persists the given global settings to the {@code settings.json} file
+     * (the {@link #loadGlobalSettings()} counterpart — the single write
+     * SSOT) and refreshes the in-memory cache with it.
+     *
+     * @param settings the settings to persist (not null)
+     * @throws IllegalStateException if the file cannot be written — a lost
+     *             persist (e.g. a dropped tab order) must never fail silently
+     */
+    public static synchronized void saveGlobalSettings(JsonObject settings) {
+        if (settings == null) {
+            throw new IllegalArgumentException("settings must not be null");
+        }
+        Path settingsFile = PathUtils.resolvePath(DATABASE_BASE_DIR).resolve("settings.json");
+        try (BufferedWriter writer = Files.newBufferedWriter(settingsFile, StandardCharsets.UTF_8)) {
+            writer.write(GSON.toJson(settings));
+            logger.info("Saved global settings to: {}", settingsFile);
+        } catch (IOException e) {
+            logger.error("Error saving global settings to {}: {}", settingsFile, e.getMessage());
+            throw new IllegalStateException("Failed to save global settings to " + settingsFile, e);
+        }
+        cachedGlobalSettings = settings;
+    }
+
+    /**
+     * The user-defined profile tab display order (plan D7) — an ordered list
+     * of profile names, or {@code null} while unset (the key is absent from
+     * {@code settings.json}, the filesystem discovery order applies).
+     *
+     * @return the persisted tab order (null while unset)
+     * @see #setTabOrder(List)
+     */
+    public static List<String> getTabOrder() {
+        JsonObject settings = loadGlobalSettings();
+        if (!settings.has("tabOrder") || settings.get("tabOrder").isJsonNull()) {
+            return null;
+        }
+        List<String> order = new ArrayList<>();
+        for (JsonElement element : settings.getAsJsonArray("tabOrder")) {
+            order.add(element.getAsString());
+        }
+        return order;
+    }
+
+    /**
+     * Persists the user-defined profile tab display order (plan D7);
+     * {@code null} removes the setting (the discovery order applies again).
+     *
+     * @param order the ordered profile names (may be null to clear)
+     * @see #getTabOrder()
+     */
+    public static synchronized void setTabOrder(List<String> order) {
+        JsonObject settings = loadGlobalSettings();
+        if (order == null) {
+            settings.remove("tabOrder");
+        } else {
+            JsonArray array = new JsonArray();
+            order.forEach(array::add);
+            settings.add("tabOrder", array);
+        }
+        saveGlobalSettings(settings);
+    }
+
+    /**
+     * The last selected profile tab (plan D7), or {@code null} while unset.
+     *
+     * @return the persisted selected profile name (possibly null)
+     * @see #setSelectedProfile(String)
+     */
+    public static String getSelectedProfile() {
+        JsonObject settings = loadGlobalSettings();
+        if (!settings.has("selectedProfile") || settings.get("selectedProfile").isJsonNull()) {
+            return null;
+        }
+        return settings.get("selectedProfile").getAsString();
+    }
+
+    /**
+     * Persists the last selected profile tab (plan D7); {@code null} removes
+     * the setting.
+     *
+     * @param profileName the selected profile name (may be null to clear)
+     * @see #getSelectedProfile()
+     */
+    public static synchronized void setSelectedProfile(String profileName) {
+        JsonObject settings = loadGlobalSettings();
+        if (profileName == null) {
+            settings.remove("selectedProfile");
+        } else {
+            settings.addProperty("selectedProfile", profileName);
+        }
+        saveGlobalSettings(settings);
+    }
+
+    /**
+     * Drops the in-memory {@code settings.json} cache so the next
+     * {@link #loadGlobalSettings()} re-reads the file from disk.
+     * Test support: the JVM-level cache outlives single test classes, and a
+     * deterministic persistence round-trip test must read what it wrote.
+     */
+    public static synchronized void clearGlobalSettingsCache() {
+        cachedGlobalSettings = null;
     }
 
     /**

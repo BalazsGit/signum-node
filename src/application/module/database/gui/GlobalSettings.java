@@ -2,6 +2,8 @@ package application.module.database.gui;
 
 import com.google.gson.annotations.SerializedName;
 
+import java.util.List;
+
 /**
  * Representation of settings.json.
  */
@@ -14,6 +16,23 @@ public class GlobalSettings {
 
     @SerializedName("sqlite")
     private EngineGlobalSettings sqlite = new EngineGlobalSettings();
+
+    /**
+     * The user-defined profile tab display order (the node
+     * {@code ProfileConfig.tabOrder} analog, stored in the database module's
+     * own settings.json — plan D7). An ordered list of profile names;
+     * {@code null} (the default, the key is absent from the file) means the
+     * filesystem discovery order applies.
+     */
+    @SerializedName("tabOrder")
+    private List<String> tabOrder;
+
+    /**
+     * The last selected profile tab (the tab to focus on boot), persisted
+     * alongside {@link #tabOrder} (plan D7); {@code null} while unset.
+     */
+    @SerializedName("selectedProfile")
+    private String selectedProfile;
 
     public static class EngineGlobalSettings {
         private String versionInfoUrl = "";
@@ -71,5 +90,21 @@ public class GlobalSettings {
         if ("sqlite".equals(key))
             return sqlite;
         return new EngineGlobalSettings();
+    }
+
+    public List<String> getTabOrder() {
+        return tabOrder;
+    }
+
+    public void setTabOrder(List<String> tabOrder) {
+        this.tabOrder = tabOrder;
+    }
+
+    public String getSelectedProfile() {
+        return selectedProfile;
+    }
+
+    public void setSelectedProfile(String selectedProfile) {
+        this.selectedProfile = selectedProfile;
     }
 }
