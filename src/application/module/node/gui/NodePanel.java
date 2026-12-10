@@ -686,15 +686,18 @@ public class NodePanel extends JPanel  {
             JLabel title = new JLabel("No node profiles yet");
             title.setFont(title.getFont().deriveFont(java.awt.Font.BOLD, 22f));
             GuiFontManager.applyDefaultFont(title);
+            title.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
 
             JLabel text = new JLabel(
                     "Create your first profile to start the node — or headlessly:  signum-node profile create <name>");
             GuiFontManager.applyDefaultFont(text);
+            text.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
 
             JButton button = new JButton("Create Node Profile");
             button.setFocusable(false);
             button.addActionListener(e -> openSetupWizard());
             GuiFontManager.applyDefaultFont(button);
+            button.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
 
             onboardingPanel.add(Box.createVerticalGlue());
             onboardingPanel.add(title);

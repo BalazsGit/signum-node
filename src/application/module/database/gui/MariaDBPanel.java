@@ -497,15 +497,18 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
             JLabel title = new JLabel("No MariaDB profiles yet");
             title.setFont(title.getFont().deriveFont(java.awt.Font.BOLD, 22f));
             GuiFontManager.applyDefaultFont(title);
+            title.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
 
             JLabel text = new JLabel(
                     "Create your first profile to manage a MariaDB server instance.");
             GuiFontManager.applyDefaultFont(text);
+            text.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
 
             JButton button = new JButton("Create MariaDB Profile");
             button.setFocusable(false);
             button.addActionListener(e -> openNewProfile());
             GuiFontManager.applyDefaultFont(button);
+            button.setAlignmentX(java.awt.Component.CENTER_ALIGNMENT);
 
             onboardingPanel.add(javax.swing.Box.createVerticalGlue());
             onboardingPanel.add(title);
