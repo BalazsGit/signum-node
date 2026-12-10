@@ -443,15 +443,23 @@ public final class PropertiesProfileLoader {
      * <p>
      * Example usage:
      * <pre>{@code
-     * // Initialize node module profiles and logging configs
+     * // Opt-in fallback placeholders (both names non-null)
      * PropertiesProfileLoader.initializeModule(
-     *         "../conf", "node", reservedNames, "node", "logging");
+     *         "../conf", "my-module", reservedNames, "fallback", "logging-fallback");
+     * // No auto-created placeholders (both names null)
+     * PropertiesProfileLoader.initializeModule(
+     *         "../conf", "node", reservedNames, null, null);
      * }</pre>
      *
      * @param confRoot           base configuration root (e.g., "../conf")
      * @param moduleId           module identifier (e.g., "node", "database", "system")
      * @param reservedNames      set of reserved profile names to exclude from discovery
-     * @param profilePlaceholder fallback profile name for profiles category
+     * @param profilePlaceholder fallback profile name for profiles category, or {@code null}
+     *                           to skip the profile placeholder entirely. Pass {@code null}
+     *                           when a zero-profile state is an intended empty state rather
+     *                           than a failure (e.g., the node module: the GUI shows its
+     *                           onboarding empty state and the user creates a profile on
+     *                           demand — an empty profile must NOT be auto-created).
      * @param loggingPlaceholder fallback profile name for logging category, or {@code null}
      *                           to skip the logging placeholder entirely. Pass {@code null}
      *                           when logging profiles fall back to the module's L0 built-in
@@ -480,12 +488,18 @@ public final class PropertiesProfileLoader {
         syncDefaultFileFromClasspath(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
                 DEFAULT_LOGGING_DEFAULT_FILENAME, loggingDefaultResource);
 
-        // Step 3: Create the fallback profile placeholder if no user profiles discovered.
-        // The logging placeholder is OPTIONAL (only created when a non-null name is given):
+        // Step 3: Create the fallback placeholders when no user profiles are discovered.
+        // BOTH placeholders are OPTIONAL (created only when a non-null name is given):
         // logging profiles fall back to the L0 built-in defaults while none exist, so an
-        // empty logging.properties must not be created automatically.
-        ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_PROFILES,
-                reservedNames, profilePlaceholder);
+        // empty logging.properties must not be created automatically; and a module may
+        // equally treat the zero-profile state as an intended empty state (GUI onboarding)
+        // and skip the profile placeholder — the node module does this (see
+        // NodeProfileRepository.initialize): an empty node profile must never be
+        // auto-created.
+        if (profilePlaceholder != null) {
+            ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_PROFILES,
+                    reservedNames, profilePlaceholder);
+        }
         if (loggingPlaceholder != null) {
             ensureEmptyPlaceholderIfNoProfiles(confRoot, moduleId, DEFAULT_CATEGORY_LOGGING,
                     reservedNames, loggingPlaceholder);

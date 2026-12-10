@@ -166,7 +166,10 @@ public class NodePanel extends JPanel  {
     private void startAsyncProfileLoading() {
         Thread loaderThread = new Thread(() -> {
             try {
-                // Initialize profiles first: sync defaults, create fallback placeholders if needed
+                // Initialize profiles first: ensure directories + sync reference templates.
+                // The node module NEVER auto-creates an empty profile: with zero profiles
+                // the onboarding empty state below is the intended landing (the user
+                // creates a profile on demand via the setup wizard / New Profile).
                 NodeProfileRepository.initialize();
 
                 // Discover profiles from filesystem

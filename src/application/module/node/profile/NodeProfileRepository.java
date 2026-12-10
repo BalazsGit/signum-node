@@ -4,7 +4,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import application.module.logging.LoggingAssignmentStore;
-import application.utils.config.ModuleIds;
 import application.utils.config.PropertiesProfileLoader;
 import application.utils.config.ReservedNames;
 
@@ -522,34 +521,27 @@ public final class NodeProfileRepository {
     }
 
     /**
-     * Ensures empty placeholder files exist for the profiles category when no user
-     * profiles are discovered. No logging placeholder is created: logging profiles
-     * fall back to the built-in L0 defaults while none exist, so an empty
-     * {@code logging.properties} must never be auto-created.
-     */
-    public static void ensureEmptyPlaceholdersIfNeeded() {
-        PropertiesProfileLoader.ensureEmptyPlaceholdersForModule(
-                NodeProfile.CONF_ROOT, NodeProfile.MODULE_ID, NodeProfile.RESERVED_PROFILE_NAMES,
-                ModuleIds.NODE, null);
-    }
-
-    /**
-     * Full initialization: sync defaults + create placeholders if needed.
+     * Full initialization: ensure the profile/logging directories exist and sync
+     * the reference templates.
      * <p>
      * In the two-layer architecture, the L1 user-owned default files no
      * longer exist. Templates are synced into {@code template/} subdirectories
      * (outside the profile discovery scope).
      * <p>
-     * The logging placeholder is intentionally {@code null}: no empty
-     * {@code logging.properties} is created when the user has no logging
-     * profiles (logging falls back to the L0 built-in defaults; the user
-     * creates a logging profile on demand).
+     * <b>An empty node profile is NEVER auto-created:</b> both placeholders are
+     * intentionally passed as {@code null}. A zero-profile state is an intended
+     * empty state — the GUI shows its onboarding empty state (the user creates
+     * a profile on demand via the setup wizard or the New Profile action), and
+     * the headless path logs a warning with an explicit CLI hint
+     * ({@code signum-node profile create <name>}). Restarting the application
+     * with no node profiles therefore keeps the empty state instead of
+     * silently recreating an empty profile.
      * <p>
      * Call this once during application startup, before any profile loading occurs.
      */
     public static void initialize() {
         PropertiesProfileLoader.initializeModule(
                 NodeProfile.CONF_ROOT, NodeProfile.MODULE_ID, NodeProfile.RESERVED_PROFILE_NAMES,
-                ModuleIds.NODE, null);
+                null, null);
     }
 }

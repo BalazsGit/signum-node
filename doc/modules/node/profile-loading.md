@@ -351,17 +351,23 @@ if (!file.exists(target)) {
 
 ### Placeholder File Creation
 
-Only the **profile** placeholder (`node.properties`) is created when no user profiles are
-discovered. The **logging** placeholder (`logging.properties`) is intentionally **not**
-created — logging profiles fall back to the module's L0 built-in defaults while none exist,
-so the user creates a logging profile on demand (it is never auto-created by the app,
-the node bootstrap, or the `dist`/package Gradle tasks):
+**No empty node profile is ever auto-created** (since the onboarding empty-state
+change). When no user profiles are discovered, the zero-profile state is an
+**intended empty state**, not a failure:
+
+- **GUI:** `NodePanel` shows its onboarding empty state (setup wizard / New Profile).
+- **Headless:** `NodeModule` logs a warning with an explicit CLI hint
+  (`signum-node profile create <name>`).
+
+The generic loader utility `ensureEmptyPlaceholderIfNoProfiles(...)` still exists
+for modules that opt in to a fallback placeholder, but `NodeProfileRepository.initialize()`
+passes `null` for both the profile and the logging placeholder, so
+`conf/node/profiles/node.properties` (and `logging.properties`) are never created
+automatically — a profile deletion + restart keeps the empty state:
 
 ```java
-int profileCount = PropertiesProfileLoader.countProfiles("../conf", "node", "profiles", reservedNames);
-if (profileCount == 0) {
-    // Create the empty node.properties placeholder (logging.properties is NOT created)
-}
+// NodeProfileRepository.initialize() — no auto-created placeholders:
+PropertiesProfileLoader.initializeModule(confRoot, "node", reservedNames, null, null);
 ```
 
 ---
@@ -454,7 +460,7 @@ graph TD
 | `loadProfile(root, module, category, name)` | Loads single profile into Properties |
 | `loadAll<T>(root, module, category, reserved, factory, type)` | Batch loads all `.properties` profiles |
 | `syncDefaultFile(root, module, category, filename, resource)` | Syncs default file using SHA-256 |
-| `ensureEmptyPlaceholderIfNoProfiles(...)` | Creates placeholders when needed |
+| `ensureEmptyPlaceholderIfNoProfiles(...)` | OPT-IN fallback: creates a placeholder only when a non-null name is passed (the node module passes `null` — never auto-creates) |
 
 ### NodeProfile Methods
 
@@ -464,7 +470,7 @@ graph TD
 | `loadByName(String)` | Load specific profile by name |
 | `discoverProfileNames()` | List available (non-reserved) profile names |
 | `isReservedProfileName(String)` | Check if name is reserved |
-| `initialize()` | Full init: sync defaults + placeholders |
+| `initialize()` | Full init: ensure dirs + sync templates (NO auto-created empty profile — the zero-profile state stays empty: GUI onboarding / headless CLI hint) |
 
 ---
 

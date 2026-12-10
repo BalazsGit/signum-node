@@ -768,6 +768,30 @@ class PropertiesProfileLoaderTest {
             assertFalse(Files.exists(loggingDir.resolve("logging.properties")),
                     "no logging.properties must be created when loggingPlaceholder is null");
         }
+
+        @Test
+        @DisplayName("does not create a profile placeholder when profilePlaceholder is null (node-module policy)")
+        void initializeModule_GivenNullProfilePlaceholder_SkipsProfilePlaceholder() throws Exception {
+            // Arrange
+            String confRoot = tempDir.toString();
+            String moduleId = "no-profile-placeholder";
+            Set<String> reserved = RESERVED;
+
+            // Act — both placeholders null: a zero-profile state is an intended empty state
+            PropertiesProfileLoader.initializeModule(confRoot, moduleId, reserved, null, null);
+
+            // Assert - directories are still ensured (step 1), but NO profile placeholder is
+            // created: the zero-profile state must stay empty (GUI onboarding / CLI hint).
+            Path profilesDir = tempDir.resolve(moduleId + "/profiles");
+            Path loggingDir = tempDir.resolve(moduleId + "/logging");
+            assertTrue(Files.isDirectory(profilesDir), "the profiles directory should still exist");
+            assertTrue(Files.isDirectory(loggingDir), "the logging directory should still exist");
+            assertFalse(Files.exists(profilesDir.resolve(moduleId + ".properties")),
+                    "no auto-created empty profile must appear in the discovery scope");
+            assertTrue(PropertiesProfileLoader.discoverProfiles(confRoot, moduleId,
+                            PropertiesProfileLoader.DEFAULT_CATEGORY_PROFILES, reserved).isEmpty(),
+                    "discovery must report zero profiles after a null-placeholder init");
+        }
     }
 
     // =====================================================================
