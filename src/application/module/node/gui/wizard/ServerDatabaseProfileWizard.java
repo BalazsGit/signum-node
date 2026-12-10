@@ -95,7 +95,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
      * @return {@code null} when the input is acceptable, otherwise a user-facing
      *         error message
      */
-    static String validateInput(String rawName, String rawUrl, String rawUser) {
+    public static String validateInput(String rawName, String rawUrl, String rawUser) {
         String name = rawName == null ? "" : rawName.trim();
         if (name.isEmpty()) {
             return "The profile name must not be empty.";
@@ -124,7 +124,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
      * {@code jdbc:mariadb://...} → {@code MariaDB}, {@code jdbc:postgresql://...} →
      * {@code PostgreSQL}. {@code null} when the URL is not a server JDBC URL.
      */
-    static String engineForUrl(String url) {
+    public static String engineForUrl(String url) {
         Matcher m = DatabaseConfigurationUtils.JDBC_URL_PATTERN.matcher(url == null ? "" : url.trim());
         if (!m.matches()) {
             return null;
@@ -144,7 +144,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
      * via {@link DatabaseConfigurationUtils#JDBC_URL_PATTERN}); empty when the URL
      * is not a server JDBC URL or carries no database name.
      */
-    static String databaseForUrl(String url) {
+    public static String databaseForUrl(String url) {
         Matcher m = DatabaseConfigurationUtils.JDBC_URL_PATTERN.matcher(url == null ? "" : url.trim());
         if (!m.matches()) {
             return "";
@@ -157,7 +157,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
      * Whether a database profile with the given name already exists for the engine
      * (discovery SSOT: {@link DatabaseConfigurationUtils#getProfileNames}).
      */
-    static boolean profileExists(String engine, String name) {
+    public static boolean profileExists(String engine, String name) {
         if (engine == null || engine.isEmpty() || name == null || name.trim().isEmpty()) {
             return false;
         }
@@ -179,7 +179,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
      * @throws IllegalArgumentException when the input fails {@link #validateInput}
      * @throws IllegalStateException    when the profile.json cannot be written
      */
-    static String createProfile(String rawName, String rawUrl, String rawUser, String rawPassword) {
+    public static String createProfile(String rawName, String rawUrl, String rawUser, String rawPassword) {
         String error = validateInput(rawName, rawUrl, rawUser);
         if (error != null) {
             throw new IllegalArgumentException(error);

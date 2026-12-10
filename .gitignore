@@ -79,6 +79,10 @@ result
 # Runtime module-level applied-profile marker (written by the Logging module's Apply)
 /conf/node/logging/profile.json
 
+# System-level logging runtime artifacts (applied marker profile.json + generated
+# log4j2 runtime config + test-run collapsed profiles; created at runtime, not part of the build)
+/conf/system/
+
 # Generated node logging runtime configs (per-node / per-test-run, created at runtime; not part of the build),
 # the dummy test module's conf, and the user-owned L1 logging file (auto-created at first start, safe to delete).
 /conf/node/logging/runtime/

@@ -29,6 +29,14 @@ public class WizardContext {
     private String dbPassword = "";
     private String dbName = "signum";
     private String dbUrlSuffix; // the query string (with the leading '?'), e.g. "?useSSL=false"
+    /**
+     * The fully composed server JDBC URL collected by the MariaDB profile
+     * wizard's connection step (the manual {@code JdbcConfigurationPanel}
+     * editor's URL — SSOT: {@code ServerDatabaseProfileWizard#createProfile}).
+     * {@code null} when not collected (the node wizard composes the URL from
+     * host/port/database at apply time instead).
+     */
+    private String dbJdbcUrl;
 
     // ── SQLite DB.Url (the configuration panel's db.url editor) ───────────
     private String sqliteDbUrl;         // null → the per-profile SSOT URL applies at finish
@@ -168,6 +176,21 @@ public class WizardContext {
 
     public void setDbUrlSuffix(String dbUrlSuffix) {
         this.dbUrlSuffix = dbUrlSuffix;
+    }
+
+    /**
+     * The fully composed server JDBC URL collected by the MariaDB profile
+     * wizard's connection step (see the {@code dbJdbcUrl} field).
+     *
+     * @return the JDBC URL, or {@code null} when not collected yet
+     */
+    public String getDbJdbcUrl() {
+        return dbJdbcUrl;
+    }
+
+    /** @param dbJdbcUrl the composed server JDBC URL (null clears the value). */
+    public void setDbJdbcUrl(String dbJdbcUrl) {
+        this.dbJdbcUrl = dbJdbcUrl;
     }
 
     public String getCustomName() {

@@ -1,7 +1,7 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
-import application.module.database.gui.MariaDBConfigurationPanel;
+import application.module.database.gui.MariaDBPanel;
 import application.module.database.gui.PostgreSQLConfigurationPanel;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.wizard.WizardContext;
@@ -107,7 +107,7 @@ public class DatabaseInstallationStep implements WizardStep {
         if (engine == DatabaseEngine.POSTGRESQL) {
             return new PostgreSQLConfigurationPanel();
         }
-        return new MariaDBConfigurationPanel();
+        return new MariaDBPanel();
     }
 
     @Override

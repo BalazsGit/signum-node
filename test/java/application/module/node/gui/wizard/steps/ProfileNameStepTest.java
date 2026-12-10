@@ -59,14 +59,14 @@ class ProfileNameStepTest {
     }
 
     @Test
-    @DisplayName("validate rejects a reserved custom name")
-    void validateRejectsReservedName() {
+    @DisplayName("validate accepts a formerly reserved name (the node reserved set is empty in the two-layer architecture)")
+    void validateAcceptsFormerlyReservedName() {
         ProfileNameStep step = new ProfileNameStep(() -> new HashSet<>());
         selectCustom(step);
         nameField(step).setText("node-default");
-        String error = step.validate(context);
-        assertNotNull(error);
-        assertTrue(error.toLowerCase().contains("reserved"));
+        assertNull(step.validate(context),
+                "NODE_RESERVED_NAMES is empty (template files live in template/ subdirectories, "
+                        + "outside discovery), so 'node-default' is a legal profile name");
     }
 
     @Test

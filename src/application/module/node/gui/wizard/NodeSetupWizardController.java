@@ -44,7 +44,7 @@ import java.util.function.Supplier;
  * drive the state machine with fake steps or sandbox-bound real steps.
  * </p>
  */
-public class NodeSetupWizardController {
+public class NodeSetupWizardController implements WizardNavigation {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NodeSetupWizardController.class);
 

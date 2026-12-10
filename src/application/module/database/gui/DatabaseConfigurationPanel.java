@@ -272,7 +272,7 @@ public class DatabaseConfigurationPanel extends JPanel {
         // tabs.
         SQLiteConfigurationPanel sqliteConfig = new SQLiteConfigurationPanel();
         PostgreSQLConfigurationPanel postgresqlConfig = new PostgreSQLConfigurationPanel();
-        MariaDBConfigurationPanel mariadbConfig = new MariaDBConfigurationPanel();
+        MariaDBPanel mariadbConfig = new MariaDBPanel();
 
         tabbedPane.addTab("SQLite", sqliteConfig);
         tabbedPane.addTab("PostgreSQL", postgresqlConfig);
