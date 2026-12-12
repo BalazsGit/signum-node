@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("Database wizard steps (installation + connection)")
@@ -102,7 +103,7 @@ class DatabaseStepsTest {
     void stepHeaderIcons() {
         assertEquals(FontAwesome.DATABASE, new DatabaseSelectionStep().getHeaderIcon());
         assertEquals(FontAwesome.DOWNLOAD,
-                new DatabaseInstallationStep(engine -> new JPanel(), engine -> false).getHeaderIcon());
+                new DatabaseInstallationStep((engine, name) -> new JPanel(), engine -> false).getHeaderIcon());
         assertEquals(FontAwesome.DATABASE, new DatabaseConnectionStep().getHeaderIcon());
         assertEquals(FontAwesome.COG, new NodeConfigurationStep().getHeaderIcon());
         assertEquals(FontAwesome.TAG, new ProfileNameStep(() -> java.util.Set.of()).getHeaderIcon());
@@ -180,7 +181,7 @@ class DatabaseStepsTest {
     @Test
     @DisplayName("installation step auto-skips for SQLite")
     void installationAutoSkipsSqlite() {
-        DatabaseInstallationStep step = new DatabaseInstallationStep(engine -> new JPanel(), engine -> false);
+        DatabaseInstallationStep step = new DatabaseInstallationStep((engine, name) -> new JPanel(), engine -> false);
         WizardContext sqlite = new WizardContext();
         sqlite.setEngine(DatabaseEngine.SQLITE);
         assertTrue(step.autoSkip(sqlite));
@@ -191,7 +192,7 @@ class DatabaseStepsTest {
     void installationBlocksWhenNotInstalled() {
         AtomicInteger builds = new AtomicInteger();
         DatabaseInstallationStep step = new DatabaseInstallationStep(
-                engine -> {
+                (engine, name) -> {
                     builds.incrementAndGet();
                     return new JPanel();
                 },
@@ -208,7 +209,7 @@ class DatabaseStepsTest {
     @Test
     @DisplayName("installation step allows next when the user selects 'skip'")
     void installationSkipAllowsNext() {
-        DatabaseInstallationStep step = new DatabaseInstallationStep(engine -> new JPanel(), engine -> false);
+        DatabaseInstallationStep step = new DatabaseInstallationStep((engine, name) -> new JPanel(), engine -> false);
         WizardContext ctx = new WizardContext();
         ctx.setEngine(DatabaseEngine.POSTGRESQL);
         step.onEnter(ctx);
@@ -223,7 +224,7 @@ class DatabaseStepsTest {
     void installationPreselectsSkipWhenInstalled() {
         AtomicInteger builds = new AtomicInteger();
         DatabaseInstallationStep step = new DatabaseInstallationStep(
-                engine -> {
+                (engine, name) -> {
                     builds.incrementAndGet();
                     return new JPanel();
                 },
@@ -446,11 +447,10 @@ class DatabaseStepsTest {
         assertEquals(ProfileCreateDefaults.DEFAULT_SQLITE_FILE_NAME, editorItem(db.getDbFileComboComponent()));
         assertEquals("jdbc:sqlite:file:./database/SQLite/my-node/signum.sqlite.db", db.getJdbcUrl());
         // the JDBC URL preview: the fields' font, read-only but selectable, no input-field frame
-        javax.swing.JLabel previewLabel = findLabel(step.getPanel(), "JDBC URL:");
+        javax.swing.JLabel previewLabel = findLabel(step.getPanel(), "JDBC URL");
         assertNotNull(previewLabel, "the JDBC URL preview row must be present");
-        java.awt.Component[] siblings = previewLabel.getParent().getComponents();
-        int idx = java.util.Arrays.asList(siblings).indexOf(previewLabel);
-        javax.swing.JTextField preview = (javax.swing.JTextField) siblings[idx + 1];
+        javax.swing.JTextField preview = (javax.swing.JTextField) db.getPreviewField();
+        assertSame(previewLabel.getParent(), preview.getParent(), "the label and URL must share the scrollable row");
         assertFalse(preview.isEditable(), "the URL preview must stay read-only");
         assertTrue(preview.isFocusable(), "the URL preview must stay selectable");
         assertTrue(preview.getBorder() instanceof javax.swing.border.EmptyBorder,

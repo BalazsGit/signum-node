@@ -23,7 +23,9 @@ import application.utils.gui.CustomDrawings;
 import application.utils.gui.FilteredComboBoxModel;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
+import application.utils.gui.GuiFontManager;
 import application.utils.gui.GuiUtils;
+import javax.swing.Box;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.NewProfileNameDialog;
@@ -94,7 +96,28 @@ public class MariaDBLegacyProfilePanel extends JPanel {
      * Start/Stop/Restart, console) is built but not added to the layout —
      * the new {@code MariaDBProfilePanel} facade owns the control surface.
      */
+    /**
+     * The content scope this panel renders.
+     * <ul>
+     *   <li>{@code FULL} — the complete configuration surface (download + initialize +
+     *       databases/users + legend), used by the {@code MariaDBProfilePanel} facade.</li>
+     *   <li>{@code DOWNLOAD_ONLY} — only the version/download section, for the wizard's
+     *       "Download &amp; Install" step.</li>
+     *   <li>{@code INITIALIZE_ONLY} — only the {@code my.ini} initialization section, for the
+     *       wizard's "Initialize" step.</li>
+     * </ul>
+     * All sections are always <i>built</i> (so the shared state and cross-section logic stay
+     * intact and null-safe); only the sections relevant to the active mode are <i>added to the
+     * layout</i>.
+     */
+    public enum Mode {
+        FULL, DOWNLOAD_ONLY, INITIALIZE_ONLY
+    }
+
     private boolean controlSurface = true;
+
+    /** The content scope; defaults to {@link Mode#FULL} (the full configuration surface). */
+    private Mode mode = Mode.FULL;
 
     private Runnable restartAction;
     private String confFolder;
@@ -173,14 +196,19 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private JComboBox<String> majorVersionCombo;
     private JComboBox<String> minorVersionCombo;
     private JComboBox<String> patchVersionCombo;
+    private JLabel selectedVersionLabel;
     private Map<String, MainVersionInfo> allVersionsMap = new HashMap<>(); // Stores all
 
     // version data for the
     // current engine
     private String currentOsName;
     private JLabel step2StatusIcon; // New: Status icon for setup step
+    private JLabel initializationStatusLabel;
+    private Boolean renderedInstallationState;
+    private Boolean renderedInitializationState;
     private JLabel downloadStatusLabel; // New: For download status
     private JLabel installedVersionLabel;
+    private boolean downloadInProgress;
     private JLabel pathLabel;
     private String currentOsArch; // Missing field added
     private JButton initializeDatabaseBtn; // New: For initializing the database
@@ -317,6 +345,49 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
     public void setDownloadDatabaseBtn(JButton button) {
         this.downloadDatabaseBtn = button;
+    }
+
+    /**
+     * Starts the download-and-install of the currently selected version for this
+     * profile.
+     * <p>
+     * Exposed so the wizard's primary action button can drive the same install
+     * flow as the in-panel "Download & Install" button (SSOT — no duplicated
+     * download logic). A no-op while the panel has no selected version or the
+     * download is already in progress (the underlying flow guards both).
+     * </p>
+     */
+    public void triggerDownload() {
+        downloadAndInstallDatabase();
+    }
+
+    /**
+     * Optional callback fired (on the EDT) after the panel's UI is refreshed
+     * from the profile data (notably after a download/install completes, when the
+     * installed state flips). The wizard's database-installation step uses it to
+     * re-evaluate the primary button label ("Download & Install" → "Next").
+     */
+    private Runnable stateChangeCallback = null;
+
+    /**
+     * @param callback invoked (on the EDT) whenever {@link #updateUIFromData()}
+     *                 finishes refreshing the UI (may be null to clear)
+     */
+    public void setStateChangeCallback(Runnable callback) {
+        this.stateChangeCallback = callback;
+    }
+
+    /**
+     * Returns {@code true} if the current profile has the database engine downloaded
+     * and installed (step 1 completed). This is a <b>profile-specific</b> check, as
+     * opposed to the system-level {@code DatabaseConfigurationUtils.isDatabaseInstalled}
+     * which only checks whether the {@code database/<engine>/} directory is non-empty
+     * (regardless of profile).
+     *
+     * @return {@code true} if this profile's step 1 is completed
+     */
+    public boolean isEngineInstalledForProfile() {
+        return currentProfile != null && currentProfile.isStep1Completed();
     }
 
     public void setDownloadStatusLabel(JLabel label) {
@@ -683,28 +754,59 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // Clear list before rebuilding UI (in case of re-init)
         allPropertyRows.clear();
 
-        JPanel dbSettingsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 10", "[][grow]", ""));
+        JPanel dbSettingsPanel = new JPanel(new MigLayout(
+                mode != Mode.FULL ? "fillx, insets 0, gap 5, aligny top" : "fillx, insets 10, gap 10",
+                "[][grow]", "")) {
+            @Override
+            public Dimension getPreferredSize() {
+                Dimension size = super.getPreferredSize();
+                return mode == Mode.INITIALIZE_ONLY
+                        ? new Dimension(super.getMinimumSize().width, size.height) : size;
+            }
+        };
 
-        // Step 1: Download and Install Database
-        addSectionHeader(dbSettingsPanel, "Step 1: Download and Install Database Engine", step1StatusIcon, true);
-        JPanel step1ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5", "[][grow]", ""));
+        // All three sections are always built so the shared state and cross-section logic
+        // (status updates, button availability, the property registry) stay intact and
+        // null-safe; only the sections relevant to the active {@link Mode} are added to the
+        // layout. This lets the wizard embed just the download section (DOWNLOAD_ONLY) or
+        // just the initialization section (INITIALIZE_ONLY) while the full configuration
+        // surface keeps all three (FULL).
+        JPanel step1ContentPanel = new JPanel(new MigLayout(
+                mode == Mode.DOWNLOAD_ONLY ? "fillx, insets 0, gap 5" : "fillx, insets 0 25 0 0, gap 5",
+                "", ""));
         step1ContentPanel.setOpaque(false);
         populateStep1Content(step1ContentPanel);
-        dbSettingsPanel.add(step1ContentPanel, "span, growx, wrap");
 
-        // Step 2: Run and Set up Database
-        addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
-        this.step2ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5", "[][grow]", ""));
+        this.step2ContentPanel = new JPanel(new MigLayout(
+                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 0, gap 5" : "fillx, insets 0 25 0 0, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
         this.step2ContentPanel.setOpaque(false);
         populateStep2Content(this.step2ContentPanel);
-        dbSettingsPanel.add(this.step2ContentPanel, "span, growx, wrap, hidemode 3");
 
-        // New Step 3: Configure Database and Users
-        addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
-        this.step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5", "[][grow]", ""));
+        this.step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
         this.step3ContentPanel.setOpaque(false);
-        populateStep3Content(this.step3ContentPanel); // New method for original Step 2 content
-        dbSettingsPanel.add(this.step3ContentPanel, "span, growx, wrap, hidemode 3");
+        populateStep3Content(this.step3ContentPanel);
+
+        if (mode == Mode.FULL || mode == Mode.DOWNLOAD_ONLY) {
+            if (mode == Mode.FULL) {
+                addSectionHeader(dbSettingsPanel, "Step 1: Download and Install Database Engine", step1StatusIcon, true);
+            }
+            // DOWNLOAD_ONLY: the status dot is added inside step1ContentPanel (right after
+            // the "No MariaDB version installed" line) by populateStep1Content, so it does
+            // not precede the status text.
+            dbSettingsPanel.add(step1ContentPanel, "span, growx, wrap");
+        }
+        if (mode == Mode.FULL || mode == Mode.INITIALIZE_ONLY) {
+            if (mode == Mode.FULL) {
+                addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
+            }
+            dbSettingsPanel.add(this.step2ContentPanel, "span, growx, wrap, hidemode 3");
+        }
+        if (mode == Mode.FULL) {
+            addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
+            dbSettingsPanel.add(this.step3ContentPanel, "span, growx, wrap, hidemode 3");
+        }
 
         // refreshProfileList(); // This will also call updateMainVersionComboBox
         // updateVersionComboBox(); // Redundant call, refreshProfileList already calls
@@ -716,41 +818,71 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         contentContainer = new JPanel(contentCardLayout);
 
         JScrollPane scrollPane = GuiUtils.createVerticalScrollPanel(dbSettingsPanel);
+        if (mode == Mode.INITIALIZE_ONLY) {
+            scrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        }
 
         contentContainer.add(scrollPane, "SETTINGS");
 
-        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5", "[][grow]", ""));
+        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
         contentContainer.add(GuiUtils.createVerticalScrollPanel(searchResultsPanel), "SEARCH");
 
         bodyPanel.add(contentContainer, BorderLayout.CENTER);
-        // --- Bottom Panel with Buttons and File Path ---
-        JPanel bottomPanel = new JPanel(new BorderLayout(10, 0));
-        bottomPanel.setBorder(new EmptyBorder(5, 10, 5, 5));
-
-        // Legend
-        bottomPanel.add(createLegendPanel(), BorderLayout.NORTH);
-
-        // File path field
-        if (profileRootPath != null) {
-            pathLabel.setText("Profile Directory: " + profileRootPath.toAbsolutePath().toString());
+        // --- Bottom: legend (full surface only) and the profile path (full + download) ---
+        boolean showLegend = mode == Mode.FULL;
+        boolean showPath = mode == Mode.FULL || mode == Mode.DOWNLOAD_ONLY;
+        if (showLegend || showPath) {
+            JPanel bottomPanel = new JPanel(new BorderLayout(10, 0));
+            bottomPanel.setBorder(mode == Mode.DOWNLOAD_ONLY
+                    ? new EmptyBorder(5, 0, 5, 0) : new EmptyBorder(5, 10, 5, 5));
+            if (showLegend) {
+                bottomPanel.add(createLegendPanel(), BorderLayout.NORTH);
+            }
+            if (showPath) {
+                if (profileRootPath != null) {
+                    pathLabel.setText("Profile Directory: " + profileRootPath.toAbsolutePath().toString());
+                }
+                bottomPanel.add(mode == Mode.DOWNLOAD_ONLY
+                        ? GuiUtils.createHorizontalOverflowPanel(pathLabel) : pathLabel, BorderLayout.CENTER);
+            }
+            // FULL mode keeps the separator line above the legend/path row; the focused
+            // wizard modes (DOWNLOAD_ONLY / INITIALIZE_ONLY) drop it so the step has a
+            // single bordered surface (the wizard step's own frame), not a second inner one.
+            if (mode == Mode.FULL) {
+                JPanel bottomContainer = new JPanel(new BorderLayout());
+                bottomContainer.add(new JSeparator(SwingConstants.HORIZONTAL), BorderLayout.NORTH);
+                bottomContainer.add(bottomPanel, BorderLayout.CENTER);
+                bodyPanel.add(bottomContainer, BorderLayout.SOUTH);
+            } else {
+                bodyPanel.add(bottomPanel, BorderLayout.SOUTH);
+            }
         }
-        bottomPanel.add(pathLabel, BorderLayout.CENTER);
-
-        JPanel bottomContainer = new JPanel(new BorderLayout());
-        bottomContainer.add(new JSeparator(SwingConstants.HORIZONTAL), BorderLayout.NORTH);
-        bottomContainer.add(bottomPanel, BorderLayout.CENTER);
-        bodyPanel.add(bottomContainer, BorderLayout.SOUTH);
         add(bodyPanel, BorderLayout.CENTER);
     }
 
     private void populateStep1Content(JPanel panel) {
-        installedVersionLabel = new JLabel("No MariaDB version installed in this profile.");
-        installedVersionLabel.setForeground(GuiColors.getFaintText());
-        panel.add(installedVersionLabel, "span, wrap, gapbottom 5");
+        // Layout (image 2 target — logical order):
+        //   0. "Select MariaDB version"  (field label, DOWNLOAD_ONLY mode only)
+        //   1. Version:  [major] . [minor] . [patch]
+        //   2. Selected version (DOWNLOAD_ONLY mode only)
+        //   3. "No MariaDB version installed…"  ✕   (status, below version)
+        //   4. Remove & Uninstall   (visible only when there is something to remove)
+        //   5. Download & Install   (FULL mode only; in DOWNLOAD_ONLY the wizard's
+        //                           primary button in the bottom bar drives it)
 
-        panel.add(new JLabel("Version:"), "split 2, gaptop 5");
+        // The wizard's subtitle precedes this ordinary field label.
+        if (mode == Mode.DOWNLOAD_ONLY) {
+            JLabel label = new JLabel("Select MariaDB version");
+            GuiFontManager.applyDefaultFont(label);
+            panel.add(label, "span, growx, wrap, gaptop 5");
+        }
 
-        JPanel versionPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 2, 0));
+        JPanel versionPanel = mode == Mode.DOWNLOAD_ONLY
+                ? new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)) : new JPanel();
+        if (mode != Mode.DOWNLOAD_ONLY) {
+            versionPanel.setLayout(new javax.swing.BoxLayout(versionPanel, javax.swing.BoxLayout.X_AXIS));
+        }
         versionPanel.setOpaque(false);
 
         majorVersionCombo = new JComboBox<>();
@@ -760,18 +892,73 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         ConfigurationUtils.fixComponentSize(majorVersionCombo);
         ConfigurationUtils.fixComponentSize(minorVersionCombo);
         ConfigurationUtils.fixComponentSize(patchVersionCombo);
+        if (mode == Mode.DOWNLOAD_ONLY) {
+            majorVersionCombo.setPrototypeDisplayValue("0000");
+            minorVersionCombo.setPrototypeDisplayValue("0000");
+            patchVersionCombo.setPrototypeDisplayValue("0000");
+        }
 
-        majorVersionCombo.addActionListener(e -> updateMinorCombo());
-        minorVersionCombo.addActionListener(e -> updateSubVersionComboBox());
-        patchVersionCombo.addActionListener(e -> checkDownloadAvailability());
+        majorVersionCombo.addActionListener(e -> {
+            updateMinorCombo();
+            updateSelectedVersionLabel();
+        });
+        minorVersionCombo.addActionListener(e -> {
+            updateSubVersionComboBox();
+            updateSelectedVersionLabel();
+        });
+        patchVersionCombo.addActionListener(e -> {
+            checkDownloadAvailability();
+            updateSelectedVersionLabel();
+        });
 
+        if (mode != Mode.DOWNLOAD_ONLY) {
+            JLabel versionLabel = new JLabel("Version:");
+            versionLabel.setAlignmentX(0f);
+            versionPanel.add(versionLabel);
+            versionPanel.add(Box.createHorizontalStrut(5));
+        }
+        majorVersionCombo.setAlignmentX(0f);
         versionPanel.add(majorVersionCombo);
-        versionPanel.add(new JLabel("."));
+        versionPanel.add(Box.createHorizontalStrut(3));
+        JLabel dot1 = new JLabel(".");
+        dot1.setAlignmentX(0f);
+        versionPanel.add(dot1);
+        versionPanel.add(Box.createHorizontalStrut(3));
+        minorVersionCombo.setAlignmentX(0f);
         versionPanel.add(minorVersionCombo);
-        versionPanel.add(new JLabel("."));
+        versionPanel.add(Box.createHorizontalStrut(3));
+        JLabel dot2 = new JLabel(".");
+        dot2.setAlignmentX(0f);
+        versionPanel.add(dot2);
+        versionPanel.add(Box.createHorizontalStrut(3));
+        patchVersionCombo.setAlignmentX(0f);
         versionPanel.add(patchVersionCombo);
 
         panel.add(versionPanel, "growx, height pref!, wrap, gaptop 5");
+
+        if (mode == Mode.DOWNLOAD_ONLY) {
+            selectedVersionLabel = new JLabel();
+            updateSelectedVersionLabel();
+            panel.add(selectedVersionLabel, "wrap");
+        }
+
+        // The "No MariaDB version installed…" status label (with the status icon in
+        // DOWNLOAD_ONLY mode) sits BELOW the version selector — it conveys the current
+        // install state (the logical second piece of information after the version choice).
+        installedVersionLabel = new JLabel("No MariaDB version installed in this profile.");
+        installedVersionLabel.setForeground(GuiColors.getFaintText());
+        JPanel statusRow = new JPanel();
+        statusRow.setLayout(new javax.swing.BoxLayout(statusRow, javax.swing.BoxLayout.X_AXIS));
+        statusRow.setOpaque(false);
+        installedVersionLabel.setAlignmentX(0f);
+        statusRow.add(installedVersionLabel);
+        if (mode == Mode.DOWNLOAD_ONLY && step1StatusIcon != null) {
+            step1StatusIcon.setVisible(false);
+            step1StatusIcon.setAlignmentX(0f);
+            statusRow.add(Box.createHorizontalStrut(4));
+            statusRow.add(step1StatusIcon);
+        }
+        panel.add(statusRow, "gaptop 3, wrap");
 
         downloadDatabaseBtn = new JButton("Download & Install");
         downloadDatabaseBtn
@@ -785,14 +972,48 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         removeDatabaseBtn.addActionListener(e -> removeAndUninstallDatabase());
         ConfigurationUtils.fixComponentSize(removeDatabaseBtn);
 
-        panel.add(downloadDatabaseBtn, "split 2, gapleft 5");
-        panel.add(removeDatabaseBtn, "wrap");
+        if (mode == Mode.DOWNLOAD_ONLY) {
+            // Wizard context: the bottom-right primary button is "Download & Install"
+            // while no engine is installed, so the inline copy is redundant.
+            // The "Remove & Uninstall" button is initially hidden; it becomes visible
+            // only when there is something to remove (managed by updateProfileButtonStates).
+            removeDatabaseBtn.setVisible(false);
+            panel.add(removeDatabaseBtn, "gaptop 5");
+        } else {
+            // Full configuration surface (outside the wizard): both buttons inline.
+            panel.add(downloadDatabaseBtn, "split 2, gapleft 5, gaptop 5");
+            panel.add(removeDatabaseBtn, "wrap");
+        }
 
         downloadStatusLabel = new JLabel("");
         downloadStatusLabel.setForeground(GuiColors.getFaintText());
+        if (mode == Mode.DOWNLOAD_ONLY) {
+            downloadStatusLabel.setVisible(false); // Hidden until it carries a status message
+        }
         panel.add(downloadStatusLabel, "span, wrap");
 
         updateMainVersionComboBox(); // Initial load of main versions
+    }
+
+    private void updateSelectedVersionLabel() {
+        if (selectedVersionLabel == null) {
+            return;
+        }
+        String major = (String) majorVersionCombo.getSelectedItem();
+        String minor = (String) minorVersionCombo.getSelectedItem();
+        String patch = (String) patchVersionCombo.getSelectedItem();
+        String version = "not selected";
+        if (major != null && minor != null) {
+            String main = major + "." + minor;
+            if ("Loading...".equals(patch)) {
+                version = main + " (loading...)";
+            } else if (patch == null || patch.isEmpty() || "N/A".equals(patch)) {
+                version = main + " (unavailable)";
+            } else {
+                version = main + "." + patch;
+            }
+        }
+        selectedVersionLabel.setText("Selected version: " + version);
     }
 
     // Renamed and modified from original populateStep2Content
@@ -834,10 +1055,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private final List<String> configurationKeysTracked = new ArrayList<>();
 
     private void addQuickAddSection(JPanel panel) {
-        JPanel quickAddPanel = new JPanel(new MigLayout("insets 0, gap 5", "[][][grow][][]", ""));
+        JPanel quickAddPanel = new JPanel(new MigLayout(
+                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 0, gap 5" : "insets 0, gap 5",
+                mode == Mode.INITIALIZE_ONLY ? "[grow][grow][][]" : "[][][grow][][]", ""));
         quickAddPanel.setOpaque(false);
 
-        quickAddPanel.add(new JLabel("Add Parameter:"), "align label");
+        quickAddPanel.add(new JLabel("Add Parameter:"),
+                mode == Mode.INITIALIZE_ONLY ? "span, wrap" : "align label");
         List<String> allAvailableParams = new ArrayList<>();
         Set<String> visible = currentProfile != null ? currentProfile.getVisibleProperties()
                 : Collections.<String>emptySet();
@@ -851,7 +1075,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         paramCombo.setMaximumRowCount(10);
         ConfigurationUtils.styleInputComponent(paramCombo);
         ConfigurationUtils.fixComponentSize(paramCombo);
-        quickAddPanel.add(paramCombo);
+        quickAddPanel.add(paramCombo, mode == Mode.INITIALIZE_ONLY ? "w 40::, growx" : "");
 
         // Direct access after combo creation - no invokeLater needed
         javax.swing.ComboBoxEditor comboBoxEditor = paramCombo.getEditor();
@@ -919,7 +1143,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         JTextField paramValueField = createStyledTextField("");
         paramValueField.putClientProperty("JTextField.placeholderText", "Value");
         ConfigurationUtils.fixComponentSize(paramValueField);
-        quickAddPanel.add(paramValueField, "growx");
+        quickAddPanel.add(paramValueField, mode == Mode.INITIALIZE_ONLY ? "w 40::, growx" : "growx");
 
         JButton addParamBtn = new JButton("Add");
         ConfigurationUtils.fixComponentSize(addParamBtn);
@@ -945,7 +1169,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     private void addStep2Buttons(JPanel panel) {
-        JPanel configActionsPanel = new JPanel(new MigLayout("insets 0, gap 5", "", ""));
+        JPanel configActionsPanel = new JPanel(new MigLayout(
+                mode == Mode.INITIALIZE_ONLY ? "wrap 2, insets 0, gap 5" : "insets 0, gap 5", "", ""));
         configActionsPanel.setOpaque(false);
 
         initializeDatabaseBtn = new JButton("Initialize Database");
@@ -959,6 +1184,19 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         updateConfigFileBtn.setToolTipText("Save all current configuration changes to the my.ini/my.cnf file.");
         updateConfigFileBtn.addActionListener(e -> updateConfigFile());
         configActionsPanel.add(updateConfigFileBtn);
+
+        if (mode == Mode.INITIALIZE_ONLY) {
+            if (initializationStatusLabel == null) {
+                initializationStatusLabel = new JLabel();
+                initializationStatusLabel.setForeground(GuiColors.getFaintText());
+            }
+            JPanel status = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+            status.setOpaque(false);
+            status.add(initializationStatusLabel);
+            status.add(Box.createHorizontalStrut(4));
+            status.add(step2StatusIcon);
+            configActionsPanel.add(status, "span 2, wrap");
+        }
 
         openConfigFileBtn = new JButton("Open my.ini");
         ConfigurationUtils.fixComponentSize(openConfigFileBtn);
@@ -987,7 +1225,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         dbListPanel.setOpaque(false);
         panel.add(dbListPanel, "span, growx, wrap, gaptop 10");
 
-        JPanel addDbInnerPanel = new JPanel(new MigLayout("insets 0, gap 5", "[][grow][]", ""));
+        JPanel addDbInnerPanel = new JPanel(new MigLayout("insets 0, gap 5",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[grow][]", ""));
         addDbInnerPanel.setOpaque(false);
         JTextField newDbNameField = createStyledTextField("signum");
         newDbNameField.putClientProperty("JTextField.placeholderText", "Database name...");
@@ -1009,7 +1248,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // Add New Database User section (Requirement 1, 2, 5)
         addSectionHeader(panel, "Add New Database User", null, false);
         JPanel addUserInnerPanel = new JPanel(
-                new MigLayout("insets 0, gap 5, fillx", "[pref!][grow][pref!][grow]", ""));
+                new MigLayout("insets 0, gap 5, fillx",
+                        "[pref!]" + GuiConstants.KEY_VALUE_GAP + "[grow][pref!]"
+                                + GuiConstants.KEY_VALUE_GAP + "[grow]", ""));
         addUserInnerPanel.setOpaque(false);
 
         // User input fields
@@ -1549,12 +1790,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 String installedOs = currentProfile.getDownloadedOs();
                 String installedArch = currentProfile.getDownloadedArch();
 
-                if (installedVer != null && !installedVer.isEmpty()) {
+                if (currentProfile.isStep1Completed() && installedVer != null && !installedVer.isEmpty()) {
                     installedVersionLabel.setText(
                             "Downloaded MariaDB version: " + installedVer + " " + installedOs + " " + installedArch);
                     installedVersionLabel.setForeground(GuiColors.getSaved());
                 } else if (currentProfile.isStep1Completed()) { // Version string is missing despite step 1 completion
                     installedVersionLabel.setText("MariaDB binaries installed (version unknown).");
+                    installedVersionLabel.setForeground(GuiColors.getSaved());
                 } else {
                     installedVersionLabel.setText("No MariaDB version installed for this profile.");
                     installedVersionLabel.setForeground(GuiColors.getFaintText());
@@ -1578,7 +1820,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         boolean step1Finished = currentProfile != null && currentProfile.isStep1Completed();
         boolean step2Finished = step1Finished && currentProfile.isStep2Completed();
         boolean step3Finished = step2Finished && currentProfile.isStep3Completed();
+        renderedInstallationState = step1Finished;
+        renderedInitializationState = step2Finished;
 
+        if (initializationStatusLabel != null) {
+            initializationStatusLabel.setText(!step1Finished ? "Install MariaDB before initialization."
+                    : step2Finished ? "MariaDB instance initialized." : "MariaDB instance not initialized.");
+        }
         if (step1StatusIcon != null)
             setStepStatus(step1StatusIcon, step1Finished);
         if (step2StatusIcon != null)
@@ -1589,9 +1837,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         if (step2HeaderLabel != null)
             step2HeaderLabel.setVisible(step1Finished);
         if (step2StatusIcon != null)
-            step2StatusIcon.setVisible(step1Finished);
+            step2StatusIcon.setVisible(step1Finished || mode == Mode.INITIALIZE_ONLY);
         if (step2ContentPanel != null)
-            step2ContentPanel.setVisible(step1Finished);
+            step2ContentPanel.setVisible(step1Finished || mode == Mode.INITIALIZE_ONLY);
 
         if (step3HeaderLabel != null)
             step3HeaderLabel.setVisible(step2Finished);
@@ -1609,6 +1857,42 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         updateUserListUI();
         updateTempGrantsUI();
         updateProfileButtonStates();
+
+        // Notify the wizard (database-installation step) that the installed state
+        // may have changed, so it can re-evaluate the primary button label
+        // ("Download & Install" → "Next" once the engine is installed).
+        if (stateChangeCallback != null) {
+            SwingUtilities.invokeLater(stateChangeCallback);
+        }
+    }
+
+    /** Refreshes a shared initialization profile without discarding edited configuration values. */
+    public void refreshInitializationState() {
+        if (mode != Mode.INITIALIZE_ONLY || currentProfile == null) {
+            return;
+        }
+        boolean installed = currentProfile.isStep1Completed();
+        boolean initialized = installed && currentProfile.isStep2Completed();
+        if (Boolean.valueOf(installed).equals(renderedInstallationState)
+                && Boolean.valueOf(initialized).equals(renderedInitializationState)) {
+            return;
+        }
+        Map<String, String> edits = new LinkedHashMap<>();
+        for (String key : configurationKeysTracked) {
+            Supplier<String> supplier = properties.valueSuppliers().get(key);
+            if (supplier != null) {
+                edits.put(key, supplier.get());
+            }
+        }
+        updateUIFromData();
+        for (Map.Entry<String, String> entry : edits.entrySet()) {
+            JComponent component = propertyComponents.get(entry.getKey());
+            if (component instanceof JComboBox<?> combo) {
+                combo.setSelectedItem(entry.getValue());
+            } else if (component instanceof javax.swing.text.JTextComponent text) {
+                text.setText(entry.getValue());
+            }
+        }
     }
 
     // Profile value mapping (get/set by key) lives in MariaDBPropertiesModel
@@ -1754,13 +2038,35 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         }
     }
 
+    /**
+     * Sets the panel's download/status message and toggles its visibility so the
+     * panel stays clean (no empty status row) when there is nothing to report.
+     * The download/install progress itself is shown only in the modal progress
+     * dialog; this label is reserved for availability/initialization status.
+     *
+     * @param text the status message (null or blank hides the label)
+     */
+    private void setDownloadStatus(String text) {
+        downloadStatusLabel.setText(text == null ? "" : text);
+        if (mode == Mode.DOWNLOAD_ONLY) {
+            // Wizard step: hide the label when empty to keep the layout clean.
+            downloadStatusLabel.setVisible(text != null && !text.isEmpty());
+        }
+        // FULL mode: keep the label visible (even when empty) to preserve the legacy layout.
+    }
+
     private void checkDownloadAvailability() {
         downloadDatabaseBtn.setEnabled(false);
         initializeDatabaseBtn.setEnabled(false); // Disable initialize button by default
-        downloadStatusLabel.setText(""); // Reset explanation text
+        setDownloadStatus(""); // Reset explanation text
         downloadStatusLabel.setForeground(GuiColors.getFaintText()); // Reset to default color
 
         if (currentProfile == null) {
+            return;
+        }
+
+        if (currentProfile.isStep1Completed()) {
+            initializeDatabaseBtn.setEnabled(!currentProfile.isStep2Completed());
             return;
         }
 
@@ -1771,12 +2077,6 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         if (major == null || minor == null || patch == null || patch.isEmpty() || patch.equals("Loading...")
                 || patch.equals("N/A")) {
             return;
-        }
-
-        // If step 1 is completed, enable step 2 button
-        if (currentProfile.isStep1Completed()) { // Use MariadbProfile object
-            initializeDatabaseBtn.setEnabled(!currentProfile.isStep2Completed());
-            return; // No need to show "not available" message if already installed
         }
 
         String selectedMainVersionName = major + "." + minor;
@@ -1800,7 +2100,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                     downloadDatabaseBtn.setEnabled(true);
                 } else {
                     downloadStatusLabel.setForeground(GuiColors.getContrastRed());
-                    downloadStatusLabel.setText("Portable package not available for version " + selectedSubVersionName
+                    setDownloadStatus("Portable package not available for version " + selectedSubVersionName
                             + " on " + currentOsName + " " + currentOsArch + ". Please select another version.");
                 }
             }
@@ -1875,7 +2175,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                     }
                 } catch (Exception e) {
                 } finally {
-                    SwingUtilities.invokeLater(() -> downloadStatusLabel.setText("")); // Clear status after attempt
+                    SwingUtilities.invokeLater(() -> setDownloadStatus("")); // Clear status after attempt
                 }
             }
         }.execute();
@@ -1948,7 +2248,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                     }
                 } catch (Exception e) {
                     logger.error("Error fetching MariaDB point releases for {}: {}", majorVersion, e.getMessage());
-                    downloadStatusLabel.setText("Error loading point releases.");
+                    setDownloadStatus("Error loading point releases.");
                     patchVersionCombo.removeAllItems();
                 }
             }
@@ -1956,7 +2256,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             @Override
             protected void process(List<String> chunks) { // Update status label during fetching
                 if (!chunks.isEmpty()) {
-                    downloadStatusLabel.setText(chunks.get(chunks.size() - 1));
+                    setDownloadStatus(chunks.get(chunks.size() - 1));
                 }
             }
         }.execute();
@@ -2058,6 +2358,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     private void downloadAndInstallDatabase() {
+        if (downloadInProgress) {
+            return;
+        }
         String major = (String) majorVersionCombo.getSelectedItem();
         String minor = (String) minorVersionCombo.getSelectedItem();
         String patch = (String) patchVersionCombo.getSelectedItem();
@@ -2225,12 +2528,16 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         progressDialog.setMinimumSize(new Dimension(450, progressDialog.getHeight()));
         progressDialog.setLocationRelativeTo(this);
 
+        downloadInProgress = true;
         downloadDatabaseBtn.setEnabled(false);
-        downloadStatusLabel.setText("Downloading...");
 
         if (!isConsoleExpanded)
             toggleConsole();
         appendLog("\n--- Downloading and Installing MariaDB (" + selectedSubVersionName + ") ---");
+
+        // Cooperative cancellation: closing the progress dialog flips the token,
+        // which aborts the download/extract loop on the next iteration.
+        final DatabaseConfigurationUtils.CancelToken cancelToken = new DatabaseConfigurationUtils.CancelToken();
 
         SwingWorker<Void, ProgressInfo> worker = new SwingWorker<>() {
             @Override
@@ -2246,7 +2553,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                             public void onLog(String line) {
                                 appendLog(line);
                             }
-                        });
+                        }, cancelToken);
                 return null;
             }
 
@@ -2254,15 +2561,19 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             protected void process(List<ProgressInfo> chunks) {
                 if (!chunks.isEmpty()) {
                     ProgressInfo info = chunks.get(chunks.size() - 1);
-                    downloadStatusLabel.setText(info.message);
                     statusLabel.setText(info.message);
                     progressBar.setValue(info.progress);
+                    if (mode != Mode.DOWNLOAD_ONLY) {
+                        // FULL mode: also reflect the progress on the panel's status label.
+                        downloadStatusLabel.setText(info.message);
+                    }
                 }
             }
 
             @Override
             protected void done() {
                 progressDialog.dispose();
+                downloadInProgress = false;
                 downloadDatabaseBtn.setEnabled(true);
                 try {
                     get();
@@ -2272,12 +2583,29 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                                     + " completed successfully!",
                             "Operation Complete", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception e) {
+                    updateUIFromData();
+                    if (cancelToken.isCancelled()) {
+                        JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
+                                "Download suspended. Any cleanup failures are recorded in the log.",
+                                "Download Suspended", JOptionPane.INFORMATION_MESSAGE);
+                        return;
+                    }
+                    String msg = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
                     JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
-                            "Operation failed: " + e.getCause().getMessage(),
+                            "Operation failed: " + msg,
                             "Operation Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
         };
+
+        // Closing the progress dialog cancels the worker and the underlying download/extract.
+        progressDialog.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                cancelToken.cancel();
+                progressDialog.dispose();
+            }
+        });
 
         worker.execute();
         // Use invokeLater to ensure the worker starts and the dialog shows up correctly
@@ -2342,7 +2670,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         progressDialog.setLocationRelativeTo(this);
 
         initializeDatabaseBtn.setEnabled(false);
-        downloadStatusLabel.setText("Initializing database..."); // Reuse downloadStatusLabel for general status
+        setDownloadStatus("Initializing database..."); // Reuse downloadStatusLabel for general status
 
         if (!isConsoleExpanded)
             toggleConsole();
@@ -2369,7 +2697,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             protected void process(List<ProgressInfo> chunks) {
                 if (!chunks.isEmpty()) {
                     ProgressInfo info = chunks.get(chunks.size() - 1);
-                    downloadStatusLabel.setText(info.message);
+                    setDownloadStatus(info.message);
                     statusLabel.setText(info.message);
                     progressBar.setValue(info.progress);
                 }
@@ -2530,7 +2858,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             return;
         dbListPanel.removeAll();
         // Improved layout to remove gaps and allow the field to grow (Requirement 3)
-        dbListPanel.setLayout(new MigLayout("fillx, insets 0, gap 5", "[][grow][][]", ""));
+        dbListPanel.setLayout(new MigLayout("fillx, insets 0, gap 5",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[grow][][]", ""));
 
         allPropertyRows.removeIf(row -> row.originalParent == dbListPanel);
         // Clean up old property components and checkbox maps for dynamic lists
@@ -2636,9 +2965,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
         for (MariadbProfile.UserInfo user : currentProfile.getCreatedUsers()) {
             JPanel userContainer = new JPanel(new MigLayout("fillx, insets 10, gap 5",
-                    "[align right][grow][align right][grow][pref!][pref!][pref!]", "")); // Adjusted layout for
-                                                                                         // User/Host in one
-            // row
+                    "[align right]" + GuiConstants.KEY_VALUE_GAP + "[grow][align right]"
+                            + GuiConstants.KEY_VALUE_GAP + "[grow][pref!][pref!][pref!]", ""));
             userContainer.setBorder(BorderFactory.createTitledBorder("User Management: " + user.username));
             userContainer.setOpaque(false);
 
@@ -2840,7 +3168,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         tempGrantsContainer.removeAll();
         // Apply consistent column setup for alignment with user management
         tempGrantsContainer.setLayout(new MigLayout("fillx, insets 0, gap 5",
-                "[right][grow][grow][pref!][pref!]",
+                "[right]" + GuiConstants.KEY_VALUE_GAP + "[grow][grow][pref!][pref!]",
                 ""));
 
         if (!tempGrantsForNewUser.isEmpty()) {
@@ -3085,10 +3413,16 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // Update download and initialize buttons based on availability and step status
         checkDownloadAvailability();
 
-        // Remove button logic: active if anything is downloaded or installed
+        // Remove button logic: visible and active only when something is downloaded/installed.
+        // In DOWNLOAD_ONLY mode the button is hidden when there is nothing to remove;
+        // in FULL mode it is always visible (disabled when not applicable).
         if (removeDatabaseBtn != null) {
-            removeDatabaseBtn.setEnabled(currentProfile != null &&
-                    (currentProfile.getDownloadedVersion() != null || currentProfile.isStep1Completed()));
+            boolean hasSomethingToRemove = currentProfile != null &&
+                    (currentProfile.getDownloadedVersion() != null || currentProfile.isStep1Completed());
+            removeDatabaseBtn.setEnabled(hasSomethingToRemove);
+            if (mode == Mode.DOWNLOAD_ONLY) {
+                removeDatabaseBtn.setVisible(hasSomethingToRemove);
+            }
         }
 
         if (startDbBtn != null) {
@@ -3904,6 +4238,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         return null;
     }
 
+    @Override
+    public Dimension getPreferredSize() {
+        Dimension size = super.getPreferredSize();
+        // The wizard's viewport, not the embedded content, determines the width.
+        return mode != Mode.FULL ? new Dimension(0, size.height) : size;
+    }
+
     // Constructor contract:
     // The panel is created for a specific MariaDB profile name and should keep
     // managing exactly that profile.
@@ -3916,26 +4257,42 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     /**
      * Package-private headerless constructor used by the new
      * {@code MariaDBProfilePanel} facade: the control surface (toolbar /
-     * console / profile buttons) is not added to the layout.
+     * console / profile buttons) is not added to the layout, and the full
+     * configuration surface ({@link Mode#FULL}) is rendered.
      *
      * @param mariadbProfileName the profile this panel manages
      * @param controlSurface     false to render only the configuration content
      */
     MariaDBLegacyProfilePanel(String mariadbProfileName, boolean controlSurface) {
+        this(mariadbProfileName, controlSurface, Mode.FULL);
+    }
+
+    /**
+     * Full constructor with an explicit content {@link Mode}.
+     *
+     * @param mariadbProfileName the profile this panel manages
+     * @param controlSurface     false to render only the configuration content (headerless)
+     * @param mode               the content scope to render ({@link Mode#FULL},
+     *                           {@link Mode#DOWNLOAD_ONLY} or {@link Mode#INITIALIZE_ONLY})
+     */
+    MariaDBLegacyProfilePanel(String mariadbProfileName, boolean controlSurface, Mode mode) {
+        this(new MariadbProfile(mariadbProfileName != null && !mariadbProfileName.trim().isEmpty()
+                ? mariadbProfileName.trim() : null), controlSurface, mode, true);
+    }
+
+    private MariaDBLegacyProfilePanel(MariadbProfile profile, boolean controlSurface, Mode mode, boolean reload) {
         super(new BorderLayout());
         // add(new JLabel("MariaDB Configuration")); // This line is not needed, initUI
         // will build the panel
 
+        this.mode = mode;
         this.controlSurface = controlSurface;
 
         // P3: the host singleton is gone — the owning container's tab strip is
         // resolved at the point of use (see retitledOwnerTab).
 
-        String requestedProfileName = (mariadbProfileName != null && !mariadbProfileName.trim().isEmpty())
-                ? mariadbProfileName.trim()
-                : null;
-
-        this.currentProfile = new MariadbProfile(requestedProfileName);
+        this.currentProfile = java.util.Objects.requireNonNull(profile, "profile");
+        String requestedProfileName = profile.getProfileName();
 
         this.profileRootPath = currentProfile.getProfileRootPath();
         this.enginePath = currentProfile.getEnginePath();
@@ -3961,7 +4318,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         this.isInitialized = true;
 
         if (this.currentProfile != null && this.profileRootPath != null) {
-            loadProfileData();
+            if (reload) {
+                loadProfileData();
+            }
             updateUIFromData();
         }
     }
@@ -3975,6 +4334,66 @@ public class MariaDBLegacyProfilePanel extends JPanel {
      */
     public MariadbProfile getProfile() {
         return currentProfile;
+    }
+
+    /**
+     * Builds the standalone (headerless) configuration content for the given
+     * profile — the same content the {@link MariaDBProfilePanel} facade shows in
+     * its Configuration tab (steps 1-3: version selection + Download / Install /
+     * Initialize, databases &amp; users, property rows), without the per-profile
+     * toolbar / console.
+     * <p>
+     * Exposed so the wizard's installation step can embed the installer UI (SSOT —
+     * no duplicated installer, no "create profile" CTA) bound to the profile being
+     * created: its folder ({@code ./database/MariaDB/<name>/}) is the
+     * download/install target.
+     * </p>
+     *
+     * @param profileName the profile whose folder is the download/install target
+     *                    (may be null — the download flow then offers a new name)
+     * @return the headerless configuration content panel
+     */
+    public static MariaDBLegacyProfilePanel configurationContent(String profileName) {
+        return new MariaDBLegacyProfilePanel(profileName, false, Mode.FULL);
+    }
+
+    /**
+     * Builds the headerless <b>download/install</b> content — version selection +
+     * Download &amp; Install + status + profile path — for the given profile
+     * ({@link Mode#DOWNLOAD_ONLY}).
+     * <p>
+     * Exposed for the wizard's "Download &amp; Install" step, bound to the profile being
+     * created: its folder ({@code ./database/MariaDB/<name>/}) is the download/install
+     * target.
+     * </p>
+     *
+     * @param profileName the profile whose folder is the download/install target
+     *                    (may be null — the download flow then offers a new name)
+     * @return the headerless download content panel
+     */
+    public static MariaDBLegacyProfilePanel downloadContent(String profileName) {
+        String name = profileName != null && !profileName.trim().isEmpty() ? profileName.trim() : null;
+        return new MariaDBLegacyProfilePanel(MariadbProfile.forInstallation(name), false, Mode.DOWNLOAD_ONLY, false);
+    }
+
+    /**
+     * Builds the headerless <b>initialization</b> content — the {@code my.ini} property
+     * editor + Initialize / Save / Open — for the given profile
+     * ({@link Mode#INITIALIZE_ONLY}).
+     * <p>
+     * Exposed for the wizard's "Initialize" step (the step after download).
+     * </p>
+     *
+     * @param profileName the profile to initialize
+     * @return the headerless initialization content panel
+     */
+    public static MariaDBLegacyProfilePanel initializeContent(String profileName) {
+        return new MariaDBLegacyProfilePanel(profileName, false, Mode.INITIALIZE_ONLY);
+    }
+
+    /** Builds initialization content bound to the installer's profile instance. */
+    public static MariaDBLegacyProfilePanel initializeContentForProfile(MariadbProfile profile) {
+        return new MariaDBLegacyProfilePanel(profile, false, Mode.INITIALIZE_ONLY, false);
     }
 
     private boolean objectsEqual(Object a, Object b) {

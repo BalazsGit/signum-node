@@ -1,25 +1,46 @@
 package application.module.node.gui.wizard;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
+import application.module.database.gui.MariaDBLegacyProfilePanel;
+import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.configuration.JdbcConfigurationPanel;
 import application.module.node.gui.wizard.steps.DatabaseInstallationStep;
 import application.module.node.gui.wizard.steps.MariaDBConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
 import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import java.awt.Component;
+import java.awt.Container;
+import java.io.ByteArrayOutputStream;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Step-level tests for the MariaDB profile wizard's new steps
@@ -43,6 +64,33 @@ class MariaDBProfileWizardStepsTest {
         MariaDBProfileNameStep taken = new MariaDBProfileNameStep(
                 () -> new HashSet<>(Set.of("mariadb", "mariadb_01")));
         assertEquals("mariadb_02", taken.resolveSuggested(new WizardContext()));
+    }
+
+    @Test
+    @DisplayName("name step: the suggested name is pre-filled in the input (read-only) once the context is bound")
+    void nameFieldPrefillOnBind() {
+        // 'mariadb' and 'mariadb_01' are taken → the suggested name is 'mariadb_02'.
+        MariaDBProfileNameStep step = new MariaDBProfileNameStep(
+                () -> new HashSet<>(Set.of("mariadb", "mariadb_01")));
+        WizardContext ctx = new WizardContext();
+        step.bindContext(ctx);
+        javax.swing.JTextField field = nameField(step);
+        assertEquals("mariadb_02", field.getText(),
+                "the suggested name must be visible in the input field after binding");
+        assertFalse(field.isEnabled(), "the field is read-only while the suggested option is selected");
+    }
+
+    private static javax.swing.JTextField nameField(MariaDBProfileNameStep step) {
+        for (java.awt.Component comp : step.getPanel().getComponents()) {
+            if (comp instanceof java.awt.Container container) {
+                for (java.awt.Component inner : container.getComponents()) {
+                    if (inner instanceof javax.swing.JTextField field) {
+                        return field;
+                    }
+                }
+            }
+        }
+        throw new IllegalStateException("the name input field must exist");
     }
 
     @Test
@@ -128,6 +176,103 @@ class MariaDBProfileWizardStepsTest {
     }
 
     @Test
+    void connectionEditsFollowTheirProfile() {
+        MariaDBConnectionStep step = new MariaDBConnectionStep();
+        WizardContext context = new WizardContext();
+        step.bindContext(context);
+        context.setName("first");
+        step.onEnter(context);
+        step.getJdbcPanel().loadManual("jdbc:mariadb://localhost:3311/first", "firstuser", "secret");
+        context.setName("second");
+        step.onEnter(context);
+        assertEquals("jdbc:mariadb://localhost:3306/signum", step.getJdbcPanel().getJdbcUrl());
+        assertEquals("signum", step.getJdbcPanel().getUsername());
+        context.setName("first");
+        step.onEnter(context);
+        assertEquals("jdbc:mariadb://localhost:3311/first", step.getJdbcPanel().getJdbcUrl());
+        assertEquals("firstuser", step.getJdbcPanel().getUsername());
+        ((JTextField) step.getJdbcPanel().getPortField()).setText("invalid");
+        findButton(step.getPanel(), "Test connection").doClick();
+        javax.swing.JEditorPane testStatus = findEditor(step.getPanel(), "No valid host/port");
+        assertNotNull(testStatus);
+        context.setName("second");
+        step.onEnter(context);
+        assertFalse(testStatus.getText().contains("No valid host/port"),
+                "connection test results must not carry over to another profile");
+    }
+
+    @Test
+    void realInstallationKeepsNameAndMetadataThroughFinish(@TempDir Path databaseDir) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("mariadb/bin/test"));
+            zip.write(1);
+            zip.closeEntry();
+        }
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mariadb.zip", exchange -> {
+            byte[] data = bytes.toByteArray();
+            exchange.sendResponseHeaders(200, data.length);
+            try (java.io.OutputStream body = exchange.getResponseBody()) {
+                body.write(data);
+            }
+        });
+        server.start();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedStatic<application.utils.io.PathUtils> paths =
+                             mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                    paths.when(() -> application.utils.io.PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                            .thenReturn(databaseDir);
+                    MariaDBProfileNameStep name = new MariaDBProfileNameStep(
+                            () -> new HashSet<>(DatabaseConfigurationUtils.getProfileNames(null, "MariaDB")));
+                    DatabaseInstallationStep download = new DatabaseInstallationStep(false);
+                    MariaDBInitializationStep initialize = new MariaDBInitializationStep(
+                            download::createInitializationPanel, download::ownsInitializationPanel);
+                    MariaDBProfileWizardController controller = new MariaDBProfileWizardController(
+                            List.of(name, download, initialize, new MariaDBConnectionStep(), new MariaDBSummaryStep()),
+                            () -> new HashSet<>(DatabaseConfigurationUtils.getProfileNames(null, "MariaDB")));
+                    Path target = databaseDir.resolve("MariaDB").resolve("mariadb");
+                    assertNull(controller.next());
+                    assertFalse(Files.exists(target));
+                    assertNull(controller.back());
+                    assertEquals("mariadb", nameField(name).getText());
+                    assertNull(controller.next());
+                    MariaDBLegacyProfilePanel installer = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
+                    try {
+                        installer.getProfile().install("http://127.0.0.1:" + server.getAddress().getPort()
+                                + "/mariadb.zip", "11.4", "x64", new DatabaseConfigurationUtils.ProgressListener() {
+                                    @Override public void onProgress(String message, int progress) { }
+                                    @Override public void onLog(String line) { }
+                                });
+                    } catch (java.io.IOException e) {
+                        throw new AssertionError(e);
+                    }
+                    installer.updateUIFromData();
+                    assertNull(controller.next());
+                    assertTrue(controller.getContext().getSessionDbProfilesCreated().contains("mariadb"));
+                    assertNull(controller.back());
+                    assertNull(controller.back());
+                    assertEquals("mariadb", nameField(name).getText());
+                    assertNull(controller.next());
+                    assertEquals(target, installer.getProfile().getProfileRootPath());
+                    assertNull(controller.next());
+                    assertNull(controller.next());
+                    assertNull(controller.next());
+                    assertNull(controller.finish());
+                    assertEquals("mariadb", MariaDBProfileWizard.createProfile(controller.getContext()));
+                    assertTrue(new application.module.database.profile.MariadbProfile("mariadb").isStep1Completed());
+                    assertEquals("jdbc:mariadb://localhost:3306/signum",
+                            DatabaseConfigurationUtils.loadProfile(null, "MariaDB", "mariadb").databases.get(0).url);
+                }
+            });
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     @DisplayName("summary step: renders the final context; validate catches a missing connection")
     void summaryStepRenders() {
         MariaDBSummaryStep step = new MariaDBSummaryStep();
@@ -144,16 +289,19 @@ class MariaDBProfileWizardStepsTest {
     }
 
     @Test
-    @DisplayName("full real-step walk: name → installation (skip) → connection → summary → finish")
+    @DisplayName("full real-step walk: name → download → initialize → connection → summary → finish")
     void fullWalkWithRealSteps() {
-        // The installation step reports "already installed" → its Skip
-        // pre-selects (headless-safe: no real installer UI is built).
-        DatabaseInstallationStep installation =
-                new DatabaseInstallationStep(engine -> null, engine -> true);
+        // Headless-safe: the download + init steps embed a lightweight fake panel (no real
+        // Database-module UI is built), and the download step reports "already installed".
+        DatabaseInstallationStep download =
+                new DatabaseInstallationStep(false, (engine, name) -> new javax.swing.JPanel(), engine -> true);
+        MariaDBInitializationStep init =
+                new MariaDBInitializationStep(name -> new javax.swing.JPanel());
         MariaDBProfileWizardController c = new MariaDBProfileWizardController(
                 java.util.Arrays.asList(
                         new MariaDBProfileNameStep(() -> Set.of()),
-                        installation,
+                        download,
+                        init,
                         new MariaDBConnectionStep(),
                         new MariaDBSummaryStep()),
                 () -> Set.of());
@@ -162,10 +310,13 @@ class MariaDBProfileWizardStepsTest {
         assertEquals("mariadb", ctx.getName(), "the suggested name must be live from the start");
         assertEquals("mariadb-profile-name", c.currentStep().getId());
 
-        assertNull(c.next(), "name step → installation");
+        assertNull(c.next(), "name step → download");
         assertEquals("database-installation", c.currentStep().getId());
 
-        assertNull(c.next(), "installation (skipped) → connection");
+        assertNull(c.next(), "download → initialize");
+        assertEquals("mariadb-initialization", c.currentStep().getId());
+
+        assertNull(c.next(), "initialize → connection");
         assertEquals("mariadb-connection", c.currentStep().getId());
 
         assertNull(c.next(), "connection → summary");
@@ -176,8 +327,218 @@ class MariaDBProfileWizardStepsTest {
         assertEquals("mariadb", ctx.getName());
         assertNotNull(ctx.getDbJdbcUrl(), "the connection must be collected at finish");
         assertEquals("signum", ctx.getDbUser());
-        assertTrue(ctx.isDbInstallSkipped(), "the installation was skipped in the walk");
+        assertFalse(ctx.isDbInstallSkipped(), "the MariaDB download step is not skipped in this wizard");
         assertEquals(DatabaseEngine.MARIADB, ctx.getEngine());
+    }
+
+    @Test
+    void installationStateAndProfileStayConsistentAcrossBackNavigation(@TempDir Path databaseDir) throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                         mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                Set<String> taken = new HashSet<>(Set.of("mariadb"));
+                MariaDBProfileNameStep name = new MariaDBProfileNameStep(() -> taken);
+                DatabaseInstallationStep download = new DatabaseInstallationStep(false, (engine, profileName) -> {
+                    return MariaDBLegacyProfilePanel.downloadContent(profileName);
+                }, engine -> true);
+                MariaDBInitializationStep initialize = new MariaDBInitializationStep(
+                        download::createInitializationPanel, download::ownsInitializationPanel);
+                MariaDBProfileWizardController controller = new MariaDBProfileWizardController(
+                        List.of(name, download, initialize), () -> taken);
+
+                assertNull(controller.next());
+                assertEquals("mariadb_01", controller.getContext().getName());
+                assertFalse(controller.getContext().getSessionDbProfilesCreated().contains("mariadb_01"));
+                assertFalse(java.nio.file.Files.exists(databaseDir.resolve("MariaDB").resolve("mariadb_01")));
+                assertNull(controller.back());
+                taken.add("mariadb_02");
+                assertEquals("mariadb_01", nameField(name).getText());
+                assertNull(controller.next());
+                MariaDBLegacyProfilePanel installer = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotNull(installer);
+                assertNotNull(findLabel(installer, "Profile Directory: "
+                        + databaseDir.resolve("MariaDB").resolve("mariadb_01").toAbsolutePath()));
+                assertEquals("Download & Install", download.getPrimaryButtonLabel(controller.getContext()));
+                assertNotNull(download.validate(controller.getContext()),
+                        "another installed profile must not satisfy this profile's prerequisite");
+
+                installer.getProfile().setStep1Completed(true);
+                installer.getProfile().setStep2Completed(true);
+                controller.getContext().markDbProfileCreated("mariadb_01");
+                taken.add("mariadb_01");
+                installer.updateUIFromData();
+                assertNull(download.getPrimaryButtonLabel(controller.getContext()));
+                assertNull(controller.next());
+                MariaDBLegacyProfilePanel initialization = find(initialize.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotNull(initialization);
+                assertSame(installer.getProfile(), initialization.getProfile());
+                assertNotNull(findLabel(initialization, "MariaDB instance initialized."));
+                ((JTextField) initialization.getPropertyComponents().get("port")).setText("3311");
+
+                assertNull(controller.back());
+                assertNull(controller.back());
+                assertEquals("mariadb_01", nameField(name).getText(),
+                        "returning to the name step must retain the session's profile");
+                assertNull(controller.next());
+                assertSame(installer, find(download.getPanel(), MariaDBLegacyProfilePanel.class));
+                assertEquals("mariadb_01", controller.getContext().getName());
+                assertNull(controller.next());
+                assertSame(initialization, find(initialize.getPanel(), MariaDBLegacyProfilePanel.class));
+                assertEquals("3311", ((JTextField) initialization.getPropertyComponents().get("port")).getText());
+
+                assertNull(controller.back());
+                installer.getProfile().setInstalledVersion("11.4");
+                installer.getProfile().setStep1Completed(false);
+                installer.updateUIFromData();
+                assertEquals("Download & Install", download.getPrimaryButtonLabel(controller.getContext()));
+                assertNotNull(download.validate(controller.getContext()));
+                assertNotNull(findLabel(installer, "No MariaDB version installed for this profile."));
+                installer.getProfile().setStep1Completed(true);
+                installer.updateUIFromData();
+                assertNull(controller.next());
+                assertNotNull(findLabel(initialization, "MariaDB instance not initialized."));
+                assertEquals("3311", ((JTextField) initialization.getPropertyComponents().get("port")).getText(),
+                        "refreshing installation state must preserve unsaved input");
+
+                assertNull(controller.back());
+                assertNull(controller.back());
+                selectCustom(name);
+                setTextField(name, "other_profile");
+                assertNull(controller.next());
+                MariaDBLegacyProfilePanel otherInstaller = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotSame(installer, otherInstaller);
+                assertEquals("other_profile", otherInstaller.getMariaDBProfileName());
+                assertNotNull(findLabel(otherInstaller, "Profile Directory: "
+                        + databaseDir.resolve("MariaDB").resolve("other_profile").toAbsolutePath()));
+                assertEquals("Download & Install", download.getPrimaryButtonLabel(controller.getContext()));
+                assertNotNull(download.validate(controller.getContext()));
+                otherInstaller.getProfile().setStep1Completed(true);
+                otherInstaller.updateUIFromData();
+                assertNull(controller.back());
+                setTextField(name, "mariadb_01");
+                assertNull(controller.next());
+                MariaDBLegacyProfilePanel reloadedInstaller = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotSame(installer, reloadedInstaller);
+                reloadedInstaller.getProfile().setStep1Completed(true);
+                reloadedInstaller.updateUIFromData();
+                assertNull(controller.next());
+                MariaDBLegacyProfilePanel reloadedInitialization = find(initialize.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotSame(initialization, reloadedInitialization);
+                assertSame(reloadedInstaller.getProfile(), reloadedInitialization.getProfile(),
+                        "returning to a previous name must not reuse a stale profile instance");
+
+                assertNull(controller.back());
+                assertNull(controller.back());
+                setTextField(name, "other_profile");
+                assertNull(controller.next());
+                otherInstaller = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
+                otherInstaller.getProfile().setStep1Completed(true);
+                otherInstaller.updateUIFromData();
+                assertNull(controller.next());
+                MariaDBLegacyProfilePanel otherInitialization = find(initialize.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotSame(reloadedInitialization, otherInitialization);
+                assertSame(otherInstaller.getProfile(), otherInitialization.getProfile());
+            }
+        });
+    }
+
+    private static <T extends JComponent> T find(Container root, Class<T> type) {
+        for (Component component : root.getComponents()) {
+            if (type.isInstance(component)) {
+                return type.cast(component);
+            }
+            if (component instanceof Container child) {
+                T found = find(child, type);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JLabel findLabel(Container root, String text) {
+        for (Component component : root.getComponents()) {
+            if (component instanceof JLabel label && text.equals(label.getText())) {
+                return label;
+            }
+            if (component instanceof Container child) {
+                JLabel found = findLabel(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static javax.swing.JButton findButton(Container root, String text) {
+        for (Component component : root.getComponents()) {
+            if (component instanceof javax.swing.JButton button && text.equals(button.getText())) {
+                return button;
+            }
+            if (component instanceof Container child) {
+                javax.swing.JButton found = findButton(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static javax.swing.JEditorPane findEditor(Container root, String text) {
+        for (Component component : root.getComponents()) {
+            if (component instanceof javax.swing.JEditorPane editor && editor.getText().contains(text)) {
+                return editor;
+            }
+            if (component instanceof Container child) {
+                javax.swing.JEditorPane found = findEditor(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Test
+    @DisplayName("initialize step: requires the profile name and is otherwise optional")
+    void initializationStepValidation() {
+        MariaDBInitializationStep step = new MariaDBInitializationStep(name -> new javax.swing.JPanel());
+        WizardContext missingName = new WizardContext();
+        assertNotNull(step.validate(missingName), "a missing profile name must be rejected");
+
+        WizardContext named = new WizardContext();
+        named.setName("alpha");
+        assertNull(step.validate(named), "a named context must pass (initialization is optional)");
+        assertEquals("mariadb-initialization", step.getId());
+        assertEquals("Initialize the database", step.getTitle());
+    }
+
+    @Test
+    @DisplayName("installation step: the MariaDB embedded panel is the installer (version + download), not the 'Create Profile' CTA")
+    void installationStepEmbedsMariaDbInstallerContent() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<JComponent> panelRef = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> error = new java.util.concurrent.atomic.AtomicReference<>();
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            try {
+                panelRef.set(DatabaseInstallationStep.defaultEmbeddedPanel(DatabaseEngine.MARIADB, "install-test"));
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        if (error.get() != null) {
+            throw new IllegalStateException("failed to build the MariaDB installer content", error.get());
+        }
+        JComponent panel = panelRef.get();
+        assertNotNull(panel, "the MariaDB installation step must embed an installer panel");
+        assertTrue(panel instanceof application.module.database.gui.MariaDBLegacyProfilePanel,
+                "the MariaDB installation step must embed the version-selection + download installer content");
+        assertFalse(panel instanceof application.module.database.gui.MariaDBPanel,
+                "the installation step must NOT show the 'Create MariaDB Profile' container/CTA");
     }
 }
 

@@ -192,7 +192,7 @@ class NodeSetupWizardControllerTest {
         return Arrays.asList(
                 new ProfileNameStep(() -> new HashSet<>()),
                 new DatabaseSelectionStep(),
-                new DatabaseInstallationStep(e -> new JPanel(), e -> false),
+                new DatabaseInstallationStep((e, name) -> new JPanel(), e -> false),
                 new DatabaseConnectionStep(),
                 nodeConfig,
                 new LoggingSelectionStep(),

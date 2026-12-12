@@ -12,6 +12,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,6 +42,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
 import java.util.regex.Matcher;
 
 /**
@@ -228,10 +231,30 @@ public class ServerDatabaseProfileWizard extends JDialog {
         JsonArray databases = new JsonArray();
         databases.add(instance);
 
-        JsonObject root = new JsonObject();
+        Path profileJson = profileDir.resolve("profile.json");
+        JsonObject root;
+        if (Files.exists(profileJson)) {
+            try (java.io.Reader reader = Files.newBufferedReader(profileJson, StandardCharsets.UTF_8)) {
+                root = JsonParser.parseReader(reader).getAsJsonObject();
+            } catch (com.google.gson.JsonParseException | IllegalStateException e) {
+                throw new IOException("Invalid profile metadata: " + profileJson, e);
+            }
+        } else {
+            root = new JsonObject();
+        }
         root.add("databases", databases);
 
-        Files.write(profileDir.resolve("profile.json"), GSON.toJson(root).getBytes(StandardCharsets.UTF_8));
+        Path temporary = Files.createTempFile(profileDir, ".profile-", ".tmp");
+        try {
+            Files.write(temporary, GSON.toJson(root).getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(temporary, profileJson, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, profileJson, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -361,7 +384,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
         ConfigurationUtils.styleInputComponent(nameField);
 
         GridBagConstraints c = new GridBagConstraints();
-        c.insets = new Insets(4, 0, 4, 8);
+        c.insets = new Insets(4, 0, 4, GuiConstants.KEY_VALUE_GAP);
         c.anchor = GridBagConstraints.WEST;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.gridx = 0;

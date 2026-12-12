@@ -59,6 +59,88 @@ public class DatabaseConfigurationUtils {
     }
 
     /**
+     * A cooperative cancellation token shared between the GUI (which flips it
+     * when the user dismisses the progress dialog) and the long-running
+     * download / extract loops (which check it on every iteration and abort
+     * with an {@link IOException}).
+     * <p>
+     * While a download or extraction is in progress the token is registered in
+     * {@link #ACTIVE_TOKENS}; a JVM shutdown hook cancels every registered token
+     * and deletes the partially written artifacts so a restart always sees a
+     * clean profile folder.
+     */
+    public static final class CancelToken {
+        private volatile boolean cancelled;
+        /** Partially downloaded archive (set before the download starts). */
+        private volatile Path partialFile;
+        /** Partially extracted folder (set before the extraction starts). */
+        private volatile Path partialDir;
+
+        /** @return {@code true} once {@link #cancel()} has been invoked. */
+        public boolean isCancelled() {
+            return cancelled;
+        }
+
+        /** Signals cancellation (idempotent). */
+        public synchronized void cancel() {
+            cancelled = true;
+        }
+
+        public void setPartialFile(Path p) {
+            this.partialFile = p;
+        }
+
+        public void setPartialDir(Path p) {
+            this.partialDir = p;
+        }
+
+        public Path getPartialFile() {
+            return partialFile;
+        }
+
+        public Path getPartialDir() {
+            return partialDir;
+        }
+    }
+
+    /** Live tokens (download/extract in progress) – cancelled + cleaned on JVM shutdown. */
+    private static final java.util.Set<CancelToken> ACTIVE_TOKENS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            for (CancelToken token : ACTIVE_TOKENS) {
+                token.cancel();
+            }
+            // Give the worker thread a brief window to observe the cancellation
+            // and run its own cleanup; then force-delete any leftover artifacts.
+            for (CancelToken token : ACTIVE_TOKENS) {
+                Path file = token.getPartialFile();
+                Path dir = token.getPartialDir();
+                if (file != null && Files.exists(file)) {
+                    deleteQuietly(file);
+                }
+                if (dir != null && Files.exists(dir)) {
+                    try {
+                        deleteDirectoryRecursively(dir);
+                    } catch (Exception e) {
+                        logger.warn("Shutdown cleanup: failed to delete dir {}: {}", dir, e.getMessage());
+                    }
+                }
+            }
+        }, "db-download-shutdown"));
+    }
+
+    /** Best-effort single-file delete (used by the shutdown hook). */
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (Exception e) {
+            logger.warn("Shutdown cleanup: failed to delete {}: {}", path, e.getMessage());
+        }
+    }
+
+    /**
      * Base directory for database files and profiles.
      * <p>
      * Relative to the application root (JAR location), not the parent directory.
@@ -68,65 +150,101 @@ public class DatabaseConfigurationUtils {
     private static JsonObject cachedGlobalSettings;
 
     public static void downloadFile(String urlString, Path targetPath, ProgressListener listener) throws IOException {
-        URL url = new URL(urlString);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestProperty("User-Agent", "SignumNode-ConfigTool/1.0");
+        downloadFile(urlString, targetPath, listener, null);
+    }
 
-        long fileSize = conn.getContentLengthLong();
-        try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(targetPath.toFile())) {
-            byte[] buffer = new byte[8192];
-            int read;
-            long total = 0;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-                total += read;
-                if (fileSize > 0) {
-                    int pct = (int) (total * 100 / fileSize);
-                    listener.onProgress(String.format("Downloading... %.1f MB", total / 1048576.0), pct);
+    public static void downloadFile(String urlString, Path targetPath, ProgressListener listener, CancelToken token) throws IOException {
+        if (token != null) {
+            token.setPartialFile(targetPath);
+            ACTIVE_TOKENS.add(token);
+        }
+        try {
+            URL url = new URL(urlString);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestProperty("User-Agent", "SignumNode-ConfigTool/1.0");
+
+            long fileSize = conn.getContentLengthLong();
+            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(targetPath.toFile())) {
+                byte[] buffer = new byte[8192];
+                int read;
+                long total = 0;
+                while ((read = in.read(buffer)) != -1) {
+                    if (token != null && token.isCancelled()) {
+                        throw new IOException("Download cancelled");
+                    }
+                    out.write(buffer, 0, read);
+                    total += read;
+                    if (fileSize > 0) {
+                        int pct = (int) (total * 100 / fileSize);
+                        listener.onProgress(String.format("Downloading... %.1f MB", total / 1048576.0), pct);
+                    }
                 }
+            }
+        } finally {
+            if (token != null) {
+                ACTIVE_TOKENS.remove(token);
             }
         }
     }
 
     public static void extractZip(Path zipFilePath, Path destDir, ProgressListener listener) throws IOException {
-        long totalUncompressedSize = 0;
-        try (ZipFile zipFile = new ZipFile(zipFilePath.toFile())) {
-            Enumeration<? extends ZipEntry> enumeration = zipFile.entries();
-            while (enumeration.hasMoreElements()) {
-                ZipEntry entry = enumeration.nextElement();
-                if (!entry.isDirectory()) {
-                    totalUncompressedSize += entry.getSize();
+        extractZip(zipFilePath, destDir, listener, null);
+    }
+
+    public static void extractZip(Path zipFilePath, Path destDir, ProgressListener listener, CancelToken token) throws IOException {
+        if (token != null) {
+            ACTIVE_TOKENS.add(token);
+        }
+        try {
+            long totalUncompressedSize = 0;
+            try (ZipFile zipFile = new ZipFile(zipFilePath.toFile())) {
+                Enumeration<? extends ZipEntry> enumeration = zipFile.entries();
+                while (enumeration.hasMoreElements()) {
+                    ZipEntry entry = enumeration.nextElement();
+                    if (!entry.isDirectory()) {
+                        totalUncompressedSize += entry.getSize();
+                    }
                 }
             }
-        }
 
-        long currentExtractedBytes = 0;
-        Files.createDirectories(destDir);
-        try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zipFilePath))) {
-            ZipEntry entry;
-            byte[] buffer = new byte[8192];
-            while ((entry = zis.getNextEntry()) != null) {
-                Path newPath = destDir.resolve(entry.getName()).normalize();
-                if (!newPath.startsWith(destDir.normalize())) {
-                    throw new IOException("Zip Slip detected: " + entry.getName());
-                }
-                if (entry.isDirectory()) {
-                    Files.createDirectories(newPath);
-                } else {
-                    Files.createDirectories(newPath.getParent());
-                    try (OutputStream out = Files.newOutputStream(newPath)) {
-                        int len;
-                        while ((len = zis.read(buffer)) > 0) {
-                            out.write(buffer, 0, len);
-                            currentExtractedBytes += len;
-                            if (totalUncompressedSize > 0 && listener != null) {
-                                int progress = (int) ((currentExtractedBytes * 100L) / totalUncompressedSize);
-                                listener.onProgress("Extracting: " + entry.getName(), progress);
+            long currentExtractedBytes = 0;
+            Files.createDirectories(destDir);
+            try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zipFilePath))) {
+                ZipEntry entry;
+                byte[] buffer = new byte[8192];
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (token != null && token.isCancelled()) {
+                        throw new IOException("Extraction cancelled");
+                    }
+                    Path newPath = destDir.resolve(entry.getName()).normalize();
+                    if (!newPath.startsWith(destDir.normalize())) {
+                        throw new IOException("Zip Slip detected: " + entry.getName());
+                    }
+                    if (entry.isDirectory()) {
+                        Files.createDirectories(newPath);
+                    } else {
+                        Files.createDirectories(newPath.getParent());
+                        try (OutputStream out = Files.newOutputStream(newPath)) {
+                            int len;
+                            while ((len = zis.read(buffer)) > 0) {
+                                if (token != null && token.isCancelled()) {
+                                    throw new IOException("Extraction cancelled");
+                                }
+                                out.write(buffer, 0, len);
+                                currentExtractedBytes += len;
+                                if (totalUncompressedSize > 0 && listener != null) {
+                                    int progress = (int) ((currentExtractedBytes * 100L) / totalUncompressedSize);
+                                    listener.onProgress("Extracting: " + entry.getName(), progress);
+                                }
                             }
                         }
                     }
+                    zis.closeEntry();
                 }
-                zis.closeEntry();
+            }
+        } finally {
+            if (token != null) {
+                ACTIVE_TOKENS.remove(token);
             }
         }
     }

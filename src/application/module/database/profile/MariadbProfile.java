@@ -167,6 +167,7 @@ public class MariadbProfile {
     private final List<DatabaseInfo> createdDatabases = new ArrayList<>();
     private final List<UserInfo> createdUsers = new ArrayList<>();
     private String configFilePath;
+    private boolean deferNewProfileCreation;
 
     private final Map<String, String> configuration = new LinkedHashMap<>();
     private final Set<String> keysInFile = new HashSet<>();
@@ -176,6 +177,15 @@ public class MariadbProfile {
     // file
     // already exists, otherwise create an empty profile.json for the new profile.
     public MariadbProfile(String profileName) {
+        this(profileName, true);
+    }
+
+    /** Opens the installer target without creating a profile until installation succeeds. */
+    public static MariadbProfile forInstallation(String profileName) {
+        return new MariadbProfile(profileName, false);
+    }
+
+    private MariadbProfile(String profileName, boolean createIfMissing) {
         this.profileName = profileName;
         this.profileRootPath = (profileName != null && !profileName.trim().isEmpty())
                 ? PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
@@ -214,8 +224,10 @@ public class MariadbProfile {
                     LOG.warn("Could not load profile metadata from {}: {}", profileJson, e.getMessage());
                     ensureProfileJsonExists();
                 }
-            } else {
+            } else if (createIfMissing) {
                 ensureProfileJsonExists();
+            } else {
+                deferNewProfileCreation = true;
             }
         }
     }
@@ -976,22 +988,111 @@ public class MariadbProfile {
      */
     public void install(String downloadUrl, String version, String arch,
             ProgressListener listener) throws IOException {
+        install(downloadUrl, version, arch, listener, null);
+    }
+
+    /**
+     * Step 1: Downloads and installs (extracts) MariaDB binaries.
+     *
+     * @param downloadUrl the URL to download the archive from
+     * @param version     the version string to record in the profile state
+     * @param arch        the architecture string to record in the profile state
+     * @param listener    progress callback (may be null)
+     * @param token       cooperative cancellation token (may be null); when cancelled
+     *                    the download/extract aborts and the partial artifacts are
+     *                    cleaned up so a retry can start fresh
+     * @throws IOException if the download or extraction fails (including cancellation)
+     */
+    public void install(String downloadUrl, String version, String arch,
+            ProgressListener listener,
+            DatabaseConfigurationUtils.CancelToken token) throws IOException {
+        if (deferNewProfileCreation) {
+            installNewProfile(downloadUrl, version, arch, listener, token);
+            return;
+        }
+        installIntoProfile(downloadUrl, version, arch, listener, token);
+    }
+
+    private void installNewProfile(String downloadUrl, String version, String arch,
+            ProgressListener listener, DatabaseConfigurationUtils.CancelToken token) throws IOException {
+        if (profileRootPath == null) {
+            throw new IOException("A MariaDB profile name is required for installation");
+        }
+        if (Files.exists(profileRootPath)) {
+            throw new java.nio.file.FileAlreadyExistsException(profileRootPath.toString());
+        }
+        Files.createDirectories(enginePath);
+        Path staging = Files.createTempDirectory(enginePath.getParent(), ".mariadb-install-");
+        try {
+            MariadbProfile staged = new MariadbProfile(null, false);
+            staged.profileName = profileName;
+            staged.profileRootPath = staging;
+            staged.installIntoProfile(downloadUrl, version, arch, listener, token);
+            synchronized (token != null ? token : this) {
+                if (token != null && token.isCancelled()) {
+                    throw new IOException("Installation cancelled");
+                }
+                Files.move(staging, profileRootPath);
+                downloadedVersion = staged.downloadedVersion;
+                installedVersion = staged.installedVersion;
+                downloadedOs = staged.downloadedOs;
+                downloadedArch = staged.downloadedArch;
+                binaryFolderName = staged.binaryFolderName;
+                step1Completed = staged.step1Completed;
+                isReady = staged.isReady;
+                deferNewProfileCreation = false;
+            }
+        } finally {
+            if (Files.exists(staging)) {
+                cleanupQuietly(staging);
+            }
+        }
+    }
+
+    private void installIntoProfile(String downloadUrl, String version, String arch,
+            ProgressListener listener, DatabaseConfigurationUtils.CancelToken token) throws IOException {
+        String previousBinaryFolderName = this.binaryFolderName;
         String filename = downloadUrl.substring(downloadUrl.lastIndexOf('/') + 1);
         Path archiveFile = this.profileRootPath.resolve(filename);
 
         // 1. Download (if necessary)
         if (!Files.exists(archiveFile)) {
-            DatabaseConfigurationUtils.downloadFile(downloadUrl, archiveFile, listener);
+            try {
+                DatabaseConfigurationUtils.downloadFile(downloadUrl, archiveFile, listener, token);
+            } catch (IOException e) {
+                // Clean up the partially downloaded file so a retry can start fresh.
+                cleanupQuietly(archiveFile);
+                throw e;
+            }
         }
 
         // Detect root folder inside the zip
         this.binaryFolderName = DatabaseConfigurationUtils.detectRootFolder(archiveFile);
         LOG.info("Detected binary root folder in ZIP: {}", binaryFolderName != null ? binaryFolderName : "(none)");
+        // Register the partial-extract folder for shutdown cleanup.
+        if (token != null && binaryFolderName != null) {
+            token.setPartialDir(this.profileRootPath.resolve(binaryFolderName));
+        }
 
         // 2. Extraction
-        DatabaseConfigurationUtils.extractZip(archiveFile, this.profileRootPath, listener);
+        try {
+            DatabaseConfigurationUtils.extractZip(archiveFile, this.profileRootPath, listener, token);
+        } catch (IOException e) {
+            // Clean up the partially extracted folder and the archive so a retry can start fresh.
+            if (binaryFolderName != null) {
+                cleanupQuietly(this.profileRootPath.resolve(binaryFolderName));
+            }
+            cleanupQuietly(archiveFile);
+            throw e;
+        }
 
-        // Update state
+        String previousDownloadedVersion = this.downloadedVersion;
+        String previousInstalledVersion = this.installedVersion;
+        String previousDownloadedOs = this.downloadedOs;
+        String previousDownloadedArch = this.downloadedArch;
+        boolean previousStep1Completed = this.step1Completed;
+        boolean previousReadiness = this.isReady;
+
         this.downloadedVersion = version;
         this.installedVersion = version;
         this.downloadedOs = currentOsName;
@@ -1007,7 +1108,36 @@ public class MariadbProfile {
         updates.put("binaryFolderName", this.binaryFolderName);
         updates.put("step1Completed", this.step1Completed);
         updates.put("isReady", this.isReady);
-        saveToProfileJson(updates);
+        try {
+            saveToProfileJson(updates);
+        } catch (IOException | RuntimeException e) {
+            this.downloadedVersion = previousDownloadedVersion;
+            this.installedVersion = previousInstalledVersion;
+            this.downloadedOs = previousDownloadedOs;
+            this.downloadedArch = previousDownloadedArch;
+            this.binaryFolderName = previousBinaryFolderName;
+            this.step1Completed = previousStep1Completed;
+            this.isReady = previousReadiness;
+            throw e;
+        }
+    }
+
+    /**
+     * Best-effort deletion of a file or directory (recursive). Used to clean up
+     * partial download/extraction artifacts after a failed install so that a retry
+     * starts from a clean state.
+     *
+     * @param path the file or directory to delete (may not exist)
+     */
+    private void cleanupQuietly(Path path) {
+        try {
+            if (Files.exists(path)) {
+                DatabaseConfigurationUtils.deleteDirectoryRecursively(path);
+                LOG.info("Cleaned up partial install artifact: {}", path);
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to clean up {} after install failure: {}", path, e.getMessage());
+        }
     }
 
     /**

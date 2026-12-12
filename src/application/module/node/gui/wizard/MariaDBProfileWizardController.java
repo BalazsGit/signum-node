@@ -4,6 +4,7 @@ import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.wizard.steps.DatabaseInstallationStep;
 import application.module.node.gui.wizard.steps.MariaDBConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
 import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
 import application.module.node.profile.ProfileNameSuggester;
@@ -34,10 +35,9 @@ import java.util.function.Supplier;
  * </p>
  * <p>
  * The wizard also owns the <b>live profile-name preview</b>: the name step
- * stores the user's custom name (or {@code null} for the suggested one), and
- * the controller re-resolves the suggested name ({@code mariadb} base + the
- * SSOT {@code _NN} uniqueness suffix against the existing MariaDB profiles)
- * on every context change — the dialog shows the result in its title bar.
+ * stores the user's custom name (or {@code null} for the suggested one). The
+ * initial suggestion uses the SSOT {@code _NN} uniqueness suffix and stays
+ * fixed for the session; the dialog shows the current choice in its title bar.
  * </p>
  * <p>
  * The engine is fixed to MariaDB for the whole session (the context is
@@ -57,7 +57,7 @@ public class MariaDBProfileWizardController implements WizardNavigation {
     private final Supplier<Set<String>> takenNames;
     private int currentIndex = 0;
 
-    /** The canonical wizard chain (name + installation + connection + summary). */
+    /** The canonical wizard chain (name + download & install + initialize + connection + summary). */
     public MariaDBProfileWizardController() {
         this(defaultSteps());
     }
@@ -88,18 +88,23 @@ public class MariaDBProfileWizardController implements WizardNavigation {
         // notifies this controller, so context-dependent state (the "Step X of
         // Y" count, the suggested-name preview, the title bar) adapts
         // dynamically.
+        refreshNamePreview(context);
         for (WizardStep step : this.steps) {
             step.bindContext(context);
             step.addChangeListener(this::fireChangeListeners);
         }
-        refreshNamePreview(context);
     }
 
     /** The default step chain (SSOT of the wizard flow). */
     public static List<WizardStep> defaultSteps() {
+        DatabaseInstallationStep installation = new DatabaseInstallationStep(false);
         return Arrays.asList(
                 new MariaDBProfileNameStep(),
-                new DatabaseInstallationStep(),
+                // No "Skip" option: download & install is this step's purpose (the
+                // node-setup wizard, by contrast, keeps the skip for external DBs).
+                installation,
+                // The initialization (my.ini) is its own step, right after the download.
+                new MariaDBInitializationStep(installation::createInitializationPanel, installation::ownsInitializationPanel),
                 new MariaDBConnectionStep(),
                 new MariaDBSummaryStep());
     }
@@ -192,10 +197,7 @@ public class MariaDBProfileWizardController implements WizardNavigation {
 
     /**
      * Re-resolves the context's profile name: a custom name (step 1) is used
-     * as-is; otherwise the suggested name is recomputed from the {@code mariadb}
-     * base with the SSOT uniqueness suffix (the profile being created never
-     * counts as "taken" — it does not exist on disk until Finish, so a cancel
-     * leaves nothing behind).
+     * as-is; otherwise the initial suggestion is retained for the session.
      */
     void refreshNamePreview(WizardContext ctx) {
         if (ctx.getCustomName() != null) {
@@ -205,11 +207,11 @@ public class MariaDBProfileWizardController implements WizardNavigation {
             ctx.setName(ctx.getCustomName().trim());
             return;
         }
+        if (ctx.getName() != null && !ctx.getName().isBlank()) {
+            return;
+        }
         try {
             Set<String> taken = new HashSet<>(takenNames.get());
-            if (ctx.getName() != null) {
-                taken.remove(ctx.getName());
-            }
             ctx.setName(ProfileNameSuggester.nextAvailableName(
                     MariaDBProfileNameStep.SUGGESTED_NAME_BASE, taken));
         } catch (RuntimeException e) {

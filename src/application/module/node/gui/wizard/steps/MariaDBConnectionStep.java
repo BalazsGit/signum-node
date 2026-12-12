@@ -8,21 +8,25 @@ import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardTexts;
 import application.utils.gui.GuiColors;
+import application.utils.gui.GuiUtils;
+import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
+import net.miginfocom.swing.MigLayout;
 
-import javax.swing.BorderFactory;
-import javax.swing.BoxLayout;
-import javax.swing.Box;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import java.awt.FlowLayout;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 
 /**
- * MariaDB profile wizard step 3 — the database connection (host / port /
+ * MariaDB profile wizard step 4 — the database connection (host / port /
  * database / user / password) of the profile being created.
  * <p>
  * The step embeds the <b>same</b> unified JDBC editor the node wizard and the
@@ -43,15 +47,20 @@ import java.util.regex.Matcher;
  */
 public class MariaDBConnectionStep implements WizardStep {
 
-    /** The wrap width of the step's preview/status text panes (selectable, wraps inside the dialog). */
-    private static final int TEXT_WRAP_WIDTH = 560;
-
-    private final JPanel panel = new JPanel();
+    private final JPanel panel = new JPanel(new MigLayout("fillx, wrap, insets 4", "[grow, fill]", "[]28[]8[]8[]8[]6[]")) {
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            return new java.awt.Dimension(0, super.getPreferredSize().height);
+        }
+    };
     private final JdbcConfigurationPanel jdbcPanel;
     private final JButton testButton = new JButton("Test connection");
     private final javax.swing.JEditorPane testStatus = WizardTexts.info(" ");
-    private final javax.swing.JEditorPane preview = WizardTexts.info("", TEXT_WRAP_WIDTH);
-    private final javax.swing.JEditorPane status = WizardTexts.info(" ", TEXT_WRAP_WIDTH);
+    private final JLabel profileDirectory = new JLabel();
+    private final javax.swing.JEditorPane status = WizardTexts.responsiveInfo(" ");
+    private final Map<String, JdbcConfigurationPanel.JdbcState> profileConnections = new HashMap<>();
+    private String currentProfileName;
+    private long connectionTestGeneration;
 
     /** Live navigation context (bound by the controller; null in standalone use). */
     private WizardContext boundContext;
@@ -63,7 +72,14 @@ public class MariaDBConnectionStep implements WizardStep {
      */
     public MariaDBConnectionStep() {
         this.jdbcPanel = new JdbcConfigurationPanel(null, this::updatePreviewAndStatus, (p, state) -> {
-        });
+        }, Map.of(
+                "Engine", "The database engine for this profile. This wizard creates a MariaDB profile.",
+                "Database", "The name of the database the node will connect to. It must exist on the server.",
+                "Host", "The hostname or IP address of the MariaDB server. Use localhost for this computer.",
+                "Port", "The server's TCP port. The default MariaDB port is 3306.",
+                "Suffix", "Optional JDBC connection parameters appended to the URL, for example ?connectTimeout=5000.",
+                "Username", "The MariaDB account used by the node. It needs access to the selected database.",
+                "Password", "The password for the selected MariaDB account. Leave it empty if the account has no password."));
         jdbcPanel.loadManual("jdbc:mariadb://localhost:"
                 + DatabaseEngine.MARIADB.getDefaultPort() + "/signum", "signum", "");
         lockEngine();
@@ -77,40 +93,32 @@ public class MariaDBConnectionStep implements WizardStep {
     }
 
     private void buildUi() {
-        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setOpaque(false);
-        panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
 
-        javax.swing.JEditorPane heading = WizardTexts.heading("Database connection");
-        heading.setAlignmentX(0f);
-        panel.add(heading);
+        javax.swing.JEditorPane heading = WizardTexts.responsiveHeading("Database connection");
+        heading.setMinimumSize(new java.awt.Dimension(0, 0));
+        panel.add(heading, "growx");
 
-        javax.swing.JEditorPane intro = WizardTexts.info(
+        javax.swing.JEditorPane intro = WizardTexts.responsiveInfo(
                 "The profile stores the server connection — the host, port, database "
                         + "and user the node profiles will use to reach it.");
-        intro.setAlignmentX(0f);
-        panel.add(intro);
-        panel.add(Box.createVerticalStrut(8));
-
-        panel.add(jdbcPanel);
-        panel.add(Box.createVerticalStrut(8));
+        intro.setMinimumSize(new java.awt.Dimension(0, 0));
+        panel.add(intro, "growx");
+        jdbcPanel.setMinimumSize(new java.awt.Dimension(0, 0));
+        panel.add(jdbcPanel, "growx");
 
         testButton.setFocusable(false);
         testButton.addActionListener(e -> testConnection());
-        JPanel testRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        JPanel testRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         testRow.setOpaque(false);
-        testRow.setAlignmentX(0f);
         testRow.add(testButton);
+        testRow.add(javax.swing.Box.createHorizontalStrut(8));
         testRow.add(testStatus);
-        panel.add(testRow);
-        panel.add(Box.createVerticalStrut(8));
-
-        preview.setAlignmentX(0f);
-        panel.add(preview);
-        panel.add(Box.createVerticalStrut(6));
-
-        status.setAlignmentX(0f);
-        panel.add(status);
+        panel.add(testRow, "growx");
+        profileDirectory.setForeground(GuiColors.getFaintText());
+        panel.add(GuiUtils.createHorizontalOverflowPanel(profileDirectory), "growx");
+        status.setMinimumSize(new java.awt.Dimension(0, 0));
+        panel.add(status, "growx");
     }
 
     /** Disables the editor's engine combo — the profile engine is fixed by this wizard. */
@@ -123,7 +131,7 @@ public class MariaDBConnectionStep implements WizardStep {
     }
 
     /**
-     * Refreshes the live preview (profile directory + composed URL) and the
+     * Refreshes the profile directory and the
      * status line (validation error / "already exists" note) from the current
      * field values (the same live feedback the old single-form wizard had).
      */
@@ -133,13 +141,12 @@ public class MariaDBConnectionStep implements WizardStep {
         String engineName = ServerDatabaseProfileWizard.engineForUrl(url);
 
         if (engineName != null) {
-            String displayDir = DatabaseConfigurationUtils.DATABASE_BASE_DIR
-                    + "/" + engineName + "/" + (name == null || name.isEmpty() ? "<name>" : name);
-            preview.setText(WizardTexts.wrap(
-                    "Profile directory: <b>" + WizardTexts.escape(displayDir) + "</b><br>"
-                            + "Database URL: " + WizardTexts.escape(url)));
+            String displayDir = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
+                    .resolve(engineName).toAbsolutePath()
+                    + java.io.File.separator + (name == null || name.isEmpty() ? "<name>" : name);
+            profileDirectory.setText("Profile Directory: " + displayDir);
         } else {
-            preview.setText(WizardTexts.wrap(" "));
+            profileDirectory.setText("Profile Directory: —");
         }
 
         String user = jdbcPanel.getUsername();
@@ -156,6 +163,7 @@ public class MariaDBConnectionStep implements WizardStep {
                 status.setText(WizardTexts.wrap(WizardTexts.escape(error)));
             }
         } else if (engineName != null && name != null && !name.isEmpty()
+                && (boundContext == null || !boundContext.getSessionDbProfilesCreated().contains(name))
                 && ServerDatabaseProfileWizard.profileExists(engineName, name)) {
             status.setForeground(GuiColors.getUnsaved());
             status.setText(WizardTexts.wrap(WizardTexts.escape(
@@ -164,7 +172,7 @@ public class MariaDBConnectionStep implements WizardStep {
             status.setForeground(GuiColors.getFaintText());
             status.setText(WizardTexts.wrap("Ready to create."));
         }
-        preview.revalidate();
+        profileDirectory.revalidate();
         status.revalidate();
     }
 
@@ -193,6 +201,7 @@ public class MariaDBConnectionStep implements WizardStep {
         testStatus.setForeground(GuiColors.getFaintText());
         testStatus.setText("Testing " + host + ":" + port + " ...");
         testButton.setEnabled(false);
+        long generation = ++connectionTestGeneration;
         new Thread(() -> {
             final String[] outcome = new String[2]; // [0] = "ok" | "error", [1] = detail
             try (java.net.Socket socket = new java.net.Socket()) {
@@ -204,7 +213,14 @@ public class MariaDBConnectionStep implements WizardStep {
                 outcome[1] = ex.getMessage() == null ? "unreachable" : ex.getMessage();
             }
             SwingUtilities.invokeLater(() -> {
+                if (generation != connectionTestGeneration) {
+                    return;
+                }
                 testButton.setEnabled(true);
+                if (!Objects.equals(url, jdbcPanel.getJdbcUrl())) {
+                    testStatus.setText(" ");
+                    return;
+                }
                 if ("ok".equals(outcome[0])) {
                     testStatus.setForeground(GuiColors.getStatusConsistent());
                     testStatus.setText("Reachable: " + host + ":" + port);
@@ -255,6 +271,24 @@ public class MariaDBConnectionStep implements WizardStep {
 
     @Override
     public void onEnter(WizardContext context) {
+        String name = context == null ? null : context.getName();
+        if (!Objects.equals(name, currentProfileName)) {
+            connectionTestGeneration++;
+            testStatus.setText(" ");
+            testButton.setEnabled(true);
+            if (currentProfileName != null) {
+                profileConnections.put(currentProfileName, jdbcPanel.getState());
+            }
+            currentProfileName = name;
+            JdbcConfigurationPanel.JdbcState saved = profileConnections.get(name);
+            if (saved == null) {
+                jdbcPanel.loadManual("jdbc:mariadb://localhost:"
+                        + DatabaseEngine.MARIADB.getDefaultPort() + "/signum", "signum", "");
+            } else {
+                jdbcPanel.loadManual(saved.url(), saved.username(), saved.password());
+            }
+        }
+        boundContext = context;
         updatePreviewAndStatus();
     }
 

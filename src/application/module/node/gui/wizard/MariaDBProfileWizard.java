@@ -1,6 +1,11 @@
 package application.module.node.gui.wizard;
 
+import application.module.database.profile.MariadbProfile;
+import application.module.database.utils.DatabaseConfigurationUtils;
+import application.utils.io.PathUtils;
 import java.awt.Frame;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /**
@@ -11,9 +16,9 @@ import java.util.function.Consumer;
  * Step chain (SSOT: {@link MariaDBProfileWizardController#defaultSteps()}):
  * the profile name (suggested / custom), the database installation (the
  * reusable {@code DatabaseInstallationStep} — the Database module's own
- * installer UI, "Skip" pre-selected when MariaDB is already installed), the
- * database connection (the unified {@code JdbcConfigurationPanel} in manual
- * mode, locked to MariaDB) and the read-only summary.
+ * installer UI), initialization, the database connection (the unified
+ * {@code JdbcConfigurationPanel} in manual mode, locked to MariaDB), and the
+ * read-only summary.
  * </p>
  * <p>
  * <b>Headless core (AD-03)</b>: {@link #validateInput(WizardContext)} +
@@ -22,7 +27,8 @@ import java.util.function.Consumer;
  * ({@link ServerDatabaseProfileWizard#createProfile}) so the
  * {@code ./database/MariaDB/&lt;name&gt;/profile.json} is written in exactly
  * one place. The GUI only validates and renders; the profile file is created
- * <b>only on Finish</b> — a cancel leaves nothing on disk (D2).
+ * after the MariaDB binaries have been successfully installed. Finish adds the
+ * connection settings to the existing profile.
  * </p>
  * <p>
  * The {@code onFinished} callback (e.g. {@code MariaDBPanel::addProfileTab})
@@ -70,8 +76,12 @@ public class MariaDBProfileWizard extends SetupWizardDialog {
         if (context.getDbJdbcUrl() == null || context.getDbJdbcUrl().isBlank()) {
             return "The database connection is missing — set the host, port and database name.";
         }
-        return ServerDatabaseProfileWizard.validateInput(
+        String error = ServerDatabaseProfileWizard.validateInput(
                 name, context.getDbJdbcUrl(), context.getDbUser());
+        if (error == null && !"MariaDB".equals(ServerDatabaseProfileWizard.engineForUrl(context.getDbJdbcUrl()))) {
+            return "The connection must use MariaDB.";
+        }
+        return error;
     }
 
     /**
@@ -91,8 +101,14 @@ public class MariaDBProfileWizard extends SetupWizardDialog {
         if (error != null) {
             throw new IllegalArgumentException(error);
         }
+        String name = context.getName().trim();
+        Path metadata = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
+                .resolve("MariaDB").resolve(name).resolve("profile.json");
+        if (!Files.isRegularFile(metadata) || !MariadbProfile.forInstallation(name).isStep1Completed()) {
+            throw new IllegalStateException("MariaDB must be installed for profile '" + name + "' before finishing.");
+        }
         return ServerDatabaseProfileWizard.createProfile(
-                context.getName().trim(),
+                name,
                 context.getDbJdbcUrl().trim(),
                 context.getDbUser() == null ? "" : context.getDbUser().trim(),
                 context.getDbPassword() == null ? "" : context.getDbPassword());

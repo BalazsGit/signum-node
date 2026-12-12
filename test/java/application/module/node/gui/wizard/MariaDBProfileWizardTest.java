@@ -5,13 +5,15 @@ import application.utils.io.PathUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -19,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Tests for {@link MariaDBProfileWizard} — the headless creation core
@@ -34,27 +38,6 @@ class MariaDBProfileWizardTest {
     @BeforeAll
     static void registerIconFont() {
         jiconfont.swing.IconFontSwing.register(jiconfont.icons.font_awesome.FontAwesome.getIconFont());
-    }
-
-    private static Path serverProfileDir(String engine, String name) {
-        return PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
-                .resolve(engine)
-                .resolve(name);
-    }
-
-    private static void deleteRecursively(Path dir) throws IOException {
-        if (!Files.exists(dir)) {
-            return;
-        }
-        try (Stream<Path> walk = Files.walk(dir)) {
-            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.deleteIfExists(p);
-                } catch (IOException ignored) {
-                    // best effort test cleanup
-                }
-            });
-        }
     }
 
     @Test
@@ -88,56 +71,75 @@ class MariaDBProfileWizardTest {
     }
 
     @Test
-    @DisplayName("createProfile writes a linkable ./database/MariaDB/<name>/profile.json via the SSOT")
-    void createProfileCreatesMariaDbProfileJson() throws IOException {
-        String name = "wiz_mdb_" + System.nanoTime();
-        Path dir = serverProfileDir("MariaDB", name);
-        try {
+    @DisplayName("finish requires installation and preserves its metadata when adding the connection")
+    void createProfileCreatesMariaDbProfileJson(@TempDir Path databaseDir) throws IOException {
+        String name = "wiz_mdb";
+        Path dir = databaseDir.resolve("MariaDB").resolve(name);
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(databaseDir);
             WizardContext ctx = new WizardContext();
             ctx.setName(name);
             ctx.setDbJdbcUrl(MARIADB_URL);
             ctx.setDbUser("appuser");
             ctx.setDbPassword("apppass");
 
+            assertThrows(IllegalStateException.class, () -> MariaDBProfileWizard.createProfile(ctx));
+            assertFalse(Files.exists(dir));
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("profile.json"),
+                    "{\"profileName\":\"wiz_mdb\",\"step1Completed\":true,\"installedVersion\":\"11.4\"}");
             assertEquals(name, MariaDBProfileWizard.createProfile(ctx));
 
             assertTrue(Files.isDirectory(dir), "the profile directory must exist");
+            JsonObject metadata = JsonParser.parseString(Files.readString(dir.resolve("profile.json"))).getAsJsonObject();
+            assertTrue(metadata.get("step1Completed").getAsBoolean());
+            assertEquals("11.4", metadata.get("installedVersion").getAsString());
             DatabaseConfigurationUtils.DbProfile loaded =
                     DatabaseConfigurationUtils.loadProfile(null, "MariaDB", name);
             assertNotNull(loaded, "loadProfile must resolve the new profile");
             assertEquals(MARIADB_URL, loaded.databases.get(0).url);
             assertEquals("appuser", loaded.databases.get(0).users.get(0).username);
-        } finally {
-            deleteRecursively(dir);
         }
     }
 
     @Test
     @DisplayName("createProfile rejects an invalid context and creates nothing")
-    void createProfileRejectsInvalidContext() throws IOException {
-        String name = "wiz_mdb_invalid_" + System.nanoTime();
-        Path dir = serverProfileDir("MariaDB", name);
-        try {
+    void createProfileRejectsInvalidContext(@TempDir Path databaseDir) {
+        String name = "wiz_mdb_invalid";
+        Path dir = databaseDir.resolve("MariaDB").resolve(name);
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(databaseDir);
             WizardContext bad = new WizardContext();
             bad.setName(name);
             bad.setDbJdbcUrl("not-a-url");
             bad.setDbUser("user");
             assertThrows(IllegalArgumentException.class, () -> MariaDBProfileWizard.createProfile(bad));
             assertFalse(Files.exists(dir), "no profile may be created for invalid input");
-        } finally {
-            deleteRecursively(dir);
         }
     }
 
     @Test
-    @DisplayName("the dialog constructs with 4 steps and the live suggested name in the title (on the EDT)")
+    void connectionUpdateDoesNotReplaceInvalidMetadata(@TempDir Path databaseDir) throws IOException {
+        Path metadata = databaseDir.resolve("MariaDB").resolve("broken").resolve("profile.json");
+        Files.createDirectories(metadata.getParent());
+        Files.writeString(metadata, "{broken");
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(databaseDir);
+            assertThrows(IllegalStateException.class,
+                    () -> ServerDatabaseProfileWizard.createProfile("broken", MARIADB_URL, "user", ""));
+            assertEquals("{broken", Files.readString(metadata));
+        }
+    }
+
+    @Test
+    @DisplayName("the dialog constructs with 5 steps and the live suggested name in the title (on the EDT)")
     void dialogConstructsWithDefaults() throws Exception {
         final MariaDBProfileWizard[] holder = new MariaDBProfileWizard[1];
         try {
             SwingUtilities.invokeAndWait(() -> holder[0] = new MariaDBProfileWizard(null, null));
             MariaDBProfileWizard dialog = holder[0];
             assertNotNull(dialog);
-            assertEquals(4, dialog.getNavigation().getSteps().size());
+            assertEquals(5, dialog.getNavigation().getSteps().size());
             assertTrue(dialog.getTitle().startsWith("Create MariaDB Profile"),
                     "the title must carry the wizard base: " + dialog.getTitle());
             assertTrue(dialog.getTitle().contains("mariadb"),
