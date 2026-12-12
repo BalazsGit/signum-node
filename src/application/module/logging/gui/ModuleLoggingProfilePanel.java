@@ -185,8 +185,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private final String moduleId;
     /**
      * The two-state module mode (see the class Javadoc): when true the panel
-     * is a pure profile DEFINITION editor — no Apply button, no applied
-     * marker read or write, no applied check in the profile menu, no
+     * is a pure profile DEFINITION editor — no Apply or Reset to Applied button,
+     * no applied marker read or write, no applied check in the profile menu, no
      * initialization snapshot, and only the UNSAVED / SAVED row states. Set
      * before any UI is built; immutable for the panel's lifetime.
      */
@@ -763,6 +763,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
             if (twoStateModuleMode) {
                 // The two-state module mode has no applied reference and no init
                 // snapshot: only the Unsaved / Saved states are reachable.
+                showUnsavedBox.setToolTipText(
+                        "Show / hide values that differ from the selected profile's saved content.");
+                showSavedBox.setToolTipText(
+                        "Show / hide values that match the selected profile's saved content.");
                 showUnsavedAppliedBox.setVisible(false);
                 showUnsavedInitBox.setVisible(false);
                 showSavedInitBox.setVisible(false);
@@ -817,10 +821,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         box.getForeground(), box.getText(), stateDescription(box)));
             }
         }
-        HelpDialog.showValues(this,
-                "Choose which row states to show. Each row has one state; the legend explains what "
-                        + "that state means and how its color relates to the profile and running configuration.",
-                items);
+        String introduction = twoStateModuleMode
+                ? "Choose which row states to show. Each color reflects whether the value matches "
+                        + "the selected profile's saved content."
+                : "Choose which row states to show. Each row has one state; the legend explains what "
+                        + "that state means and how its color relates to the profile and running configuration.";
+        HelpDialog.showValues(this, introduction, items);
     }
 
     /**
@@ -3158,8 +3164,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         resetToDefaultBtn.addActionListener(e -> resetToDefaults());
         panel.add(resetToDefaultBtn);
 
-        // The two baseline reset buttons (plan F7) sit next to the "Reset to
-        // Default" one: each restores the editor rows from one specific
+        // The baseline reset buttons sit next to the "Reset to Default" one:
+        // each restores the editor rows from one specific
         // baseline (saved on-disk / running applied) — the icon + color
         // deliberately matches that baseline's state color so the glyph alone
         // signals which baseline it loads.
@@ -3174,14 +3180,16 @@ public class ModuleLoggingProfilePanel extends JPanel {
         resetSavedBtn.addActionListener(e -> resetFromSaved());
         panel.add(resetSavedBtn);
 
-        resetAppliedBtn = new JButton();
-        resetAppliedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Reset to Applied<br><br>Restores the editor values from the running applied "
-                        + "baseline. Does not save or apply — only resets the editor. In the "
-                        + "no-profile mode this restores the built-in L0 defaults / the last "
-                        + "Apply values. Inactive while every row is already applied."));
-        resetAppliedBtn.addActionListener(e -> resetFromApplied());
-        panel.add(resetAppliedBtn);
+        if (!twoStateModuleMode) {
+            resetAppliedBtn = new JButton();
+            resetAppliedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                    "Reset to Applied<br><br>Restores the editor values from the running applied "
+                            + "baseline. Does not save or apply — only resets the editor. In the "
+                            + "no-profile mode this restores the built-in L0 defaults / the last "
+                            + "Apply values. Inactive while every row is already applied."));
+            resetAppliedBtn.addActionListener(e -> resetFromApplied());
+            panel.add(resetAppliedBtn);
+        }
 
         toolbarRenameButton = new JButton();
         toolbarRenameButton.setToolTipText(ConfigurationUtils.profileTooltip("Rename Profile<br><br>Changes the name of the selected logging profile."));
@@ -4447,7 +4455,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
             return "Not saved, but still equals the value this editor opened with. Shown in <b>bold</b>.";
         }
         if (box == showSavedBox) {
-            return "Saved to the selected profile, but the configuration is not running with it yet.";
+            return twoStateModuleMode
+                    ? "Matches the selected profile's saved content."
+                    : "Saved to the selected profile, but the configuration is not running with it yet.";
         }
         if (box == showSavedInitBox) {
             return "Saved, and still equals the value this editor opened with. Shown in <b>bold</b>.";
@@ -4466,7 +4476,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      * family as {@link #buildDefaultHelpContent()} but without the Apply
      * concept — the profile is a definition only (no applied reference, no
      * initialization snapshot), so the legend carries only the two reachable
-     * states (Unsaved / Saved) and the toolbar action list has no Apply row.
+     * states (Unsaved / Saved) and the toolbar has no applied actions.
      */
     private JComponent buildTwoStateDefaultHelpContent() {
         JComponent content = HelpDialog.profileContent("Logging Profile Help",
@@ -4484,8 +4494,6 @@ public class ModuleLoggingProfilePanel extends JPanel {
                         "Restores the editor to the module's built-in default values (unsaved)."),
                 new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
                         "Restores the editor to the selected profile's saved values."),
-                new HelpDialog.ActionItem(resetAppliedBtn.getIcon(), "Reset to Applied",
-                        "Restores the module's last applied values when an applied baseline is available."),
                 new HelpDialog.ActionItem(toolbarRenameButton.getIcon(), "Rename",
                         "Renames the selected profile — the built-in "
                                 + AppearanceDefaults.DEFAULT_PROFILE_NAME_HTML + " cannot be renamed."),
@@ -4509,7 +4517,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
     /**
      * Builds the "Reading the profile list" tab for the logging profile help:
-     * the color cues (applied / selected), the applied sign, and the text-type
+     * the applicable color cues (applied / selected) and the text-type
      * cues (italic for the default, trailing asterisk for unsaved changes).
      * The bold (initialized) cue is NOT included — it is not used in the
      * generic logging profile combo (see {@link #profileEntryStyle}).
@@ -4517,11 +4525,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private JComponent buildReadingProfileListTab() {
         JComponent tab = HelpDialog.tabContent();
         HelpDialog.addSubsection(tab, "Color descriptions");
-        JLabel appliedSquare = new JLabel("\u25A0");
-        appliedSquare.setForeground(GuiColors.getApplied());
-        tab.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "The profile currently applied to the running module."));
-        HelpDialog.addRowGap(tab);
+        if (!twoStateModuleMode) {
+            JLabel appliedSquare = new JLabel("\u25A0");
+            appliedSquare.setForeground(GuiColors.getApplied());
+            tab.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                    "The profile currently applied to the running module."));
+            HelpDialog.addRowGap(tab);
+        }
         JLabel selectedSquare = new JLabel("\u25A0");
         selectedSquare.setForeground(GuiColors.getSelected());
         tab.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,

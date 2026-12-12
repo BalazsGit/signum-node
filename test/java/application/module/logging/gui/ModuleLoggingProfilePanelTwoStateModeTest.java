@@ -12,14 +12,19 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JDialog;
+import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JTextField;
 import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Font;
+import java.awt.GraphicsEnvironment;
+import java.awt.Window;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Tests for the {@link ModuleLoggingProfilePanel} in the TWO-STATE MODULE MODE
@@ -165,11 +171,14 @@ class ModuleLoggingProfilePanelTwoStateModeTest {
     }
 
     @Test
-    @DisplayName("the toolbar has no Apply button (Save, Rename, Refresh, Delete, Help stay)")
+    @DisplayName("the toolbar has no Apply or Reset to Applied button")
     void toolbarHasNoApplyButton() {
         ModuleLoggingProfilePanel panel = newTwoStatePanel();
         assertNull(findButtonByTooltip(panel, "Apply<br>"),
                 "the two-state module mode has no Apply button");
+        assertNull(findButtonByTooltip(panel, "Reset to Applied<br>"),
+                "definition-only profiles have no applied baseline to reset to");
+        assertNotNull(findButtonByTooltip(panel, "Reset to Saved<br>"), "the saved reset stays");
         assertNotNull(findButtonByTooltip(panel, "Save<br>"), "the Save button stays");
         assertNotNull(findButtonByTooltip(panel, "Rename Profile<br>"), "the Rename button stays");
         assertNotNull(findButtonByTooltip(panel, "Refresh<br>"), "the Refresh button stays");
@@ -180,6 +189,8 @@ class ModuleLoggingProfilePanelTwoStateModeTest {
         ModuleLoggingProfilePanel fullMode = newFullModePanel();
         assertNotNull(findButtonByTooltip(fullMode, "Apply<br>"),
                 "the full-mode panel keeps the Apply button");
+        assertNotNull(findButtonByTooltip(fullMode, "Reset to Applied<br>"),
+                "the full-mode panel keeps the applied reset");
     }
 
     @Test
@@ -245,6 +256,71 @@ class ModuleLoggingProfilePanelTwoStateModeTest {
                 "the Saved Init checkbox is not shown; actual: " + debug);
         assertTrue(!byText.containsKey("Saved Applied") || !byText.get("Saved Applied").isVisible(),
                 "the Saved Applied checkbox is not shown; actual: " + debug);
+        assertFalse(byText.get("Unsaved").getToolTipText().contains("applied"));
+        assertFalse(byText.get("Saved").getToolTipText().contains("applied"));
+    }
+
+    @Test
+    void helpPopupsDoNotDescribeAnAppliedState() {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        ModuleLoggingProfilePanel panel = newTwoStatePanel();
+        onEdt(() -> {
+            JFrame owner = new JFrame("two-state-help-test");
+            owner.add(panel);
+            owner.setSize(900, 700);
+            owner.setVisible(true);
+            try {
+                for (String[] popup : new String[][] {
+                        {"Help<br>", "Logging Profile Help"},
+                        {"Show values information", "Show values"}}) {
+                    List<JLabel> labels = new ArrayList<>();
+                    Timer closer = new Timer(100, event -> {
+                        for (Window window : Window.getWindows()) {
+                            if (window instanceof JDialog dialog && dialog.isShowing()
+                                    && popup[1].equals(dialog.getTitle())) {
+                                collectLabels(dialog, labels);
+                                dialog.dispose();
+                                ((Timer) event.getSource()).stop();
+                                break;
+                            }
+                        }
+                    });
+                    closer.start();
+                    try {
+                        findButtonByTooltip(panel, popup[0]).doClick();
+                    } finally {
+                        closer.stop();
+                    }
+                    assertFalse(labels.isEmpty(), "the " + popup[1] + " popup appeared");
+                    String text = labels.stream().map(JLabel::getText)
+                            .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.joining(" "));
+                    assertFalse(text.toLowerCase(java.util.Locale.ROOT).contains("applied"), text);
+                    assertFalse(text.toLowerCase(java.util.Locale.ROOT).contains("running configuration"), text);
+                    assertTrue(labels.stream().noneMatch(label -> GuiColors.getApplied().equals(label.getForeground())),
+                            "the popup must not show the applied color");
+                    if ("Show values".equals(popup[1])) {
+                        assertTrue(text.contains("Unsaved") && text.contains("Saved"), text);
+                        assertTrue(text.contains("Matches the selected profile's saved content."), text);
+                    } else {
+                        assertTrue(text.contains("Reset to Saved") && text.contains("The profile loaded into the editor."),
+                                text);
+                    }
+                }
+            } finally {
+                owner.dispose();
+            }
+        });
+    }
+
+    private static void collectLabels(Container root, List<JLabel> labels) {
+        for (Component component : root.getComponents()) {
+            if (component instanceof JLabel label) {
+                labels.add(label);
+            }
+            if (component instanceof Container container) {
+                collectLabels(container, labels);
+            }
+        }
     }
 
     @Test
