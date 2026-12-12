@@ -1,12 +1,55 @@
 package application.module.node.gui;
 
+import application.utils.gui.GuiConstants;
 import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
+
+import java.awt.Container;
+import java.util.Map;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 
 /**
  * Unit tests for ColorSettingsPanel CategoryInfo and key categorization logic.
  */
 class ColorSettingsPanelTest {
+
+    @Test
+    void colorRowsUseTheSharedGapInTabsAndSearch() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            jiconfont.swing.IconFontSwing.register(jiconfont.icons.font_awesome.FontAwesome.getIconFont());
+            ColorSettingsPanel panel = new ColorSettingsPanel();
+            try {
+                var labelsField = ColorSettingsPanel.class.getDeclaredField("keyLabels");
+                var previewsField = ColorSettingsPanel.class.getDeclaredField("previewPanels");
+                var searchField = ColorSettingsPanel.class.getDeclaredField("searchField");
+                labelsField.setAccessible(true);
+                previewsField.setAccessible(true);
+                searchField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                Map<String, JLabel> labels = (Map<String, JLabel>) labelsField.get(panel);
+                @SuppressWarnings("unchecked")
+                Map<String, JPanel> previews = (Map<String, JPanel>) previewsField.get(panel);
+                JLabel key = labels.get("gui.help.icon");
+                JPanel preview = previews.get("gui.help.icon");
+                assertNotNull(key);
+                assertNotNull(preview);
+                for (String query : new String[] {"", "gui.help"}) {
+                    ((JTextField) searchField.get(panel)).setText(query);
+                    Container rows = key.getParent();
+                    rows.setSize(900, rows.getPreferredSize().height);
+                    rows.doLayout();
+                    int labelRight = labels.values().stream().filter(label -> label.getParent() == rows)
+                            .mapToInt(label -> label.getX() + label.getWidth()).max().orElseThrow();
+                    assertEquals(GuiConstants.KEY_VALUE_GAP, preview.getX() - labelRight);
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
 
     // ======================================================================
     // CategoryInfo unit tests (pure data class, no GUI dependency)

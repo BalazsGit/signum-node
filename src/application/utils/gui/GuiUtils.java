@@ -231,6 +231,43 @@ public class GuiUtils {
     }
 
     /**
+     * Wraps a single-line component with a horizontal scrollbar when it overflows.
+     *
+     * @param view the component to scroll
+     * @return the view and its automatically shown scrollbar
+     */
+    public static JPanel createHorizontalOverflowPanel(JComponent view) {
+        JScrollPane scroll = new JScrollPane(view, JScrollPane.VERTICAL_SCROLLBAR_NEVER,
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setBorder(null);
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
+        // A separate bar lets the panel's preferred height follow overflow changes.
+        JScrollBar scrollbar = new JScrollBar(JScrollBar.HORIZONTAL);
+        BoundedRangeModel model = scroll.getHorizontalScrollBar().getModel();
+        scrollbar.setModel(model);
+        scrollbar.setVisible(false);
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.setOpaque(false);
+        panel.add(scroll, BorderLayout.CENTER);
+        panel.add(scrollbar, BorderLayout.SOUTH);
+        model.addChangeListener(e -> {
+            boolean needed = model.getMaximum() - model.getMinimum() > model.getExtent();
+            if (needed != scrollbar.isVisible()) {
+                SwingUtilities.invokeLater(() -> {
+                    boolean visible = model.getMaximum() - model.getMinimum() > model.getExtent();
+                    if (visible != scrollbar.isVisible()) {
+                        scrollbar.setVisible(visible);
+                        panel.revalidate();
+                        panel.repaint();
+                    }
+                });
+            }
+        });
+        return panel;
+    }
+
+    /**
      * Creates a properly configured JScrollPane for HORIZONTAL toolbar scrolling.
      * Use this for button rows that may overflow when the window is narrow.
      * Handles scrollbar appearance/disappearance padding, keeps buttons right-aligned,

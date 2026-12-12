@@ -4,6 +4,7 @@ import com.formdev.flatlaf.extras.FlatAnimatedLafChange;
 
 import application.utils.gui.ColorPaletteManager;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
 import net.miginfocom.swing.MigLayout;
@@ -193,7 +194,8 @@ public class ColorSettingsPanel extends JPanel {
 
         contentContainer.add(moduleTabbedPane, "TABS");
 
-        searchResultsPanel = new JPanel(new MigLayout("insets 10, gapx 15", "[][][][]", ""));
+        searchResultsPanel = new JPanel(new MigLayout("insets 10, gapx 15",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[][][]", ""));
         JScrollPane searchScrollPane = new JScrollPane(searchResultsPanel);
         searchScrollPane.setBorder(BorderFactory.createEmptyBorder());
         searchScrollPane.getVerticalScrollBar().setUnitIncrement(16);
@@ -239,7 +241,8 @@ public class ColorSettingsPanel extends JPanel {
 
         if (allKeys.isEmpty()) return;
 
-        JPanel mainPanel = new JPanel(new MigLayout("insets 10, gapx 15", "[][][][][]", ""));
+        JPanel mainPanel = new JPanel(new MigLayout("insets 10, gapx 15",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[][][][]", ""));
         for (String key : allKeys) {
             ColorRow row = addColorRowToPanel(key, mainPanel);
             allColorRows.add(row);
@@ -268,7 +271,8 @@ public class ColorSettingsPanel extends JPanel {
 
             if (keys.isEmpty()) continue;
 
-            JPanel mainPanel = new JPanel(new MigLayout("insets 10, gapx 15", "[][][][][]", ""));
+            JPanel mainPanel = new JPanel(new MigLayout("insets 10, gapx 15",
+                    "[]" + GuiConstants.KEY_VALUE_GAP + "[][][][]", ""));
             for (String key : keys) {
                 ColorRow row = addColorRowToPanel(key, mainPanel);
                 allColorRows.add(row);

@@ -898,7 +898,8 @@ final class SQLiteDatabaseAssignmentPanel extends JPanel {
         // A two-column form: the bold field name on the left, the row's value
         // on the right. The optional profile settings form a section of their
         // own, divided from the assignment values by a separator.
-        JPanel content = new JPanel(new MigLayout("insets 16, gap 6 16", "[right] [grow]"));
+        JPanel content = new JPanel(new MigLayout("insets 16, gap 6 16",
+                "[right]" + GuiConstants.KEY_VALUE_GAP + "[grow]"));
         content.add(fieldLabel("SQLite Profile:"));
         content.add(valueLabel(profileName), "wrap");
         content.add(fieldLabel("Database File:"));

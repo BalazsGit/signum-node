@@ -399,7 +399,7 @@ public final class SqliteProfileConfigDialog {
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = 0;
         c.anchor = GridBagConstraints.WEST;
-        c.insets = new Insets(4, ROW_LEFT_INSET, 4, 8);
+        c.insets = new Insets(4, ROW_LEFT_INSET, 4, GuiConstants.KEY_VALUE_GAP);
         JLabel label = settingLabel(labelText);
         row.add(label, c);
         c.gridx = 1;

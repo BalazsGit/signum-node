@@ -1035,7 +1035,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
 
         // The grid is re-rendered by renderEditorRows(); the initial render happens here.
-        editorGrid = new JPanel(new GridLayout(0, 2, 6, 4));
+        editorGrid = new JPanel(new AlignedColumnsLayout(4));
         editorGrid.setOpaque(false);
         buildAddKeyControls();
         renderEditorRows();
@@ -1206,6 +1206,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         JComboBox<String> combo = new ConfigurationUtils.StandardHeightComboBox<>();
         combo.setModel(keyComboModel);
         combo.setEditable(true);
+        combo.setPrototypeDisplayValue("com.example.logger.level");
         combo.setMaximumRowCount(Math.min(KEY_COMBO_MAX_VISIBLE_ROWS, Math.max(1, keyComboModel.getSize())));
         ConfigurationUtils.styleComboEditor(combo);
         // Start empty (like the plain field): the constructor selects the first option, but the
@@ -1487,13 +1488,13 @@ public class ModuleLoggingProfilePanel extends JPanel {
     }
 
     /**
-     * The add-key section shares the configured rows' equal two-column split.
+     * The add-key section shares the configured rows' aligned columns.
      * The key input is on the left; the initial value and its value-type
      * checkbox are on the right, with the checkbox right-aligned below the
      * input and the add action beside it.
      */
     private JComponent buildAddKeyRowCell() {
-        JPanel addSection = new JPanel(new GridLayout(1, 2, 6, 0));
+        JPanel addSection = new JPanel(new AlignedColumnsLayout(0));
         addSection.setOpaque(false);
 
         JPanel keyInputCell = new JPanel(new BorderLayout());
@@ -1520,6 +1521,56 @@ public class ModuleLoggingProfilePanel extends JPanel {
         addSection.add(keyInputCell);
         addSection.add(valueColumn);
         return addSection;
+    }
+
+    private int minimumLabelColumnWidth() {
+        int width = keyCombo != null ? keyCombo.getMinimumSize().width
+                : keyInput != null ? keyInput.getMinimumSize().width : 0;
+        for (JLabel label : rowLabelComponents.values()) {
+            width = Math.max(width, label.getPreferredSize().width);
+        }
+        return width;
+    }
+
+    /** Keeps both grids aligned while allowing the value column to shrink independently. */
+    private final class AlignedColumnsLayout extends GridLayout {
+        private AlignedColumnsLayout(int verticalGap) {
+            super(0, 2, GuiConstants.KEY_VALUE_GAP, verticalGap);
+        }
+
+        @Override
+        public Dimension minimumLayoutSize(Container parent) {
+            Dimension size = super.minimumLayoutSize(parent);
+            int valueWidth = 0;
+            for (int i = 1; i < parent.getComponentCount(); i += 2) {
+                valueWidth = Math.max(valueWidth, parent.getComponent(i).getMinimumSize().width);
+            }
+            Insets insets = parent.getInsets();
+            size.width = insets.left + insets.right + minimumLabelColumnWidth() + getHgap() + valueWidth;
+            return size;
+        }
+
+        @Override
+        public Dimension preferredLayoutSize(Container parent) {
+            Dimension size = super.preferredLayoutSize(parent);
+            size.width = minimumLayoutSize(parent).width;
+            return size;
+        }
+
+        @Override
+        public void layoutContainer(Container parent) {
+            super.layoutContainer(parent);
+            Insets insets = parent.getInsets();
+            int available = parent.getWidth() - insets.left - insets.right - getHgap();
+            int labelWidth = minimumLabelColumnWidth();
+            int valueWidth = Math.max(0, available - labelWidth);
+            for (int i = 0; i < parent.getComponentCount(); i++) {
+                Component child = parent.getComponent(i);
+                boolean labelColumn = i % 2 == 0;
+                child.setBounds(labelColumn ? insets.left : insets.left + labelWidth + getHgap(),
+                        child.getY(), labelColumn ? labelWidth : valueWidth, child.getHeight());
+            }
+        }
     }
 
     /**

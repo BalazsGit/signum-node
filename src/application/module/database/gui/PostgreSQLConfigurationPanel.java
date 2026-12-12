@@ -587,13 +587,15 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         // Step 2: Initialize
         addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
-        step2ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5"));
+        step2ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         step2ContentPanel.setOpaque(false);
         dbSettingsPanel.add(step2ContentPanel, "span, growx, wrap, hidemode 3");
 
         // Step 3: Users/DBs
         addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
-        step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5"));
+        step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         step3ContentPanel.setOpaque(false);
         dbSettingsPanel.add(step3ContentPanel, "span, growx, wrap, hidemode 3");
 
@@ -603,7 +605,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         contentContainer.add(GuiUtils.createVerticalScrollPanel(dbSettingsPanel), "SETTINGS");
 
-        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5", "[][grow]"));
+        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         contentContainer.add(GuiUtils.createVerticalScrollPanel(searchResultsPanel), "SEARCH");
 
         body.add(contentContainer, BorderLayout.CENTER);
@@ -776,7 +779,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         updateDatabaseListUI();
         step3ContentPanel.add(dbListPanel, "span, growx, wrap, gaptop 10");
 
-        JPanel addDbPanel = new JPanel(new MigLayout("insets 0, gap 5", "[][grow][]"));
+        JPanel addDbPanel = new JPanel(new MigLayout("insets 0, gap 5",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[grow][]"));
         addDbPanel.setOpaque(false);
         JTextField dbNameF = createStyledTextField("signum");
         JButton addDbBtn = new JButton("ADD");
@@ -805,7 +809,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         // Add User section
         addSectionHeader(step3ContentPanel, "Add New User", null, false);
-        JPanel addUserPanel = new JPanel(new MigLayout("insets 0, gap 5, fillx", "[pref!][grow][pref!][grow]", ""));
+        JPanel addUserPanel = new JPanel(new MigLayout("insets 0, gap 5, fillx",
+                "[pref!]" + GuiConstants.KEY_VALUE_GAP + "[grow][pref!]"
+                        + GuiConstants.KEY_VALUE_GAP + "[grow]", ""));
         addUserPanel.setOpaque(false);
 
         JTextField newU = createStyledTextField("");
@@ -1102,7 +1108,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             step3HeaderLabel = label;
 
         String gap = (isFirst ? "" : "gaptop 15, ") + "gapbottom 5, hidemode 3";
-        panel.add(label, gap + ", split 2, growx");
+        panel.add(label, gap + ", span 2, split 2, growx");
         if (statusIcon != null)
             panel.add(statusIcon, gap + ", wrap");
         else

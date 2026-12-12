@@ -36,6 +36,8 @@ public final class GuiConstants {
     public static final int CONSOLE_FONT_SIZE_DEFAULT = 12;
 
     public static final int ICON_SIZE_DIALOG = 32;
+    /** Horizontal gap between setting labels and their value controls. */
+    public static final int KEY_VALUE_GAP = 8;
     public static final Dimension PROGRESS_BAR_SIZE_SMALL = new Dimension(150, 20);
     public static final Dimension PROGRESS_BAR_SIZE_MEDIUM = new Dimension(250, 20);
     public static final Dimension PROGRESS_BAR_SIZE_LARGE = new Dimension(350, 20);

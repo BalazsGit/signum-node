@@ -3569,7 +3569,7 @@ public class NodeConfigurationPanel extends JPanel {
         if (wizardMode) {
             // Wizard: original 2-column layout with split-based input spanning.
             MigLayout layout = new MigLayout("fillx, insets 10, gap " + rowGap,
-                    "[][grow]", "");
+                    ConfigurationUtils.PROPERTY_PANEL_COLUMNS, "");
             return new ViewportWidthPanel(layout, false);
         }
         // Non-wizard: 3 explicit columns.
@@ -3583,7 +3583,7 @@ public class NodeConfigurationPanel extends JPanel {
         // (scrollbar appears), the view stays at minimum size and the input
         // fields do not suddenly stretch.
         MigLayout layout = new MigLayout("fillx, insets 10, gap " + rowGap,
-                "[380!, shrink 0][grow, shrink 100][]", "");
+                "[380!, shrink 0]" + GuiConstants.KEY_VALUE_GAP + "[grow, shrink 100][]", "");
         return new ViewportWidthPanel(layout, true);
     }
 

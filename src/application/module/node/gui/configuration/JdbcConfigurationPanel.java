@@ -10,6 +10,10 @@ import application.module.node.profile.SqliteDatabasePaths;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.GuiColors;
+import application.utils.gui.GuiConstants;
+import application.utils.gui.GuiUtils;
+import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import net.miginfocom.swing.MigLayout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -116,6 +120,9 @@ public class JdbcConfigurationPanel extends JPanel {
     private final String confFolder;
     private final Runnable onChange;
     private final LinkChangeListener onLinkChange;
+    private final Map<String, String> fieldHelp;
+    private final Map<JComponent, JPanel> helpRows = new HashMap<>();
+    private HelpButton databaseHelp;
 
     // --- Row components (layout order) ---
     private final JComboBox<DatabaseConfigurationPanel.DatabaseEngine> engineCombo;
@@ -206,10 +213,21 @@ public class JdbcConfigurationPanel extends JPanel {
      *                     {@link LinkChangeListener}); may be {@code null}
      */
     public JdbcConfigurationPanel(String confFolder, Runnable onChange, LinkChangeListener onLinkChange) {
-        super(new MigLayout("insets 0, fillx, gap 0 2, hidemode 3", "[][grow]", ""));
+        this(confFolder, onChange, onLinkChange, Map.of());
+    }
+
+    /**
+     * Creates an editor with optional help descriptions keyed by row name
+     * (Engine, Database, Host, Port, Suffix, Username, Password).
+     */
+    public JdbcConfigurationPanel(String confFolder, Runnable onChange, LinkChangeListener onLinkChange,
+            Map<String, String> fieldHelp) {
+        super(new MigLayout("insets 0, fillx, gap 0 2, hidemode 3",
+                "[]" + GuiConstants.KEY_VALUE_GAP + (fieldHelp.isEmpty() ? "[grow]" : "[grow, fill]"), ""));
         this.confFolder = confFolder;
         this.onChange = onChange;
         this.onLinkChange = onLinkChange;
+        this.fieldHelp = Map.copyOf(fieldHelp);
         setOpaque(false);
 
         engineCombo = new JComboBox<>(DatabaseConfigurationPanel.DatabaseEngine.values());
@@ -239,20 +257,20 @@ public class JdbcConfigurationPanel extends JPanel {
         preview.setEditable(false);
         previewField = preview;
 
-        engineLabel = label("Engine:");
-        profileLabel = label("Profile:");
-        pathLabel = label("Path:");
+        engineLabel = label(rowLabel("Engine"));
+        profileLabel = label(rowLabel("Profile"));
+        pathLabel = label(rowLabel("Path"));
         // One shared row for the SQLite file select and the server database
         // text field (dbSlot cards); the label text follows the engine. The
         // slot must live in a SINGLE grid row — adding the same component to
         // two rows skews MigLayout's preferred-height calculation (dead space
         // under the preview; guarded by NodeConfigurationPanelJdbcCardHeightTest).
-        dbLabel = label("DB file:");
-        hostLabel = label("Host:");
-        portLabel = label("Port:");
-        suffixLabel = label("Suffix:");
-        userLabel = label("Username:");
-        passLabel = label("Password:");
+        dbLabel = label(rowLabel("DB file"));
+        hostLabel = label(rowLabel("Host"));
+        portLabel = label(rowLabel("Port"));
+        suffixLabel = label(rowLabel("Suffix"));
+        userLabel = label(rowLabel("Username"));
+        passLabel = label(rowLabel("Password"));
         validationLabel = label("");
         validationLabel.setForeground(GuiColors.getContrastRed());
         validationLabel.setVisible(false);
@@ -284,14 +302,15 @@ public class JdbcConfigurationPanel extends JPanel {
         addRow(engineLabel, engineCombo);
         addRow(profileLabel, profileCombo);
         addRow(pathLabel, pathCombo);
-        addRow(dbLabel, dbSlot);
+        addRow(dbLabel, dbSlot, "Database");
         add(validationLabel, "span 2, growx, wrap");
         addRow(hostLabel, hostField);
         addRow(portLabel, portField);
         addRow(suffixLabel, suffixField);
         addRow(userLabel, userSlot);
         addRow(passLabel, passField);
-        addRow(label("JDBC URL:"), previewField);
+        // Keep the text and optional scrollbar at their full preferred height.
+        add(scrollablePreview(label(rowLabel("JDBC URL")), previewField), "span 2, w 0::, h pref!, growx, wrap");
 
         installListeners();
         installStateRenderers();
@@ -305,18 +324,60 @@ public class JdbcConfigurationPanel extends JPanel {
         return l;
     }
 
+    private String rowLabel(String name) {
+        return fieldHelp.isEmpty() ? name + ":" : name;
+    }
+
     private int rowCount = 0;
 
     private void addRow(JLabel label, JComponent field) {
+        addRow(label, field, label.getText().replace(":", ""));
+    }
+
+    private void addRow(JLabel label, JComponent field, String helpKey) {
         // The 2 px row gap goes on each row's TOP (not a layout-level default
         // gap, which MigLayout would also count 2 px of before the first row
         // into the preferred height — dead space under the preview; guarded
         // by NodeConfigurationPanelJdbcCardHeightTest).
         add(label, rowCount++ == 0 ? "align label" : "align label, gaptop 2");
-        // The explicit wrap is load-bearing: without it MigLayout opens a new
-        // COLUMN for the next label instead of a new row (all fields end up in
-        // a single horizontal line).
-        add(field, "growx, wrap");
+        // Wrap after the field or its optional help button so the next label
+        // starts a new row.
+        // Long values must not force the entire column beyond its container.
+        String description = fieldHelp.get(helpKey);
+        if (description == null) {
+            add(field, "w 0::, growx, wrap");
+            return;
+        }
+        JPanel inputCell = new JPanel(new CardLayout());
+        inputCell.setOpaque(false);
+        inputCell.add(field);
+        HelpButton help = new HelpButton();
+        help.setToolTipText("Information about " + helpKey);
+        help.addActionListener(e -> {
+            JPanel content = HelpDialog.content();
+            content.add(HelpDialog.title(field == dbSlot && isSqlite() ? "DB file" : helpKey));
+            content.add(Box.createVerticalStrut(8));
+            content.add(HelpDialog.paragraph(description));
+            HelpDialog.show(this, "Connection Information", content);
+        });
+        JPanel valueCell = new JPanel(new MigLayout("insets 0, fillx", "[grow][]", "[]"));
+        valueCell.setOpaque(false);
+        valueCell.add(inputCell, "w 0::, growx");
+        valueCell.add(help, "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP);
+        helpRows.put(field, valueCell);
+        if (field == dbSlot) {
+            databaseHelp = help;
+        }
+        add(valueCell, "w 0::, growx, wrap");
+    }
+
+    private static JPanel scrollablePreview(JLabel label, JTextField field) {
+        JPanel row = new JPanel(new MigLayout("insets 0, gap 0",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[]", "[baseline]"));
+        row.setOpaque(false);
+        row.add(label);
+        row.add(field);
+        return GuiUtils.createHorizontalOverflowPanel(row);
     }
 
     /** A CardLayout slot: the named cards share one layout cell. */
@@ -736,7 +797,10 @@ public class JdbcConfigurationPanel extends JPanel {
         // files); the free-form text field (TEXT card) only for a manual
         // server URL.
         dbLabel.setVisible(true);
-        dbLabel.setText(sqlite ? "DB file:" : "Database:");
+        dbLabel.setText(rowLabel(sqlite ? "DB file" : "Database"));
+        if (databaseHelp != null) {
+            databaseHelp.setToolTipText("Information about " + (sqlite ? "DB file" : "Database"));
+        }
         showSlot(dbSlot, (sqlite || linked) ? "FILE" : "TEXT");
 
         // Host/Port/Suffix: server engines only; read-only when linked
@@ -768,6 +832,7 @@ public class JdbcConfigurationPanel extends JPanel {
         passLabel.setVisible(server);
         passField.setVisible(server);
 
+        helpRows.forEach((field, row) -> row.setVisible(field.isVisible()));
         revalidate();
         repaint();
     }

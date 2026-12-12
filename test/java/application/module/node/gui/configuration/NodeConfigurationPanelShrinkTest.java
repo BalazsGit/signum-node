@@ -1,6 +1,7 @@
 package application.module.node.gui.configuration;
 
 import application.module.node.props.Props;
+import application.utils.gui.GuiConstants;
 import net.miginfocom.swing.MigLayout;
 
 import javax.swing.*;
@@ -62,8 +63,13 @@ class NodeConfigurationPanelShrinkTest {
                 JComponent vw = (JComponent) sp.getViewport().getView();
                 vw.setSize(943, 500); vw.doLayout();
                 int wIn = inW(cat), wLab = labW(cat), wVp = 943;
+                JComboBox<?> port = findComp(cat, c -> c instanceof JComboBox<?> cb && cb.isEditable() && isPort(cb));
+                assertNotNull(port);
+                assertEquals(10 + 380 + GuiConstants.KEY_VALUE_GAP, port.getX(),
+                        "the value starts after the fixed label column and shared gap");
                 vw.setSize(483, 500); vw.doLayout();
                 int nIn = inW(cat), nLab = labW(cat), nVp = 483;
+                assertEquals(10 + 380 + GuiConstants.KEY_VALUE_GAP, port.getX());
                 System.out.printf("VALID: WIDE in=%d lab=%d vp=%d -> NAR in=%d lab=%d vp=%d%n",
                         wIn, wLab, wVp, nIn, nLab, nVp);
                 assertTrue(nVp < wVp, "vp narrow");

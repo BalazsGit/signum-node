@@ -424,7 +424,7 @@ public class SqliteDatabaseProfileWizard extends JDialog {
         ConfigurationUtils.styleComboEditor(dbFileCombo);
 
         GridBagConstraints c = new GridBagConstraints();
-        c.insets = new Insets(4, 0, 4, 8);
+        c.insets = new Insets(4, 0, 4, GuiConstants.KEY_VALUE_GAP);
         c.anchor = GridBagConstraints.WEST;
         c.fill = GridBagConstraints.HORIZONTAL;
 

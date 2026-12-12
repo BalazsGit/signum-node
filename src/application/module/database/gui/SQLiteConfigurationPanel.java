@@ -311,7 +311,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         settingsScroll.setBorder(BorderFactory.createEmptyBorder());
         contentContainer.add(settingsScroll, "SETTINGS");
 
-        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5", "[][grow]"));
+        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         JScrollPane searchScroll = new JScrollPane(searchResultsPanel);
         searchScroll.setBorder(BorderFactory.createEmptyBorder());
         contentContainer.add(searchScroll, "SEARCH");

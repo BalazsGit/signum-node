@@ -6,6 +6,7 @@ import application.module.node.props.Props;
 import application.utils.config.ModuleIds;
 import application.utils.config.PropertiesProfileLoader;
 import application.utils.gui.GuiColors;
+import application.utils.gui.GuiConstants;
 import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.TableUtils;
 import org.mockito.MockedStatic;
@@ -60,6 +61,38 @@ class SQLiteConfigurationPanelTest {
 
     private Path createdProfile;
     private Path temporaryConfRoot;
+
+    @Test
+    void settingsAndSearchKeepTheSameKeyValueGapWhenResized() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IconFontSwing.register(FontAwesome.getIconFont());
+            SQLiteConfigurationPanel panel = new SQLiteConfigurationPanel();
+            panel.loadProfile("layout-test-" + System.nanoTime(), new GlobalSettings());
+            JPanel settings = (JPanel) getField(panel, "settingsContentPanel");
+            JPanel search = (JPanel) getField(panel, "searchResultsPanel");
+            JTextField searchField = (JTextField) getField(panel, "searchField");
+            @SuppressWarnings("unchecked")
+            Map<String, JComponent> inputs = (Map<String, JComponent>) getField(panel, "propertyComponents");
+            JComponent journal = inputs.get(SQLiteProfile.CFG_JOURNAL_MODE);
+            javax.swing.JLabel label = rowLabelComponents(panel).get("SQLite Journal Mode");
+
+            for (JPanel rows : List.of(settings, search)) {
+                if (rows == search) {
+                    searchField.setText("sqlite");
+                }
+                int previousInputX = -1;
+                for (int width : new int[] {700, 500, 700}) {
+                    rows.setSize(width, rows.getPreferredSize().height);
+                    rows.doLayout();
+                    assertEquals(GuiConstants.KEY_VALUE_GAP, journal.getX() - label.getX() - label.getWidth());
+                    if (previousInputX >= 0) {
+                        assertEquals(previousInputX, journal.getX(), "the label column must not resize");
+                    }
+                    previousInputX = journal.getX();
+                }
+            }
+        });
+    }
 
     @AfterEach
     void cleanUp() throws IOException {

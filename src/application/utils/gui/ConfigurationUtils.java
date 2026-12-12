@@ -97,7 +97,7 @@ public class ConfigurationUtils {
      * THE single, shared MigLayout column-constraints string for configuration
      * property content panels: a label column (auto) plus a growing input column.
      */
-    public static final String PROPERTY_PANEL_COLUMNS = "[][grow]";
+    public static final String PROPERTY_PANEL_COLUMNS = "[]" + GuiConstants.KEY_VALUE_GAP + "[grow]";
 
     /**
      * THE single, shared column count (preferred width) of the search field in a

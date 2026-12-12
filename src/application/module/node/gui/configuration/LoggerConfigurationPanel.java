@@ -274,7 +274,8 @@ public class LoggerConfigurationPanel extends JPanel {
         northPanel.add(searchPanel, BorderLayout.SOUTH);
         bodyPanel.add(northPanel, BorderLayout.NORTH);
 
-        mainContentPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5", "[][grow]", ""));
+        mainContentPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
 
         // Clear list before rebuilding UI (in case of re-init)
         allPropertyRows.clear();
@@ -384,7 +385,8 @@ public class LoggerConfigurationPanel extends JPanel {
 
         contentContainer.add(GuiUtils.createVerticalScrollPanel(mainContentPanel), "SETTINGS");
 
-        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5", "[][grow]", ""));
+        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
         contentContainer.add(GuiUtils.createVerticalScrollPanel(searchResultsPanel), "SEARCH");
 
         bodyPanel.add(contentContainer, BorderLayout.CENTER);

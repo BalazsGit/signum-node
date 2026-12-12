@@ -7,6 +7,7 @@ import application.module.node.logging.NodeLoggingProvider;
 import application.utils.config.ModuleIds;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
+import application.utils.gui.GuiConstants;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
 import org.junit.jupiter.api.DisplayName;
@@ -129,6 +130,96 @@ class NodeLoggingPanelTest {
         assertTrue(dir.isEditable(), "the node.fileLog.dir editor is an editable combo");
         JComboBox<?> max = assertInstanceOf(JComboBox.class, editorForLabel(panel, "node.fileLog.max"), "max should be an editable combo (no plain text field)");
         assertTrue(max.isEditable(), "the node.fileLog.max editor is an editable combo");
+    }
+
+    @Test
+    void loggingRowsShrinkUntilTheirContentNeedsHorizontalScrolling() {
+        javax.swing.LookAndFeel[] previous = new javax.swing.LookAndFeel[1];
+        onEdt(() -> {
+            previous[0] = javax.swing.UIManager.getLookAndFeel();
+            assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+        });
+        try {
+            NodeLoggingPanel panel = newPanel();
+            onEdt(() -> {
+                Container frame = findTitled(panel, "Logging Levels");
+                javax.swing.JScrollPane scroll = (javax.swing.JScrollPane) frame.getComponent(0);
+                Component view = scroll.getViewport().getView();
+                String longKey = "application.module.node.db.store.DerivedTableManager.level";
+                int previousX = -1;
+                int previousWidth = -1;
+                int previousPanelWidth = -1;
+                for (int width : new int[]{1000, 725, 550, 725, 1000}) {
+                    panel.setSize(width, 700);
+                    layoutRecursively(panel);
+                    layoutRecursively(panel);
+                    assertFalse(scroll.getHorizontalScrollBar().isVisible(),
+                            "the rows should fit at " + width + ": viewport=" + scroll.getViewport().getExtentSize()
+                                    + ", view minimum=" + view.getMinimumSize());
+                    JComponent editor = editorForLabel(panel, longKey);
+                    assertNotNull(editor);
+                    int editorX = SwingUtilities.convertPoint(editor, 0, 0, view).x;
+                    if (previousX >= 0) {
+                        assertEquals(previousX, editorX, "the label-to-input gap must not change on resize");
+                        assertEquals(Integer.compare(width, previousPanelWidth),
+                                Integer.compare(editor.getWidth(), previousWidth),
+                                "the input must absorb the width change");
+                    }
+                    previousX = editorX;
+                    previousWidth = editor.getWidth();
+                    previousPanelWidth = width;
+                    Container row = editor.getParent().getParent();
+                    JLabel label = null;
+                    for (Component component : row.getComponents()) {
+                        if (component instanceof JLabel candidate && longKey.equals(baseLabel(candidate.getText()))) {
+                            label = candidate;
+                            break;
+                        }
+                    }
+                    assertNotNull(label);
+                    assertTrue(label.getWidth() >= label.getPreferredSize().width, "the full label must remain readable");
+                    assertEquals(GuiConstants.KEY_VALUE_GAP,
+                            editorX - SwingUtilities.convertPoint(label, label.getWidth(), 0, view).x,
+                            "the key and value columns must use the shared gap");
+                    assertTrue(editor.getWidth() >= 80, "the value editor must remain usable");
+                    Component info = editor.getParent().getComponent(2);
+                    int rightEdge = SwingUtilities.convertPoint(info, info.getWidth(), 0, view).x;
+                    assertTrue(rightEdge <= scroll.getViewport().getWidth(), "row actions must not be clipped");
+                    JButton add = findButtonByTooltip(panel, "Add key");
+                    assertNotNull(add);
+                    assertEquals(SwingUtilities.convertPoint(editor.getParent().getComponent(1), 0, 0, view).x,
+                            SwingUtilities.convertPoint(add, 0, 0, view).x,
+                            "the add and remove buttons must remain aligned");
+                }
+                panel.setSize(340, 700);
+                layoutRecursively(panel);
+                layoutRecursively(panel);
+                assertTrue(scroll.getHorizontalScrollBar().isVisible(),
+                        "the scrollbar must appear when the full label and controls no longer fit");
+                scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
+                assertTrue(scroll.getViewport().getViewPosition().x + scroll.getViewport().getWidth() >= view.getWidth(),
+                        "horizontal scrolling must reveal the right edge");
+                panel.setSize(725, 700);
+                panel.addExtraField("test.long", "long.logger.name.".repeat(12), "INFO");
+                view.invalidate();
+                layoutRecursively(panel);
+                layoutRecursively(panel);
+                assertTrue(scroll.getHorizontalScrollBar().isVisible(),
+                        "an unusually long added label must remain scrollable: view=" + view.getSize()
+                                + ", minimum=" + view.getMinimumSize() + ", preferred=" + view.getPreferredSize());
+                scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
+                assertTrue(scroll.getViewport().getViewPosition().x + scroll.getViewport().getWidth() >= view.getWidth(),
+                        "the added row's controls must remain reachable");
+            });
+        } finally {
+            onEdt(() -> {
+                try {
+                    javax.swing.UIManager.setLookAndFeel(previous[0]);
+                } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                    throw new AssertionError(e);
+                }
+            });
+        }
     }
 
     @Test
