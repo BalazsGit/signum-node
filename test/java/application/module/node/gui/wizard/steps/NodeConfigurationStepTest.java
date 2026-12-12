@@ -558,6 +558,8 @@ class NodeConfigurationStepTest {
 
         JTextField additionalField = step.getAdditionalSettingField(propertyKey);
         assertNotNull(additionalField, "a saved advanced override is shown on step 4");
+        assertNotNull(findByClass(step.getPanel(), JLabel.class, label -> propertyKey.equals(label.getText())),
+                "additional setting labels must not have a colon");
         assertTrue(additionalField.isEditable(), "the additional setting can be edited directly");
         assertEquals("240", additionalField.getText());
 

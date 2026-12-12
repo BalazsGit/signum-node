@@ -43,8 +43,7 @@ import java.util.function.Supplier;
  * </p>
  * <p>
  * Like the node wizard's {@link ProfileNameStep}, the choice is mirrored into
- * the shared context live (the controller re-resolves the suggested name on
- * every context change, so the title bar follows the input); the final name
+ * the shared context live (so the title bar follows the input); the final name
  * lands in {@link WizardContext#setName} on exit / finish. The "taken names"
  * source is injectable so headless tests can drive the step without the real
  * {@code ./database} tree.
@@ -55,7 +54,13 @@ public class MariaDBProfileNameStep implements WizardStep {
     /** The suggested-name base of a new MariaDB profile (the {@code _NN} suffix convention applies). */
     public static final String SUGGESTED_NAME_BASE = "mariadb";
 
-    private final JPanel panel = new JPanel(new java.awt.BorderLayout());
+    private final JPanel panel = new JPanel(new java.awt.BorderLayout()) {
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            java.awt.Dimension d = super.getPreferredSize();
+            return new java.awt.Dimension(0, d.height);
+        }
+    };
     /** The top-anchored BoxLayout content of the step (title → radios → input → status). */
     private final JPanel content = new JPanel();
     private final JRadioButton suggestedRadio = new JRadioButton("Use suggested name", true);
@@ -68,6 +73,7 @@ public class MariaDBProfileNameStep implements WizardStep {
     private WizardContext boundContext = null;
     private final List<Consumer<WizardContext>> changeListeners = new ArrayList<>();
     private boolean programmaticChange = false;
+    private String suggestedName;
 
     /** Production wiring: the existing MariaDB profiles as the taken names. */
     public MariaDBProfileNameStep() {
@@ -84,17 +90,17 @@ public class MariaDBProfileNameStep implements WizardStep {
 
         javax.swing.JEditorPane title = WizardTexts.heading("Name the profile");
         title.setAlignmentX(0f);
+        title.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(title);
 
         javax.swing.JEditorPane blankLine = WizardTexts.info("");
         blankLine.setAlignmentX(0f);
+        blankLine.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(blankLine);
+        content.add(Box.createVerticalStrut(12));
 
-        javax.swing.JEditorPane info = WizardTexts.info(
-                "The profile name identifies the MariaDB profile and its convention "
-                        + "area (./database/MariaDB/&lt;name&gt;/).<br>"
-                        + "The suggested name is the 'mariadb' base made unique automatically.<br>"
-                        + "Choose a custom name when you want something different.");
+        javax.swing.JTextArea info = createInfoArea(
+                "The profile name identifies the MariaDB profile and its convention area (./database/MariaDB/<name>/).");
         info.setAlignmentX(0f);
         content.add(info);
         content.add(Box.createVerticalStrut(6));
@@ -161,6 +167,24 @@ public class MariaDBProfileNameStep implements WizardStep {
     }
 
     /** Live update: the validation feedback follows the keystrokes, the context the radio choice. */
+    /**
+     * Creates a non-editable, non-focusable {@code JTextArea} with line wrapping
+     * enabled — the text natively reflows at the pane's actual width and the
+     * preferred height is recalculated automatically (unlike
+     * {@code WizardTexts.WrappedTextPane} which fixes the height at 720 px).
+     */
+    private static javax.swing.JTextArea createInfoArea(String text) {
+        javax.swing.JTextArea area = new javax.swing.JTextArea(text);
+        area.setEditable(false);
+        area.setFocusable(false);
+        area.setOpaque(false);
+        area.setBorder(null);
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
+        application.utils.gui.GuiFontManager.applyDefaultFont(area);
+        return area;
+    }
+
     private void onChanged() {
         updateStatus();
         fireChange();
@@ -200,11 +224,16 @@ public class MariaDBProfileNameStep implements WizardStep {
 
     /**
      * The suggested name for the given context: the {@code mariadb} base made
-     * unique against the taken names (the SSOT suffix convention). Never throws
-     * for transient (partially filled) contexts.
+     * unique against the taken names (the SSOT suffix convention). The initial
+     * suggestion remains stable throughout this wizard session.
      */
     public String resolveSuggested(WizardContext context) {
-        return ProfileNameSuggester.nextAvailableName(SUGGESTED_NAME_BASE, takenNames.get());
+        if (suggestedName == null) {
+            suggestedName = context != null && context.getCustomName() == null && context.getName() != null
+                    ? context.getName()
+                    : ProfileNameSuggester.nextAvailableName(SUGGESTED_NAME_BASE, takenNames.get());
+        }
+        return suggestedName;
     }
 
     /** Resolves the profile name for the current UI state (custom or suggested). */
@@ -253,7 +282,8 @@ public class MariaDBProfileNameStep implements WizardStep {
             return "Invalid profile name '" + name + "' (use letters, digits, '-' or '_', "
                     + "starting with a letter or '_').";
         }
-        if (takenNames.get().contains(name)) {
+        if (takenNames.get().contains(name)
+                && (context == null || !context.getSessionDbProfilesCreated().contains(name))) {
             return "A MariaDB profile named '" + name + "' already exists.";
         }
         return null;
@@ -261,8 +291,9 @@ public class MariaDBProfileNameStep implements WizardStep {
 
     @Override
     public void onExit(WizardContext context) {
+        String name = resolveName(context);
         context.setCustomName(customRadio.isSelected() ? nameField.getText().trim() : null);
-        context.setName(resolveName(context));
+        context.setName(name);
     }
 
     @Override
@@ -274,6 +305,12 @@ public class MariaDBProfileNameStep implements WizardStep {
     @Override
     public void bindContext(WizardContext context) {
         this.boundContext = context;
+        // Pre-fill the name field with the live suggested name (read-only) as
+        // soon as the context is bound. The first step is shown without an
+        // onEnter call (only subsequent navigation triggers it), so without this
+        // the field would stay blank — the user could not see the suggested
+        // name. Mirrors the node wizard's ProfileNameStep.
+        updateNameField();
     }
 
     @Override
@@ -287,6 +324,9 @@ public class MariaDBProfileNameStep implements WizardStep {
         if (boundContext == null) {
             return;
         }
+        String name = resolveName(boundContext);
+        boundContext.setCustomName(customRadio.isSelected() ? nameField.getText().trim() : null);
+        boundContext.setName(name);
         for (Consumer<WizardContext> listener : changeListeners) {
             listener.accept(boundContext);
         }

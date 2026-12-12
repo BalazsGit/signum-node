@@ -160,7 +160,49 @@ class ProfileNameStepTest {
         assertEquals("my-node", field.getText(), "the typed name is shown for the custom choice");
     }
 
-    // ── helpers: navigate the Swing tree by class + predicate ─────────────
+    @Test
+    @DisplayName("the name input field shrinks with the dialog (does not overflow the panel width)")
+    void nameFieldShrinksWithDialog() {
+        ProfileNameStep step = new ProfileNameStep(() -> new HashSet<>());
+        javax.swing.JPanel panel = (javax.swing.JPanel) step.getPanel();
+
+        // Simulate a narrow dialog: set the panel to 400 px wide.
+        panel.setSize(400, 600);
+        panel.doLayout();
+
+        javax.swing.JTextField field = nameField(step);
+        field.getParent().doLayout();
+        int fieldWidth = field.getWidth();
+        int panelWidth = panel.getWidth();
+
+        assertTrue(fieldWidth <= panelWidth,
+                String.format("the name field width (%d px) must not exceed the panel width (%d px)",
+                        fieldWidth, panelWidth));
+        assertTrue(fieldWidth >= 80,
+                String.format("the name field width (%d px) must not collapse below 80 px minimum",
+                        fieldWidth));
+    }
+
+    @Test
+    @DisplayName("the name input field fills the full panel width at the default dialog size")
+    void nameFieldFillsPanelAtDefaultSize() {
+        ProfileNameStep step = new ProfileNameStep(() -> new HashSet<>());
+        javax.swing.JPanel panel = (javax.swing.JPanel) step.getPanel();
+
+        // Default dialog width (780 px minus the stepsPanel border of 12 px on each side).
+        panel.setSize(756, 600);
+        panel.doLayout();
+
+        javax.swing.JTextField field = nameField(step);
+        field.getParent().doLayout();
+        int fieldWidth = field.getWidth();
+        int panelWidth = panel.getWidth();
+
+        // The field should fill most of the panel width (within the 4 px insets).
+        assertTrue(fieldWidth >= panelWidth - 20,
+                String.format("the name field width (%d px) should fill the panel width (%d px)",
+                        fieldWidth, panelWidth));
+    }
 
     private static void selectCustom(ProfileNameStep step) {
         findByClass(step.getPanel(), javax.swing.JRadioButton.class,

@@ -8,10 +8,8 @@ import application.module.node.profile.NodeProfileRepository;
 import application.module.node.profile.ProfileNameSuggester;
 import application.utils.gui.ConfigurationUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
+import net.miginfocom.swing.MigLayout;
 
-import javax.swing.BorderFactory;
-import javax.swing.BoxLayout;
-import javax.swing.Box;
 import javax.swing.ButtonGroup;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
@@ -50,15 +48,20 @@ import java.util.function.Supplier;
 public class ProfileNameStep implements WizardStep {
 
     /**
-     * The step's root container: it keeps the BoxLayout content
-     * <b>top-anchored</b>. The dialog stretches every step panel to the full
-     * available height — a bare BoxLayout would hand that extra space to the
-     * stretchable text panes (their max height is unbounded), inflating each
-     * pane and opening visible blank gaps between the rows (e.g. between the
-     * "Profile Name:" line and the red validation line).
+     * The step's root container: top-anchored content (BorderLayout.CENTER).
+     * <p>
+     * The preferred width is deliberately zeroed so the parent
+     * {@code JScrollPane} can size this view to the viewport width rather than
+     * the text panes' preferred width. The {@code growx} input field follows it.
      */
-    private final JPanel panel = new JPanel(new java.awt.BorderLayout());
-    /** The top-anchored BoxLayout content of the step (title → inputs → network row). */
+    private final JPanel panel = new JPanel(new java.awt.BorderLayout()) {
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            java.awt.Dimension d = super.getPreferredSize();
+            return new java.awt.Dimension(0, d.height);
+        }
+    };
+    /** The MigLayout content of the step (title → inputs → network row). */
     private final JPanel content = new JPanel();
     // The network selection (moved here from the node-configuration step — the
     // suggested name follows the choice live; SSOT: {@link Network}). Mocknet is
@@ -84,31 +87,31 @@ public class ProfileNameStep implements WizardStep {
     /** @param takenNames source of existing profile names (SSOT: repository discovery; injectable for tests). */
     public ProfileNameStep(java.util.function.Supplier<java.util.Set<String>> takenNames) {
         this.takenNames = takenNames;
-        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
+        // MigLayout: each component on its own row (wrap), the single column
+        // grows to fill the panel width. The input field uses growx so it
+        // shrinks and grows with the dialog.
+        content.setLayout(new MigLayout("fillx, insets 4, wrap", "[grow]", "[]6[]"));
         content.setOpaque(false);
-        content.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
         panel.setOpaque(false);
 
         // The step title (bold 1.2× keyword style, selectable like every other
-        // display text of the wizard).
+        // display text of the wizard). Minimum width 0 lets the panel shrink.
         javax.swing.JEditorPane title = WizardTexts.heading("Name the profile");
-        title.setAlignmentX(0f);
+        title.setMinimumSize(new java.awt.Dimension(0, 0));
         content.add(title);
 
         // A normal empty line between the title and the description.
         javax.swing.JEditorPane blankLine = WizardTexts.info("");
-        blankLine.setAlignmentX(0f);
+        blankLine.setMinimumSize(new java.awt.Dimension(0, 0));
         content.add(blankLine);
 
         // One sentence per line (the full text stays readable without scrolling).
-        javax.swing.JEditorPane info = WizardTexts.info(
-                "The profile name identifies the node profile and its data directory.<br>"
-                        + "The network is part of the suggested name (mainnet / testnet).<br>"
-                        + "The suggested name follows the network / engine / port convention and is made unique automatically.<br>"
-                        + "Choose a custom name when you want something different.");
-        info.setAlignmentX(0f);
-        content.add(info);
-        content.add(Box.createVerticalStrut(6));
+        // Use JTextArea (not JEditorPane) so the text natively reflows and the
+        // preferred height is recalculated at the actual width — no clipping.
+        javax.swing.JTextArea info = createInfoArea(
+                "The profile name identifies the node profile and its data directory.");
+        info.setMinimumSize(new java.awt.Dimension(0, 0));
+        content.add(info, "growx");
 
         ButtonGroup group = new ButtonGroup();
         group.add(suggestedRadio);
@@ -134,50 +137,35 @@ public class ProfileNameStep implements WizardStep {
             updateStatus();
             fireChange();
         });
-        // BoxLayout alignment: the Swing default (alignmentX = 0.5f) would center
-        // each (width-varying) control in the panel — pin them to the left edge.
-        suggestedRadio.setAlignmentX(0f);
-        customRadio.setAlignmentX(0f);
-        // The name field carries the app's standard input look (the same
-        // styleInputComponent policy every other configuration field uses —
-        // label font + the standard one-line control height) and is capped at
-        // the wizard's content width (it must not overflow the dialog). It is the
-        // name's single display: the live suggested name (read-only) while the
-        // "suggested" option is selected, the user's editable text while "custom"
-        // is selected.
-        ConfigurationUtils.styleInputComponent(nameField);
-        nameField.setAlignmentX(0f);
-        nameField.setMaximumSize(new java.awt.Dimension(WizardTexts.STEP_WRAP_WIDTH,
-                nameField.getPreferredSize().height));
-        statusLabel.setAlignmentX(0f);
-        nameField.setEnabled(false);
         content.add(suggestedRadio);
         content.add(customRadio);
-        // Clear vertical breathing room between the choice radios and the
-        // input (they almost touched before).
-        content.add(Box.createVerticalStrut(12));
-        content.add(nameField);
+
+        // The name field carries the app's standard input look. growx makes it
+        // natively shrink/grow with the dialog width (MigLayout size negotiation —
+        // no listeners, no wrappers). Min 80 px so it never collapses.
+        ConfigurationUtils.styleInputComponent(nameField);
+        nameField.setEnabled(false);
+        nameField.setMinimumSize(new java.awt.Dimension(80,
+                nameField.getPreferredSize().height));
+        content.add(nameField, "growx");
+
+        statusLabel.setMinimumSize(new java.awt.Dimension(0, 0));
         content.add(statusLabel);
 
         // The network selection (the radios stacked one below the other — the
         // same pattern as the name-choice radios above — the suggested name
         // follows live), below the profile name. Mocknet is intentionally not
         // offered (yet).
-        mainnetRadio.setAlignmentX(0f);
-        testnetRadio.setAlignmentX(0f);
         ButtonGroup networkGroup = new ButtonGroup();
         networkGroup.add(mainnetRadio);
         networkGroup.add(testnetRadio);
         mainnetRadio.addActionListener(e -> onNetworkChanged());
         testnetRadio.addActionListener(e -> onNetworkChanged());
-        content.add(Box.createVerticalStrut(10));
         content.add(mainnetRadio);
         content.add(testnetRadio);
 
-        // Top-anchored: the dialog stretches the step's root panel to the full
-        // available height — NORTH keeps the content at its preferred height
-        // and leaves the extra space below (see the panel field's javadoc).
-        panel.add(content, java.awt.BorderLayout.NORTH);
+        // The outer wizard scroll pane owns scrolling; the input fills this panel.
+        panel.add(content, java.awt.BorderLayout.CENTER);
 
         nameField.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent e) { if (!programmaticChange) { onChanged(); } }
@@ -187,6 +175,24 @@ public class ProfileNameStep implements WizardStep {
     }
 
     /** Live update: the validation feedback follows the keystrokes, the context the radio choice. */
+    /**
+     * Creates a non-editable, non-focusable {@code JTextArea} with line wrapping
+     * enabled — the text natively reflows at the pane's actual width and the
+     * preferred height is recalculated automatically (unlike
+     * {@code WizardTexts.WrappedTextPane} which fixes the height at 720 px).
+     */
+    private static javax.swing.JTextArea createInfoArea(String text) {
+        javax.swing.JTextArea area = new javax.swing.JTextArea(text);
+        area.setEditable(false);
+        area.setFocusable(false);
+        area.setOpaque(false);
+        area.setBorder(null);
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
+        application.utils.gui.GuiFontManager.applyDefaultFont(area);
+        return area;
+    }
+
     private void onChanged() {
         updateStatus();
         fireChange();

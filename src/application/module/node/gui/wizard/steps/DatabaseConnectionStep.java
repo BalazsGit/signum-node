@@ -38,6 +38,7 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Map;
 
 /**
  * Wizard step 3 — database settings for the node profile.
@@ -74,10 +75,17 @@ public class DatabaseConnectionStep implements WizardStep {
     /** The height of the engine logo in the step's top header. */
     private static final int HEADER_LOGO_SIZE = 36;
 
-    private final JPanel panel = new JPanel();
+    private final JPanel panel = new JPanel() {
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            java.awt.Dimension size = super.getPreferredSize();
+            // Let the scroll pane use the viewport width, not the editor's preferred width.
+            return new java.awt.Dimension(0, size.height);
+        }
+    };
     private final JLabel engineIconLabel = new JLabel();
     private final javax.swing.JEditorPane engineNameLabel = WizardTexts.heading("");
-    private final javax.swing.JEditorPane descriptionLabel = WizardTexts.info("");
+    private final javax.swing.JEditorPane descriptionLabel = WizardTexts.responsiveInfo("");
     private final LinkedDbModeSelector linkedModeSelector = new LinkedDbModeSelector();
     private final JPanel testRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
     private final javax.swing.JEditorPane statusLabel = WizardTexts.info(" ");
@@ -136,17 +144,21 @@ public class DatabaseConnectionStep implements WizardStep {
         content.add(engineIconLabel);
         content.add(Box.createVerticalStrut(4));
         engineNameLabel.setAlignmentX(0f);
+        engineNameLabel.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(engineNameLabel);
 
         // A normal empty line between the engine title and the description.
         javax.swing.JEditorPane nameGap = WizardTexts.info("");
         nameGap.setAlignmentX(0f);
+        nameGap.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(nameGap);
 
         // The engine-specific description — selectable, HTML-wrapped so the FULL
         // text stays visible within the panel width (a plain single-line label
         // overflows the panel and gets clipped, which made the old hint "not visible").
         descriptionLabel.setAlignmentX(0f);
+        descriptionLabel.setMinimumSize(new java.awt.Dimension(0, 0));
+        descriptionLabel.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(descriptionLabel);
 
         // A normal empty line between the description and the database-URL source
@@ -154,6 +166,7 @@ public class DatabaseConnectionStep implements WizardStep {
         // description (the two gaps must read as equal, not a 4px sliver).
         javax.swing.JEditorPane selectorGap = WizardTexts.info("");
         selectorGap.setAlignmentX(0f);
+        selectorGap.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(selectorGap);
 
         // The database-URL source selector (two stacked radio buttons:
@@ -215,11 +228,19 @@ public class DatabaseConnectionStep implements WizardStep {
         // input fields (and matches the gap above the settings gear).
         content.add(Box.createVerticalStrut(SECTION_GAP));
 
-        jdbcPanel = new JdbcConfigurationPanel(null, this::updateSqliteConfigBtnVisibility, this::syncLinkedCheck);
+        jdbcPanel = new JdbcConfigurationPanel(null, this::updateSqliteConfigBtnVisibility, this::syncLinkedCheck,
+                Map.of(
+                        "Engine", "The database engine selected in the previous step. Go back to change it.",
+                        "Profile", "The database profile linked to this node. Its settings determine the connection.",
+                        "Path", "The directory containing the SQLite database file. Edit it or choose a suggested path.",
+                        "Database", "For SQLite, select or enter the database file name. For a server database, "
+                                + "select an instance or enter the database name.",
+                        "Host", "The hostname or IP address of the database server. Use localhost for this computer.",
+                        "Port", "The server's TCP port. It must match the port used by the database server.",
+                        "Suffix", "Optional JDBC connection parameters appended to the URL, for example ?connectTimeout=5000.",
+                        "Username", "The database account used by the node. It needs access to the selected database.",
+                        "Password", "The password for the selected database account. Leave it empty if the account has no password."));
         jdbcPanel.setAlignmentX(0f);
-        // The editor's natural width (driven by the widest combo entry / the full
-        // JDBC URL preview) fits the step's content — NO width cap: capping it
-        // compressed the rows and pushed the select fields out of the panel.
         content.add(jdbcPanel);
         // The gear's visibility follows the profile selection (and the engine /
         // link mode) — listen to the profile select directly as well.

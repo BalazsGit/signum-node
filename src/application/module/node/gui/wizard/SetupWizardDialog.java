@@ -18,13 +18,14 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.ScrollPaneConstants;
 import java.awt.BorderLayout;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Frame;
+import java.awt.Point;
 import java.util.function.Consumer;
 
 /**
- * The shared modal setup-wizard shell (redesign plan D1): CardLayout step
- * panels + Back / Next(Finish) / Cancel.
+ * The shared modal setup-wizard shell: step panels + Back / Next(Finish) / Cancel.
  * <p>
  * Navigation state is owned by the wizard's {@link WizardNavigation} state
  * machine; this class only renders the current step, delegates validation to
@@ -68,10 +69,25 @@ public class SetupWizardDialog extends JDialog {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SetupWizardDialog.class);
 
+    /** Minimum dialog width (px) — below this the content is too narrow to be usable. */
+    private static final int MIN_DIALOG_WIDTH_PX = 360;
+
+    /** Minimum dialog height (px). */
+    private static final int MIN_DIALOG_HEIGHT_PX = 420;
+
+    /** Default dialog width (px). */
+    private static final int DEFAULT_DIALOG_WIDTH_PX = 780;
+
+    /** Default dialog height (px). */
+    private static final int DEFAULT_DIALOG_HEIGHT_PX = 640;
+
     private final WizardNavigation navigation;
     /** The step wrappers (one per step id) — swapped into {@link #stepsPanel} on show. */
     private final java.util.Map<String, JComponent> stepWrappers = new java.util.LinkedHashMap<>();
-    private final JPanel stepsPanel = new JPanel(new java.awt.BorderLayout());
+    private final JPanel stepsPanel = new JPanel(new BorderLayout());
+    private final JScrollPane stepsScroll = new JScrollPane(stepsPanel,
+            ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+            ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     private final JLabel stepIndicator = new JLabel();
     private final JLabel headerIconLabel = new JLabel();
     private final JButton backButton = new JButton("Back");
@@ -138,40 +154,34 @@ public class SetupWizardDialog extends JDialog {
     }
 
     private void initialize() {
-        setLayout(new BorderLayout(0, 6));
+        setLayout(new net.miginfocom.swing.MigLayout("fill, insets 12 16 12 16, wrap",
+                "[grow]", "[]8[grow]8[]"));
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
-        setSize(780, 640);
+        setSize(DEFAULT_DIALOG_WIDTH_PX, DEFAULT_DIALOG_HEIGHT_PX);
         setLocationRelativeTo(getParent());
 
-        stepsPanel.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
-        for (WizardStep step : navigation.getSteps()) {
-            JPanel wrapper = new JPanel(new java.awt.BorderLayout());
-            wrapper.add(step.getPanel(), java.awt.BorderLayout.CENTER);
-            stepWrappers.put(step.getId(), wrapper);
-        }
-        // The step content is variable-height (a step may embed the full
-        // profile editor or an installer) — a vertical scrollbar keeps every
-        // step fully reachable inside the dialog; the horizontal scrollbar
-        // only appears when the dialog is shrunk below the content width.
-        // Only the CURRENT step's wrapper lives in stepsPanel (swapped in
-        // showStep), so the preferred size follows the visible step and the
-        // vertical scrollbar is hidden whenever the step's content fits.
-        JScrollPane stepsScroll = new JScrollPane(stepsPanel,
-                ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
-                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        add(stepsScroll, BorderLayout.CENTER);
-
-        // "Step x/y — Title" is the wizard's heading: same proportional 1.2×
-        // bold keyword style as the in-step titles (WizardStep.KEYWORD_FONT_SCALE).
+        // Row 1: step indicator (icon + "Step x of Y — Title")
         stepIndicator.setFont(GuiFontManager.getBoldScaledDefaultFont(WizardStep.KEYWORD_FONT_SCALE));
-        JPanel indicatorPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 4));
-        // Header icon in the dialog's top-left corner: topic-relevant per step
-        // (see WizardStep#getHeaderIcon).
+        JPanel indicatorPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        indicatorPanel.setOpaque(false);
+        headerIconLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 8));
         indicatorPanel.add(headerIconLabel);
         indicatorPanel.add(stepIndicator);
-        add(indicatorPanel, BorderLayout.NORTH);
+        add(indicatorPanel);
 
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 10));
+        // Row 2: scrollable step content (grows vertically)
+        stepsPanel.setBorder(BorderFactory.createEmptyBorder());
+        for (WizardStep step : navigation.getSteps()) {
+            JPanel wrapper = new JPanel(new BorderLayout());
+            wrapper.add(step.getPanel(), BorderLayout.CENTER);
+            stepWrappers.put(step.getId(), wrapper);
+        }
+        stepsScroll.setBorder(BorderFactory.createEmptyBorder());
+        add(stepsScroll, "grow");
+
+        // Row 3: action buttons
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        buttons.setOpaque(false);
         backButton.setFocusable(false);
         nextButton.setFocusable(false);
         cancelButton.setFocusable(false);
@@ -184,7 +194,9 @@ public class SetupWizardDialog extends JDialog {
         buttons.add(backButton);
         buttons.add(nextButton);
         buttons.add(cancelButton);
-        add(buttons, BorderLayout.SOUTH);
+        add(buttons, "growx");
+
+        setMinimumSize(new Dimension(MIN_DIALOG_WIDTH_PX, MIN_DIALOG_HEIGHT_PX));
 
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
@@ -203,8 +215,9 @@ public class SetupWizardDialog extends JDialog {
         stepsPanel.removeAll();
         JComponent wrapper = stepWrappers.get(step.getId());
         if (wrapper != null) {
-            stepsPanel.add(wrapper, java.awt.BorderLayout.CENTER);
+            stepsPanel.add(wrapper, BorderLayout.CENTER);
         }
+        stepsScroll.getViewport().setViewPosition(new Point(0, 0));
         stepsPanel.revalidate();
         stepsPanel.repaint();
         FontAwesome headerIcon = step.getHeaderIcon() != null
@@ -228,11 +241,27 @@ public class SetupWizardDialog extends JDialog {
         WizardStep step = navigation.currentStep();
         stepIndicator.setText("Step " + navigation.getCurrentVisibleIndex() + " of "
                 + navigation.getVisibleStepCount() + " — " + step.getTitle());
-        nextButton.setText(navigation.isLastStep() ? "Finish" : "Next");
+        // A step may override the primary button label with a step-specific action
+        // (e.g. the database-installation step shows "Download & Install" until the
+        // engine is installed). When no custom label is declared the default
+        // "Next"/"Finish" is kept.
+        String custom = step.getPrimaryButtonLabel(navigation.getContext());
+        nextButton.setText(custom != null && !custom.isBlank() ? custom
+                : (navigation.isLastStep() ? "Finish" : "Next"));
         setTitle(fullTitle(navigation.getContext()));
     }
 
     private void handleNext() {
+        WizardStep step = navigation.currentStep();
+        // A step may declare a step-specific primary action (e.g. "Download & Install"
+        // on the database-installation step). When present, run it instead of the
+        // default "validate + advance"; the step reports whether to stay (true) or
+        // proceed (false, fall through to normal navigation below).
+        if (step.getPrimaryButtonLabel(navigation.getContext()) != null
+                && step.performPrimaryAction(this, navigation.getContext())) {
+            updateIndicator();
+            return;
+        }
         // On the LAST visible step the button reads "Finish" and completes the
         // wizard. Only then is the profile created — every other click validates
         // and advances, so the final step is actually shown.

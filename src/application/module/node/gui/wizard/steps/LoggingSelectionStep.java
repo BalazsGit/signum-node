@@ -78,7 +78,12 @@ public class LoggingSelectionStep implements WizardStep {
     /** The vertical separation between the step's sections — identical for every gap. */
     private static final int SECTION_GAP = 8;
 
-    private final JPanel panel = new JPanel(new BorderLayout());
+    private final JPanel panel = new JPanel(new BorderLayout()) {
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            return new java.awt.Dimension(0, super.getPreferredSize().height);
+        }
+    };
     private final JPanel content = new JPanel();
     private final JComboBox<String> profileCombo = new JComboBox<>();
     private final JButton createButton = new JButton();
@@ -109,13 +114,15 @@ public class LoggingSelectionStep implements WizardStep {
         content.setOpaque(false);
         content.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
 
-        javax.swing.JEditorPane heading = WizardTexts.heading("Logging");
+        javax.swing.JEditorPane heading = WizardTexts.responsiveHeading("Logging");
         heading.setAlignmentX(0f);
+        heading.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(heading);
 
-        javax.swing.JEditorPane intro = WizardTexts.info(
+        javax.swing.JEditorPane intro = WizardTexts.responsiveInfo(
                 "Choose the logging profile this node will use.");
         intro.setAlignmentX(0f);
+        intro.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(intro);
 
         // The virtual "(default)" entry reads italic — the profile-combo

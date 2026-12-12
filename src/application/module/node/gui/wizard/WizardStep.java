@@ -44,7 +44,7 @@ public interface WizardStep {
         return FontAwesome.INFO_CIRCLE;
     }
 
-    /** The step's UI panel (shown by the dialog's CardLayout). */
+    /** The step's UI panel shown by the dialog. */
     JComponent getPanel();
 
     /**
@@ -105,5 +105,48 @@ public interface WizardStep {
      * @param listener notified with the (mutated) context (may be null)
      */
     default void addChangeListener(Consumer<WizardContext> listener) {
+    }
+
+    /**
+     * The label for the wizard's primary button (the "Next" / "Finish" button)
+     * while this step is current.
+     * <p>
+     * Returning a non-null, non-blank label replaces the default
+     * "Next"/"Finish" text with a step-specific primary action (e.g. the
+     * database-installation step shows "Download & Install" until the engine is
+     * actually installed, so the primary control points at the action that is
+     * still required). Returning {@code null} keeps the default label.
+     * </p>
+     *
+     * @param context the shared wizard context
+     * @return the custom primary-button label, or {@code null} for the default
+     */
+    default String getPrimaryButtonLabel(WizardContext context) {
+        return null;
+    }
+
+    /**
+     * Performs this step's primary action when the wizard's primary button is
+     * pressed.
+     * <p>
+     * Consulted by the dialog <b>before</b> the normal "validate + advance"
+     * navigation, but only when {@link #getPrimaryButtonLabel} returns a
+     * non-null label for the current step (i.e. the step has declared a
+     * step-specific primary action). The step performs its action (e.g. starts
+     * the database download) and reports the outcome:
+     * </p>
+     * <ul>
+     *   <li>{@code true} — the wizard stays on this step (the action keeps
+     *       running or the step's preconditions are not yet met);</li>
+     *   <li>{@code false} — fall through to the normal navigation (validate and
+     *       advance to the next step).</li>
+     * </ul>
+     *
+     * @param parent  the wizard dialog (may be null in headless use)
+     * @param context the shared wizard context
+     * @return {@code true} to remain on this step, {@code false} to proceed
+     */
+    default boolean performPrimaryAction(java.awt.Window parent, WizardContext context) {
+        return false;
     }
 }

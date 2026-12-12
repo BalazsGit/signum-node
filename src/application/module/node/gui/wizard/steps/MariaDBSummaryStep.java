@@ -1,24 +1,22 @@
 package application.module.node.gui.wizard.steps;
 
-import application.module.database.utils.DatabaseConfigurationUtils;
-import application.module.node.gui.wizard.ServerDatabaseProfileWizard;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardTexts;
 import application.utils.gui.GuiFontManager;
 import jiconfont.icons.font_awesome.FontAwesome;
 
-import javax.swing.BoxLayout;
+import javax.swing.BorderFactory;
 import javax.swing.JComponent;
-import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTextArea;
 import javax.swing.JScrollPane;
-import java.awt.Color;
+import java.awt.BorderLayout;
+import java.awt.Dimension;
 
 /**
- * MariaDB profile wizard step 4 (final) — read-only summary before creating
- * the profile (the node wizard's {@link SummaryStep} pattern).
+ * MariaDB profile wizard step 5 (final) — read-only summary before saving
+ * the connection (the node wizard's {@link SummaryStep} pattern).
  * <p>
  * Re-renders on every {@code onEnter} (the controller calls it when the step
  * becomes visible), so the summary always reflects the final context: the
@@ -28,22 +26,29 @@ import java.awt.Color;
  */
 public class MariaDBSummaryStep implements WizardStep {
 
-    private final JPanel panel = new JPanel();
+    private final JPanel panel = new JPanel(new BorderLayout(0, 28)) {
+        @Override
+        public Dimension getPreferredSize() {
+            return new Dimension(super.getMinimumSize().width, super.getPreferredSize().height);
+        }
+    };
     private final JTextArea text = new JTextArea(10, 46);
 
     public MariaDBSummaryStep() {
-        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setOpaque(false);
+        panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
 
-        javax.swing.JEditorPane title = WizardTexts.heading("Summary — review before creating the profile");
-        panel.add(title);
+        javax.swing.JEditorPane title = WizardTexts.responsiveHeading("Summary — review before creating the profile");
+        title.setMinimumSize(new Dimension(0, 0));
+        panel.add(title, BorderLayout.NORTH);
 
         text.setEditable(false);
-        text.setLineWrap(true);
+        text.setLineWrap(false);
         GuiFontManager.applyDefaultFont(text);
         JScrollPane scroll = new JScrollPane(text);
         scroll.setPreferredSize(new java.awt.Dimension(460, 160));
-        panel.add(scroll);
+        scroll.setMinimumSize(new Dimension(0, 0));
+        panel.add(scroll, BorderLayout.CENTER);
     }
 
     /** Re-renders the summary from the context (called by the controller on entry). */

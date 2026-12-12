@@ -3,6 +3,7 @@ package application.module.node.gui.wizard;
 import application.utils.gui.GuiFontManager;
 
 import javax.swing.JEditorPane;
+import javax.swing.text.DefaultCaret;
 import javax.swing.text.Document;
 import java.awt.Dimension;
 import java.util.ArrayList;
@@ -19,10 +20,11 @@ import java.util.List;
  * left-aligned, no border.
  * </p>
  * <p>
- * The pane reports its preferred size <b>reflowed at a fixed wrap width</b> (the
+ * By default the pane reports its preferred size <b>reflowed at a fixed wrap width</b> (the
  * natural width of an HTML document is the full unwrapped line width, which would
  * overflow the fixed-size wizard dialog); the maximum width is clamped to the same
- * wrap width so the text wraps inside BoxLayout containers as well.
+ * wrap width so the text wraps inside BoxLayout containers as well. Responsive
+ * panes instead recalculate their height from their assigned width.
  * </p>
  */
 public final class WizardTexts {
@@ -49,6 +51,13 @@ public final class WizardTexts {
         return pane;
     }
 
+    /** Selectable body text that reflows to its assigned width. */
+    public static JEditorPane responsiveInfo(String htmlContent) {
+        JEditorPane pane = new ResponsiveTextPane(wrap(htmlContent));
+        GuiFontManager.applyDefaultFont(pane);
+        return pane;
+    }
+
     /** Selectable heading (the bold 1.2× keyword font — the step-title/keyword style). */
     public static JEditorPane heading(String plainText) {
         return heading(plainText, STEP_WRAP_WIDTH);
@@ -57,6 +66,13 @@ public final class WizardTexts {
     /** Selectable heading (the bold 1.2× keyword font) wrapped at the given width. */
     public static JEditorPane heading(String plainText, int wrapWidth) {
         JEditorPane pane = new WrappedTextPane(wrap(escape(plainText)), wrapWidth);
+        pane.setFont(GuiFontManager.getBoldScaledDefaultFont(WizardStep.KEYWORD_FONT_SCALE));
+        return pane;
+    }
+
+    /** Selectable heading that reflows to its assigned width. */
+    public static JEditorPane responsiveHeading(String plainText) {
+        JEditorPane pane = new ResponsiveTextPane(wrap(escape(plainText)));
         pane.setFont(GuiFontManager.getBoldScaledDefaultFont(WizardStep.KEYWORD_FONT_SCALE));
         return pane;
     }
@@ -81,7 +97,7 @@ public final class WizardTexts {
      * A non-editable, non-focus-trapping text pane whose preferred size is reflowed
      * at a fixed wrap width (see the class javadoc).
      */
-    private static final class WrappedTextPane extends JEditorPane {
+    private static class WrappedTextPane extends JEditorPane {
 
         private final int wrapWidth;
 
@@ -105,20 +121,15 @@ public final class WizardTexts {
         @Override
         public Dimension getPreferredSize() {
             try {
-                // The document's natural (unwrapped) width can far exceed the wizard's
-                // content width — report the size reflowed at the fixed wrap width.
-                // The panes render in a single font (the component font), so the
-                // wrap is measured with the font metrics (headless-safe, no view
-                // tree needed — the detached view of this JDK reports no children).
                 Document doc = getDocument();
                 String text = doc.getText(doc.getStartPosition().getOffset(), doc.getLength());
                 java.awt.FontMetrics fm = getFontMetrics(getFont());
                 int lines = 0;
                 for (String line : reflowedLines(text)) {
-                    lines += wrappedLineCount(line, fm);
+                    lines += wrappedLineCount(line, fm, wrapWidth);
                 }
                 if (lines == 0) {
-                    lines = 1; // an empty text still occupies one line height
+                    lines = 1;
                 }
                 return new Dimension(wrapWidth, lines * fm.getHeight());
             } catch (Exception e) {
@@ -149,9 +160,9 @@ public final class WizardTexts {
 
         /**
          * The number of rendered lines of a (tag-free) line of text word-wrapped
-         * at the pane's wrap width (CSS-style word wrap on the spaces).
+         * at the given effective width (CSS-style word wrap on the spaces).
          */
-        private int wrappedLineCount(String line, java.awt.FontMetrics fm) {
+        private int wrappedLineCount(String line, java.awt.FontMetrics fm, int effectiveWidth) {
             if (line.isEmpty()) {
                 return 1;
             }
@@ -161,15 +172,15 @@ public final class WizardTexts {
                 int wordWidth = fm.stringWidth(word);
                 if (width == 0) {
                     width = wordWidth;
-                    while (width > wrapWidth) { // a single word wider than the pane
-                        width -= wrapWidth;
+                    while (width > effectiveWidth) { // a single word wider than the pane
+                        width -= effectiveWidth;
                         lines++;
                     }
-                } else if (width + fm.stringWidth(" ") + wordWidth > wrapWidth) {
+                } else if (width + fm.stringWidth(" ") + wordWidth > effectiveWidth) {
                     width = wordWidth;
                     lines++;
-                    while (width > wrapWidth) {
-                        width -= wrapWidth;
+                    while (width > effectiveWidth) {
+                        width -= effectiveWidth;
                         lines++;
                     }
                 } else {
@@ -200,6 +211,50 @@ public final class WizardTexts {
         @Override
         public Dimension getMaximumSize() {
             return new Dimension(wrapWidth, Integer.MAX_VALUE);
+        }
+    }
+
+    private static final class ResponsiveTextPane extends WrappedTextPane {
+
+        ResponsiveTextPane(String html) {
+            super(html, STEP_WRAP_WIDTH);
+        }
+
+        @Override
+        public void updateUI() {
+            super.updateUI();
+            if (getCaret() instanceof DefaultCaret caret) {
+                // Text updates must not scroll the enclosing wizard to this pane.
+                caret.setUpdatePolicy(DefaultCaret.NEVER_UPDATE);
+            }
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            if (getWidth() <= 0 || getUI() == null) {
+                return super.getPreferredSize();
+            }
+            java.awt.Insets insets = getInsets();
+            int width = Math.max(1, getWidth() - insets.left - insets.right);
+            javax.swing.text.View view = getUI().getRootView(this);
+            view.setSize(width, Integer.MAX_VALUE);
+            int height = (int) Math.ceil(view.getPreferredSpan(javax.swing.text.View.Y_AXIS));
+            return new Dimension(STEP_WRAP_WIDTH, height + insets.top + insets.bottom);
+        }
+
+        @Override
+        public void setBounds(int x, int y, int width, int height) {
+            boolean widthChanged = width != getWidth();
+            super.setBounds(x, y, width, height);
+            if (widthChanged) {
+                // The next layout must use the height at the newly assigned width.
+                revalidate();
+            }
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE);
         }
     }
 }

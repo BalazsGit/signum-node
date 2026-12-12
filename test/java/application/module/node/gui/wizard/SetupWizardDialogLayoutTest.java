@@ -1,0 +1,1684 @@
+package application.module.node.gui.wizard;
+
+import application.module.node.gui.configuration.JdbcConfigurationPanel;
+import application.module.node.gui.configuration.NodeLoggingPanel;
+import application.module.database.api.MariaDbApiModels.MainVersionInfo;
+import application.module.database.api.MariaDbApiModels.SubVersionInfo;
+import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
+import application.module.database.gui.MariaDBLegacyProfilePanel;
+import application.module.node.gui.wizard.steps.DatabaseConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
+import application.module.node.gui.wizard.steps.MariaDBConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
+import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
+import application.module.node.gui.wizard.steps.NodeConfigurationStep;
+import application.module.node.profile.SqliteDatabasePaths;
+import application.utils.gui.HelpButton;
+import application.utils.gui.GuiConstants;
+import jiconfont.icons.font_awesome.FontAwesome;
+import jiconfont.swing.IconFontSwing;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import javax.swing.JComponent;
+import javax.swing.JButton;
+import javax.swing.JEditorPane;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JRadioButton;
+import javax.swing.JScrollPane;
+import javax.swing.JScrollBar;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Dimension;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.geom.Rectangle2D;
+import java.util.List;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class SetupWizardDialogLayoutTest {
+
+    @BeforeAll
+    static void registerIconFont() {
+        IconFontSwing.register(FontAwesome.getIconFont());
+    }
+
+    @Test
+    void mariaDbStepHeadingsMatchNodeHeadingSeparation() throws Exception {
+        List<SetupWizardDialog> dialogs = new java.util.ArrayList<>();
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                NodeSetupWizardDialog node = new NodeSetupWizardDialog(null, null);
+                dialogs.add(node);
+                WizardContext context = new WizardContext();
+                context.setName("wizard-layout-test");
+                List<WizardStep> steps = List.of(new MariaDBProfileNameStep(java.util.Set::of),
+                        new MariaDBConnectionStep(), new MariaDBSummaryStep());
+                for (WizardStep step : steps) {
+                    step.onEnter(context);
+                    WizardNavigation navigation = mock(WizardNavigation.class);
+                    when(navigation.getSteps()).thenReturn(List.of(step));
+                    when(navigation.currentStep()).thenReturn(step);
+                    when(navigation.getContext()).thenReturn(context);
+                    dialogs.add(new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null));
+                }
+                for (SetupWizardDialog dialog : dialogs) {
+                    dialog.setModal(false);
+                    dialog.setSize(780, 640);
+                    dialog.setVisible(true);
+                }
+            });
+            assertEventually(() -> {
+                JEditorPane nodeHeading = findText(dialogs.get(0), "Name the profile");
+                javax.swing.JTextArea nodeInfo = find(dialogs.get(0), javax.swing.JTextArea.class);
+                assertNotNull(nodeHeading);
+                assertNotNull(nodeInfo);
+                int expected = verticalGap(nodeHeading, nodeInfo, dialogs.get(0));
+                String[] headings = {"Name the profile", "Database connection", "Summary"};
+                for (int i = 1; i < dialogs.size(); i++) {
+                    SetupWizardDialog dialog = dialogs.get(i);
+                    JEditorPane heading = findText(dialog, headings[i - 1]);
+                    JComponent content = i == 2 ? findText(dialog, "The profile stores the server connection")
+                            : find(dialog, javax.swing.JTextArea.class);
+                    if (i == 3) {
+                        content = (JComponent) SwingUtilities.getAncestorOfClass(JScrollPane.class, content);
+                    }
+                    assertNotNull(heading);
+                    assertNotNull(content);
+                    int gap = verticalGap(heading, content, dialog);
+                    assertTrue(Math.abs(gap - expected) <= 5,
+                            headings[i - 1] + " gap " + gap + " must match node gap " + expected);
+                }
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                dialogs.forEach(SetupWizardDialog::dispose);
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    private static int verticalGap(JComponent heading, JComponent content, Container root) {
+        return SwingUtilities.convertPoint(content, 0, 0, root).y
+                - SwingUtilities.convertPoint(heading, 0, heading.getHeight(), root).y;
+    }
+
+    @Test
+    void jdbcEditorWithoutHelpUsesTheSharedGap() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JdbcConfigurationPanel jdbc = new JdbcConfigurationPanel(".", null, null);
+            int previousX = -1;
+            for (int width : new int[] {700, 400, 700}) {
+                jdbc.setSize(width, jdbc.getPreferredSize().height);
+                jdbc.doLayout();
+                int labelRight = java.util.Arrays.stream(jdbc.getComponents())
+                        .filter(component -> component instanceof JLabel && component.isVisible())
+                        .mapToInt(component -> component.getX() + component.getWidth())
+                        .max().orElseThrow();
+                int inputX = jdbc.getEngineComboComponent().getX();
+                assertEquals(GuiConstants.KEY_VALUE_GAP, inputX - labelRight);
+                if (previousX >= 0) {
+                    assertEquals(previousX, inputX, "the label column must not resize");
+                }
+                previousX = inputX;
+            }
+        });
+    }
+
+    @Test
+    void mariaDbConnectionAndSummaryFitAndScrollAtNarrowWidths() throws Exception {
+        List<SetupWizardDialog> dialogs = new java.util.ArrayList<>();
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        int[] previousInput = {-1, -1, -1};
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                WizardContext context = new WizardContext();
+                context.setName("mariadb_" + "long_profile_name_".repeat(6));
+                context.setDbJdbcUrl("jdbc:mariadb://localhost:3306/" + "long_database_name_".repeat(8));
+                context.setDbUser("signum");
+                MariaDBConnectionStep connection = new MariaDBConnectionStep();
+                MariaDBSummaryStep summary = new MariaDBSummaryStep();
+                connection.bindContext(context);
+                for (WizardStep step : List.of(connection, summary)) {
+                    step.onEnter(context);
+                    WizardNavigation navigation = mock(WizardNavigation.class);
+                    when(navigation.getSteps()).thenReturn(List.of(step));
+                    when(navigation.currentStep()).thenReturn(step);
+                    when(navigation.getContext()).thenReturn(context);
+                    SetupWizardDialog dialog = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                    dialog.setModal(false);
+                    dialog.setVisible(true);
+                    dialogs.add(dialog);
+                }
+            });
+            for (Dimension size : List.of(new Dimension(1000, 640), new Dimension(780, 640), new Dimension(360, 420),
+                    new Dimension(780, 640), new Dimension(1000, 640))) {
+                SwingUtilities.invokeAndWait(() -> {
+                    dialogs.forEach(dialog -> {
+                        dialog.setSize(size);
+                        dialog.validate();
+                    });
+                });
+                assertEventually(() -> {
+                    for (int i = 0; i < dialogs.size(); i++) {
+                        SetupWizardDialog dialog = dialogs.get(i);
+                        JScrollPane outer = find(dialog, JScrollPane.class);
+                        assertTrue(!outer.getHorizontalScrollBar().isVisible(),
+                                "the " + (i == 0 ? "connection" : "summary") + " content must fit at " + size);
+                        JEditorPane heading = findText(dialog, i == 0 ? "Database connection" : "Summary");
+                        assertNotNull(heading);
+                        assertTextFits(outer, heading);
+                    }
+                    JEditorPane intro = findText(dialogs.get(0), "The profile stores the server connection");
+                    assertTextFits(find(dialogs.get(0), JScrollPane.class), intro);
+                    JdbcConfigurationPanel jdbc = find(dialogs.get(0), JdbcConfigurationPanel.class);
+                    assertNotNull(jdbc);
+                    assertTrue(jdbc.getWidth() <= find(dialogs.get(0), JScrollPane.class).getViewport().getWidth(),
+                            "connection fields must shrink with the wizard");
+                    JScrollPane connectionScroll = find(dialogs.get(0), JScrollPane.class);
+                    for (JComponent field : List.of(jdbc.getEngineComboComponent(), jdbc.getHostField(),
+                            jdbc.getPortField(), jdbc.getDatabaseField(), jdbc.getSuffixField(),
+                            jdbc.getUserEditComponent(), jdbc.getPassField(), previewScroll(jdbc))) {
+                        Rectangle bounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(),
+                                connectionScroll.getViewport().getView());
+                        assertTrue(field.getWidth() >= 80
+                                        && bounds.x + bounds.width <= connectionScroll.getViewport().getWidth(),
+                                "connection field must remain usable and fit: " + bounds);
+                    }
+                    Rectangle expected = SwingUtilities.convertRectangle(jdbc.getEngineComboComponent().getParent(),
+                            jdbc.getEngineComboComponent().getBounds(), jdbc);
+                    if (previousInput[0] >= 0) {
+                        assertEquals(previousInput[0], expected.x, "label-to-input gap must not change on resize");
+                        assertEquals(Integer.compare(size.width, previousInput[2]),
+                                Integer.compare(expected.width, previousInput[1]),
+                                "the input must absorb the width change");
+                    }
+                    JLabel longestLabel = findLabel(jdbc, "Username");
+                    assertNotNull(longestLabel);
+                    Rectangle labelBounds = SwingUtilities.convertRectangle(longestLabel.getParent(),
+                            longestLabel.getBounds(), jdbc);
+                    assertTrue(labelBounds.width >= longestLabel.getPreferredSize().width,
+                            "the longest label must remain readable");
+                    assertEquals(GuiConstants.KEY_VALUE_GAP, expected.x - labelBounds.x - labelBounds.width,
+                            "the input should follow the label column with the shared gap");
+                    java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                            jdbc.getWidth(), jdbc.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                    java.awt.Graphics2D graphics = image.createGraphics();
+                    jdbc.printAll(graphics);
+                    graphics.dispose();
+                    Rectangle hostBounds = SwingUtilities.convertRectangle(jdbc.getHostField().getParent(),
+                            jdbc.getHostField().getBounds(), jdbc);
+                    int[] paintedHost = paintedHorizontalEdges(image, hostBounds);
+                    for (JComponent field : List.of(jdbc.getDatabaseField(), jdbc.getHostField(), jdbc.getPortField(),
+                            jdbc.getSuffixField(), jdbc.getUserEditComponent(), jdbc.getPassField())) {
+                        Rectangle bounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(), jdbc);
+                        assertEquals(expected.x, bounds.x, "connection inputs must share their left edge");
+                        assertEquals(expected.x + expected.width, bounds.x + bounds.width,
+                                "connection inputs must share their right edge");
+                        assertTrue(java.util.Arrays.equals(paintedHost, paintedHorizontalEdges(image, bounds)),
+                                "painted field edges must match host: " + field
+                                        + ", host=" + java.util.Arrays.toString(paintedHost)
+                                        + ", field=" + java.util.Arrays.toString(paintedHorizontalEdges(image, bounds)));
+                    }
+                    java.util.Map<String, JComponent> rows = java.util.Map.of(
+                            "Engine", jdbc.getEngineComboComponent(), "Database", jdbc.getDatabaseField(),
+                            "Host", jdbc.getHostField(), "Port", jdbc.getPortField(), "Suffix", jdbc.getSuffixField(),
+                            "Username", jdbc.getUserEditComponent(), "Password", jdbc.getPassField());
+                    rows.forEach((key, field) -> {
+                        assertNotNull(findLabel(jdbc, key), "row label must not have a colon: " + key);
+                        HelpButton help = findHelp(jdbc, key);
+                        assertNotNull(help, "missing help for " + key);
+                        Rectangle bounds = SwingUtilities.convertRectangle(help.getParent(), help.getBounds(), jdbc);
+                        Rectangle fieldBounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(), jdbc);
+                        assertTrue(help.isShowing() && bounds.x >= expected.x + expected.width
+                                        && bounds.x + bounds.width <= jdbc.getWidth(),
+                                "help must remain visible beside its field: " + key + " " + bounds);
+                        assertTrue(Math.abs((bounds.y * 2 + bounds.height)
+                                        - (fieldBounds.y * 2 + fieldBounds.height)) <= 2,
+                                "help must align vertically with its field: " + key);
+                    });
+                    assertNotNull(findLabel(jdbc, "JDBC URL"), "preview label must not have a colon");
+                    JLabel path = findLabelStartingWith(dialogs.get(0), "Profile Directory:");
+                    JScrollPane pathScroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, path);
+                    assertTrue(overflowBar(pathScroll).isVisible(), "the long profile path must be scrollable");
+                    javax.swing.JTextArea summary = find(dialogs.get(1), javax.swing.JTextArea.class);
+                    JScrollPane summaryScroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, summary);
+                    assertTrue(summaryScroll.getHorizontalScrollBar().isVisible(), "the long summary URL must be scrollable");
+                    assertTrue(!summary.getLineWrap(), "the JDBC URL must not be wrapped");
+                    previousInput[0] = expected.x;
+                    previousInput[1] = expected.width;
+                    previousInput[2] = size.width;
+                });
+            }
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                dialogs.forEach(SetupWizardDialog::dispose);
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    @Test
+    void mariaDbConnectionHelpOpensTheMatchingInformation() throws Exception {
+        javax.swing.JDialog[] owner = new javax.swing.JDialog[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                MariaDBConnectionStep step = new MariaDBConnectionStep();
+                owner[0] = new javax.swing.JDialog();
+                owner[0].add(step.getPanel());
+                owner[0].pack();
+                owner[0].setVisible(true);
+                java.util.Map<String, String> expected = java.util.Map.of(
+                        "Engine", "MariaDB profile",
+                        "Database", "must exist",
+                        "Host", "localhost",
+                        "Port", "3306",
+                        "Suffix", "connectTimeout",
+                        "Username", "access to the selected database",
+                        "Password", "password for the selected");
+                expected.forEach((key, text) -> assertConnectionHelp(owner[0], step.getJdbcPanel(), key, text));
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (owner[0] != null) {
+                    owner[0].dispose();
+                }
+            });
+        }
+    }
+
+    @Test
+    void mariaDbConnectionUsesLoggingInputActionGap() throws Exception {
+        javax.swing.JDialog[] windows = new javax.swing.JDialog[2];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                MariaDBConnectionStep step = new MariaDBConnectionStep();
+                NodeLoggingPanel logging = new NodeLoggingPanel(() -> { });
+                windows[0] = new javax.swing.JDialog();
+                windows[0].add(step.getPanel());
+                windows[1] = new javax.swing.JDialog();
+                windows[1].add(logging);
+                for (javax.swing.JDialog window : windows) {
+                    window.setSize(780, 640);
+                    window.setVisible(true);
+                    window.validate();
+                }
+                JLabel label = findLabelStartingWith(logging, "node.fileLog.level");
+                assertNotNull(label);
+                Container grid = label.getParent();
+                int labelIndex = java.util.Arrays.asList(grid.getComponents()).indexOf(label);
+                JPanel loggingCell = (JPanel) grid.getComponent(labelIndex + 1);
+                Component editor = loggingCell.getComponent(0);
+                Component remove = loggingCell.getComponent(1);
+                int loggingGap = remove.getX() - editor.getX() - editor.getWidth();
+                JComponent field = step.getJdbcPanel().getHostField();
+                HelpButton help = findHelp(step.getJdbcPanel(), "Host");
+                assertNotNull(help);
+                java.awt.Point fieldEnd = SwingUtilities.convertPoint(field, field.getWidth(), 0, step.getJdbcPanel());
+                java.awt.Point helpStart = SwingUtilities.convertPoint(help, 0, 0, step.getJdbcPanel());
+                assertEquals(loggingGap, helpStart.x - fieldEnd.x,
+                        "connection help must use the logging panel's input-to-action gap");
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                for (javax.swing.JDialog window : windows) {
+                    if (window != null) {
+                        window.dispose();
+                    }
+                }
+            });
+        }
+    }
+
+    @Test
+    void nodeDatabaseHelpDescribesSqliteAndServerSettings() throws Exception {
+        javax.swing.JDialog[] owner = new javax.swing.JDialog[1];
+        java.nio.file.Path profile = java.nio.file.Files.createTempDirectory(
+                SqliteDatabasePaths.conventionBase(), "wizard-help-");
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                DatabaseConnectionStep step = new DatabaseConnectionStep();
+                WizardContext context = new WizardContext();
+                context.setEngine(DatabaseEngine.SQLITE);
+                step.onEnter(context);
+                owner[0] = new javax.swing.JDialog();
+                owner[0].add(step.getPanel());
+                owner[0].setSize(780, 640);
+                owner[0].setVisible(true);
+                JdbcConfigurationPanel jdbc = find(step.getPanel(), JdbcConfigurationPanel.class);
+                assertNotNull(jdbc);
+                for (String[] item : List.of(
+                        new String[]{"Engine", "selected in the previous step"},
+                        new String[]{"Path", "directory containing the SQLite database file"},
+                        new String[]{"DB file", "SQLite"})) {
+                    assertConnectionHelp(owner[0], jdbc, item[0], item[1]);
+                }
+                findRadio(step.getPanel(), "Linked Database Profile").doClick();
+                assertTrue(jdbc.isLinkedMode());
+                ((javax.swing.JComboBox<?>) jdbc.getProfileComboComponent())
+                        .setSelectedItem(profile.getFileName().toString());
+                owner[0].validate();
+                assertConnectionHelp(owner[0], jdbc, "Profile", "database profile linked to this node");
+                assertTrue(!findHelp(jdbc, "Path").isShowing(), "manual path help must be hidden in linked mode");
+                findRadio(step.getPanel(), "Custom db.URL").doClick();
+                owner[0].validate();
+                assertTrue(!findHelp(jdbc, "Profile").isShowing(), "profile help must be hidden in manual mode");
+                assertTrue(findHelp(jdbc, "Path").isShowing(), "path help must reappear in manual mode");
+                context.setEngine(DatabaseEngine.POSTGRESQL);
+                step.onEnter(context);
+                owner[0].validate();
+                for (String[] item : List.of(
+                        new String[]{"Database", "server database"},
+                        new String[]{"Host", "hostname or IP address"},
+                        new String[]{"Port", "TCP port"},
+                        new String[]{"Suffix", "JDBC connection parameters"},
+                        new String[]{"Username", "database account"},
+                        new String[]{"Password", "password for the selected"})) {
+                    assertConnectionHelp(owner[0], jdbc, item[0], item[1]);
+                }
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (owner[0] != null) {
+                    owner[0].dispose();
+                }
+            });
+            java.nio.file.Files.deleteIfExists(profile);
+        }
+    }
+
+    private static void assertConnectionHelp(javax.swing.JDialog owner, JdbcConfigurationPanel jdbc,
+            String key, String expected) {
+        HelpButton help = findHelp(jdbc, key);
+        assertNotNull(help, key);
+        assertTrue(help.isShowing(), "help must be visible: " + key);
+        StringBuilder content = new StringBuilder();
+        javax.swing.Timer close = new javax.swing.Timer(50, event -> {
+            for (java.awt.Window window : owner.getOwnedWindows()) {
+                if (window instanceof javax.swing.JDialog dialog
+                        && dialog.isShowing() && "Connection Information".equals(dialog.getTitle())) {
+                    for (Component component : allComponents(dialog)) {
+                        if (component instanceof JLabel label && label.getText() != null) {
+                            content.append(label.getText());
+                        }
+                    }
+                    dialog.dispose();
+                }
+            }
+        });
+        close.setRepeats(false);
+        close.start();
+        help.doClick();
+        close.stop();
+        assertTrue(content.toString().contains("<b>" + key + "</b>"), "missing title for " + key);
+        assertTrue(content.toString().contains(expected), "incorrect description for " + key + ": " + content);
+    }
+
+    @Test
+    void bothWizardsShowTheirFirstStepAtDefaultAndMinimumSize() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            List<Supplier<SetupWizardDialog>> factories = List.of(
+                    () -> new NodeSetupWizardDialog(null, null), () -> new MariaDBProfileWizard(null, null));
+            for (Supplier<SetupWizardDialog> factory : factories) {
+                SetupWizardDialog dialog = factory.get();
+                try {
+                    dialog.setModal(false);
+                    dialog.setVisible(true);
+                    for (Dimension size : List.of(new Dimension(780, 640),
+                            new Dimension(400, 420), new Dimension(360, 420))) {
+                        dialog.setSize(size);
+                        dialog.validate();
+                        JRadioButton radio = find(dialog, JRadioButton.class);
+                        assertNotNull(radio);
+                        assertTrue(radio.isShowing() && radio.getWidth() > 0 && radio.getHeight() > 0,
+                                "profile-name controls must be visible at " + size);
+                        JScrollPane scroll = find(dialog, JScrollPane.class);
+                        assertTrue(scroll.getViewport().getHeight() > 100, "the content row must grow");
+                        JTextField field = find(dialog, JTextField.class);
+                        assertNotNull(field);
+                        assertTrue(field.getWidth() >= 80, "the name field must have a usable width");
+                        assertTrue(field.getWidth() <= scroll.getViewport().getWidth(),
+                                "the name field must fit in the viewport");
+                        JButton cancel = findButton(dialog, "Cancel");
+                        Rectangle cancelBounds = SwingUtilities.convertRectangle(
+                                cancel.getParent(), cancel.getBounds(), dialog.getContentPane());
+                        Rectangle scrollBounds = SwingUtilities.convertRectangle(
+                                scroll.getParent(), scroll.getBounds(), dialog.getContentPane());
+                        int rightGap = scrollBounds.x + scrollBounds.width - cancelBounds.x - cancelBounds.width;
+                        assertTrue(rightGap >= 0 && rightGap <= 20,
+                                "the buttons must be aligned with the right edge at " + size + ": " + rightGap);
+                        assertHeaderGap(dialog);
+                    }
+                } finally {
+                    dialog.dispose();
+                }
+            }
+        });
+    }
+
+    @Test
+    void mariaDbInstallerAlignsAndKeepsVersionControlsCompact() throws Exception {
+        MariaDBProfileWizard[] holder = new MariaDBProfileWizard[1];
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                holder[0] = new MariaDBProfileWizard(null, null);
+                holder[0].setModal(false);
+                holder[0].setVisible(true);
+                findButton(holder[0], "Next").doClick();
+            });
+            int[][] widths = new int[3][3];
+            List<Dimension> sizes = List.of(new Dimension(780, 640), new Dimension(1000, 640),
+                    new Dimension(360, 420));
+            for (int i = 0; i < sizes.size(); i++) {
+                int index = i;
+                Dimension size = sizes.get(i);
+                SwingUtilities.invokeAndWait(() -> {
+                    holder[0].setSize(size);
+                    holder[0].validate();
+                });
+                assertEventually(() -> {
+                    JScrollPane outerScroll = find(holder[0], JScrollPane.class);
+                    assertTrue(outerScroll.getWidth() <= size.width - 15
+                            && outerScroll.getWidth() >= size.width - 80);
+                    assertTrue(!outerScroll.getHorizontalScrollBar().isVisible(),
+                            "the installer must fit the window at " + size);
+                    JEditorPane subtitle = findText(holder[0], "Select the MariaDB version");
+                    JLabel label = findLabel(holder[0], "Select MariaDB version");
+                    JLabel selected = findLabelStartingWith(holder[0], "Selected version:");
+                    JLabel path = findLabelStartingWith(holder[0], "Profile Directory:");
+                    assertNotNull(subtitle);
+                    assertNotNull(label);
+                    assertNotNull(selected);
+                    assertNotNull(path);
+                    assertTextFits(outerScroll, subtitle);
+                    assertTrue(subtitle.getFont().isBold() && subtitle.getFont().getSize2D()
+                            > label.getFont().getSize2D(), "the subtitle must use the wizard heading style");
+                    assertEquals(javax.swing.UIManager.getFont("Label.font"), label.getFont(),
+                            "the version field label must use the body style");
+                    Container root = holder[0].getContentPane();
+                    Point subtitlePos = SwingUtilities.convertPoint(subtitle, 0, 0, root);
+                    Point labelPos = SwingUtilities.convertPoint(label, 0, 0, root);
+                    Point selectedPos = SwingUtilities.convertPoint(selected, 0, 0, root);
+                    Point pathPos = SwingUtilities.convertPoint(path, 0, 0, root);
+                    assertEquals(subtitlePos.x, labelPos.x, "the selector must align with the subtitle");
+                    assertEquals(labelPos.x, selectedPos.x, "the selected version must align with the label");
+                    assertEquals(labelPos.x, pathPos.x, "the profile directory must align with the content");
+                    int gap = labelPos.y - subtitlePos.y - subtitle.getHeight();
+                    assertTrue(gap >= 23 && gap <= 33,
+                            "the version controls must have the node-style heading gap: " + gap);
+                    List<Component> combos = allComponents(holder[0]).stream()
+                            .filter(javax.swing.JComboBox.class::isInstance)
+                            .filter(Component::isShowing).toList();
+                    assertEquals(3, combos.size());
+                    Point firstComboPos = SwingUtilities.convertPoint(combos.get(0), 0, 0, root);
+                    assertEquals(labelPos.x, firstComboPos.x, "the selector must align with its label");
+                    assertTrue(selectedPos.y >= firstComboPos.y + combos.get(0).getHeight(),
+                            "the selected version must appear below the selector");
+                    for (int j = 0; j < combos.size(); j++) {
+                        Component combo = combos.get(j);
+                        widths[index][j] = combo.getWidth();
+                        assertTrue(widths[index][j] > 25 && widths[index][j] < 100,
+                                "version selectors must stay compact");
+                        Component view = outerScroll.getViewport().getView();
+                        for (Component child = combo; child != view; child = child.getParent()) {
+                            Point position = SwingUtilities.convertPoint(combo, 0, 0, child.getParent());
+                            assertTrue(position.x >= 0
+                                    && position.x + combo.getWidth() <= child.getParent().getWidth(),
+                                    "version selectors must not be clipped at " + size + ": "
+                                            + child.getClass().getName() + " " + child.getBounds()
+                                            + " inside " + child.getParent().getClass().getName()
+                                            + " " + child.getParent().getSize());
+                        }
+                    }
+                });
+            }
+            assertTrue(java.util.Arrays.equals(widths[0], widths[1])
+                    && java.util.Arrays.equals(widths[0], widths[2]),
+                    "version selector widths must not grow with the window");
+
+            String longPath = "Profile Directory: C:\\database\\MariaDB\\"
+                    + "a-long-profile-directory-name-that-needs-horizontal-scrolling";
+            SwingUtilities.invokeAndWait(() ->
+                    findLabelStartingWith(holder[0], "Profile Directory:").setText(longPath));
+            assertEventually(() -> {
+                JLabel path = findLabel(holder[0], longPath);
+                JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, path);
+                JScrollBar bar = overflowBar(scroll);
+                assertTrue(bar.isVisible(), "a long profile directory must be scrollable");
+                assertTrue(scroll.getViewport().getHeight() >= path.getPreferredSize().height,
+                        "the full path text must remain visible above the scrollbar");
+                assertTrue(bar.getHeight() > 0, "the scrollbar must have a usable height");
+                Container root = holder[0].getContentPane();
+                Rectangle barBounds = SwingUtilities.convertRectangle(bar.getParent(), bar.getBounds(), root);
+                assertTrue(barBounds.x >= 0 && barBounds.y >= 0
+                        && barBounds.x + barBounds.width <= root.getWidth()
+                        && barBounds.y + barBounds.height <= root.getHeight(),
+                        "the entire directory scrollbar must be accessible");
+                bar.setValue(0);
+                assertEquals(0, scroll.getViewport().getViewPosition().x);
+                bar.setValue(bar.getMaximum());
+                assertTrue(scroll.getViewport().getViewPosition().x > 0);
+                int end = SwingUtilities.convertPoint(path, path.getWidth(), 0, scroll.getViewport()).x;
+                assertTrue(end >= 0 && end <= scroll.getViewport().getWidth(),
+                        "scrolling must reveal the end of the directory");
+            });
+            SwingUtilities.invokeAndWait(() ->
+                    findLabel(holder[0], longPath).setText("Profile Directory: C:\\db"));
+            assertEventually(() -> {
+                JLabel path = findLabel(holder[0], "Profile Directory: C:\\db");
+                JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, path);
+                assertTrue(!overflowBar(scroll).isVisible(), "a short directory must not show a scrollbar");
+                assertEquals(0, scroll.getViewport().getViewPosition().x);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                findLabel(holder[0], "Profile Directory: C:\\db").setText(longPath);
+                holder[0].setSize(1600, 640);
+                holder[0].validate();
+            });
+            assertEventually(() -> {
+                JLabel path = findLabel(holder[0], longPath);
+                JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, path);
+                assertTrue(!overflowBar(scroll).isVisible(), "the scrollbar must disappear when the directory fits");
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0].setSize(360, 420);
+                holder[0].validate();
+            });
+            assertEventually(() -> {
+                JLabel path = findLabel(holder[0], longPath);
+                JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, path);
+                assertTrue(overflowBar(scroll).isVisible(), "the scrollbar must return when narrowed");
+            });
+
+            SwingUtilities.invokeAndWait(() -> {
+                MariaDBLegacyProfilePanel installer = find(holder[0], MariaDBLegacyProfilePanel.class);
+                try {
+                    java.lang.reflect.Field versions = MariaDBLegacyProfilePanel.class.getDeclaredField("allVersionsMap");
+                    versions.setAccessible(true);
+                    MainVersionInfo main = new MainVersionInfo();
+                    main.name = "10.11";
+                    for (String value : List.of("10.11.20", "10.11.21")) {
+                        SubVersionInfo patch = new SubVersionInfo();
+                        patch.name = value;
+                        main.subVersions.add(patch);
+                    }
+                    MainVersionInfo older = new MainVersionInfo();
+                    older.name = "10.6";
+                    SubVersionInfo olderPatch = new SubVersionInfo();
+                    olderPatch.name = "10.6.18";
+                    older.subVersions.add(olderPatch);
+                    MainVersionInfo newer = new MainVersionInfo();
+                    newer.name = "11.4";
+                    SubVersionInfo newerPatch = new SubVersionInfo();
+                    newerPatch.name = "11.4.5";
+                    newer.subVersions.add(newerPatch);
+                    versions.set(installer, new java.util.HashMap<>(
+                            java.util.Map.of(main.name, main, older.name, older, newer.name, newer)));
+                    @SuppressWarnings("unchecked")
+                    javax.swing.JComboBox<String> major = (javax.swing.JComboBox<String>) allComponents(installer)
+                            .stream().filter(javax.swing.JComboBox.class::isInstance)
+                            .filter(Component::isShowing).findFirst().orElseThrow();
+                    major.removeAllItems();
+                    major.addItem("10");
+                    major.addItem("11");
+                    JLabel selected = findLabelStartingWith(installer, "Selected version:");
+                    assertEquals("Selected version: 10.11.20", selected.getText());
+                    @SuppressWarnings("unchecked")
+                    javax.swing.JComboBox<String> patch = (javax.swing.JComboBox<String>) allComponents(installer)
+                            .stream().filter(javax.swing.JComboBox.class::isInstance)
+                            .filter(Component::isShowing).skip(2).findFirst().orElseThrow();
+                    patch.setSelectedItem("21");
+                    assertEquals("Selected version: 10.11.21", selected.getText());
+                    patch.removeAllItems();
+                    assertEquals("Selected version: 10.11 (unavailable)", selected.getText());
+                    patch.addItem("Loading...");
+                    assertEquals("Selected version: 10.11 (loading...)", selected.getText());
+                    @SuppressWarnings("unchecked")
+                    javax.swing.JComboBox<String> minor = (javax.swing.JComboBox<String>) allComponents(installer)
+                            .stream().filter(javax.swing.JComboBox.class::isInstance)
+                            .filter(Component::isShowing).skip(1).findFirst().orElseThrow();
+                    minor.setSelectedItem("6");
+                    assertEquals("Selected version: 10.6.18", selected.getText());
+                    major.setSelectedItem("11");
+                    assertEquals("Selected version: 11.4.5", selected.getText());
+                    major.removeAllItems();
+                    assertEquals("Selected version: not selected", selected.getText());
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                }
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    @Test
+    void mariaDbInitializationShowsStateAndFitsTheWizard() throws Exception {
+        SetupWizardDialog[] holder = new SetupWizardDialog[1];
+        MariaDBLegacyProfilePanel[] embedded = new MariaDBLegacyProfilePanel[1];
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                WizardContext context = new WizardContext();
+                context.setName("wizard-layout-test");
+                MariaDBInitializationStep step = new MariaDBInitializationStep();
+                step.onEnter(context);
+                embedded[0] = find(step.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotNull(embedded[0]);
+                embedded[0].getProfile().setStep1Completed(false);
+                embedded[0].updateUIFromData();
+                WizardNavigation navigation = mock(WizardNavigation.class);
+                when(navigation.getSteps()).thenReturn(List.of(step));
+                when(navigation.currentStep()).thenReturn(step);
+                when(navigation.getContext()).thenReturn(context);
+                holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                holder[0].setModal(false);
+                holder[0].setSize(780, 640);
+                holder[0].setVisible(true);
+
+                JLabel status = findLabel(holder[0], "Install MariaDB before initialization.");
+                assertNotNull(status);
+                for (String key : List.of("port", "datadir")) {
+                    JComponent field = embedded[0].getPropertyComponents().get(key);
+                    assertNotNull(field);
+                    assertTrue(field.isShowing() && field.isEnabled(),
+                            key + " must remain editable before installation");
+                }
+                JButton initialize = findButton(embedded[0], "Initialize Database");
+                assertTrue(initialize.isShowing() && !initialize.isEnabled(),
+                        "initialization must not be available before installation");
+                JLabel icon = (JLabel) status.getParent().getComponent(2);
+                assertTrue(icon.isVisible());
+                javax.swing.Icon incomplete = icon.getIcon();
+                assertNotNull(incomplete);
+                embedded[0].getProfile().setStep1Completed(true);
+                embedded[0].updateUIFromData();
+                assertEquals("MariaDB instance not initialized.", status.getText());
+                assertSame(incomplete, icon.getIcon());
+                assertTrue(findButton(embedded[0], "Initialize Database").isEnabled(),
+                        "an installed profile must not depend on version-list loading to initialize");
+                embedded[0].getProfile().addVisibleProperty("log_bin", "0");
+                embedded[0].getProfile().addVisibleProperty("server_id", "1");
+                embedded[0].getProfile().addVisibleProperty("read_only", "0");
+                embedded[0].updateUIFromData();
+                embedded[0].getProfile().setStep2Completed(true);
+                embedded[0].updateUIFromData();
+                assertEquals("MariaDB instance initialized.", status.getText());
+                assertNotSame(incomplete, icon.getIcon());
+                assertTrue(!findButton(embedded[0], "Initialize Database").isEnabled(),
+                        "an initialized profile must not be initialized again");
+                embedded[0].getProfile().setStep2Completed(false);
+                embedded[0].updateUIFromData();
+                assertEquals("MariaDB instance not initialized.", status.getText());
+                assertSame(incomplete, icon.getIcon());
+            });
+            int[] heights = new int[2];
+            int[] previousInputX = {-1};
+            List<Dimension> sizes = List.of(new Dimension(780, 640), new Dimension(360, 420));
+            for (int i = 0; i < sizes.size(); i++) {
+                int index = i;
+                Dimension size = sizes.get(i);
+                SwingUtilities.invokeAndWait(() -> {
+                    holder[0].setSize(size);
+                    holder[0].validate();
+                });
+                assertEventually(() -> {
+                    JScrollPane outer = find(holder[0], JScrollPane.class);
+                    JEditorPane heading = findText(holder[0], "Initialize the database");
+                    JEditorPane description = findText(holder[0], "Configure the port");
+                    JLabel status = findLabel(holder[0], "MariaDB instance not initialized.");
+                    JLabel port = findLabelStartingWith(embedded[0], "port");
+                    assertNotNull(heading);
+                    assertNotNull(description);
+                    assertNotNull(status);
+                    assertNotNull(port);
+                    Container propertyRows = port.getParent();
+                    int labelRight = java.util.stream.Stream.of("port", "datadir", "log_bin", "server_id", "read_only")
+                            .map(key -> findLabelStartingWith(propertyRows, key))
+                            .mapToInt(label -> label.getX() + label.getWidth())
+                            .max().orElseThrow();
+                    int inputX = embedded[0].getPropertyComponents().get("port").getX();
+                    assertEquals(GuiConstants.KEY_VALUE_GAP, inputX - labelRight,
+                            "MariaDB initialization uses the shared key/value gap");
+                    if (previousInputX[0] >= 0) {
+                        assertEquals(previousInputX[0], inputX, "the property column must not move on resize");
+                    }
+                    previousInputX[0] = inputX;
+                    assertTextFits(outer, heading);
+                    assertTextFits(outer, description);
+                    int headingGap = verticalGap(heading, description, holder[0]);
+                    assertTrue(headingGap >= 23 && headingGap <= 33,
+                            "the description must have the node-style heading gap: " + headingGap);
+                    assertTrue(!outer.getHorizontalScrollBar().isVisible());
+                    int headingX = SwingUtilities.convertPoint(heading, 0, 0, holder[0]).x;
+                    int statusX = SwingUtilities.convertPoint(status, 0, 0, holder[0]).x;
+                    int portX = SwingUtilities.convertPoint(port, 0, 0, holder[0]).x;
+                    assertTrue(Math.abs(headingX - statusX) <= 2 && Math.abs(headingX - portX) <= 2,
+                            "heading, status and fields must share a left edge");
+                    int descriptionBottom = SwingUtilities.convertPoint(description, 0, description.getHeight(),
+                            holder[0]).y;
+                    int statusY = SwingUtilities.convertPoint(status, 0, 0, holder[0]).y;
+                    JButton initialize = findButton(embedded[0], "Initialize Database");
+                    int initializeBottom = SwingUtilities.convertPoint(initialize, 0, initialize.getHeight(), holder[0]).y;
+                    JButton open = findButton(embedded[0], "Open my.ini");
+                    int openY = SwingUtilities.convertPoint(open, 0, 0, holder[0]).y;
+                    assertTrue(statusY >= initializeBottom && statusY + status.getHeight() <= openY,
+                            "initialization status must be directly below the action buttons");
+                    assertTrue(SwingUtilities.convertPoint(port, 0, 0, holder[0]).y >= descriptionBottom,
+                            "fields must follow the introduction");
+                    heights[index] = description.getHeight();
+                    JScrollPane inner = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, port);
+                    assertNotNull(inner);
+                    assertTrue(inner.getViewport().getView().getMinimumSize().width <= inner.getViewport().getWidth(),
+                            "minimum width: " + inner.getViewport().getView().getMinimumSize()
+                                    + ", extent: " + inner.getViewport().getExtentSize());
+                    for (String key : List.of("port", "datadir")) {
+                        JComponent field = embedded[0].getPropertyComponents().get(key);
+                        Rectangle bounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(),
+                                inner.getViewport().getView());
+                        assertTrue(field.getWidth() >= 40 && bounds.x + bounds.width <= inner.getViewport().getWidth(),
+                                key + " must remain usable at " + size + ": " + bounds);
+                    }
+                    for (String buttonText : List.of("Initialize Database", "Save All to my.ini", "Open my.ini")) {
+                        JButton button = findButton(embedded[0], buttonText);
+                        Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(),
+                                inner.getViewport().getView());
+                        assertTrue(bounds.x >= 0 && bounds.x + bounds.width <= inner.getViewport().getWidth(),
+                                buttonText + " must be accessible at " + size + ": " + bounds);
+                    }
+                    JLabel addParameter = findLabel(embedded[0], "Add Parameter:");
+                    assertNotNull(addParameter);
+                    for (Component control : addParameter.getParent().getComponents()) {
+                        Rectangle bounds = SwingUtilities.convertRectangle(control.getParent(), control.getBounds(),
+                                inner.getViewport().getView());
+                        assertTrue(bounds.x >= 0 && bounds.x + bounds.width <= inner.getViewport().getWidth(),
+                                "parameter control must be accessible at " + size + ": " + bounds
+                                        + ", extent " + inner.getViewport().getExtentSize()
+                                        + ", view " + inner.getViewport().getView().getSize()
+                                        + ", group " + addParameter.getParent().getSize()
+                                        + ", control " + control.getClass());
+                    }
+                    if (size.width == 360) {
+                        JScrollPane scroll = inner.getVerticalScrollBar().isVisible() ? inner : outer;
+                        assertTrue(scroll.getVerticalScrollBar().isVisible(),
+                                "the initialization controls must remain vertically scrollable");
+                        scroll.getVerticalScrollBar().setValue(scroll.getVerticalScrollBar().getMaximum());
+                        assertTrue(scroll.getViewport().getViewPosition().y > 0,
+                                "the initialization controls must scroll");
+                    }
+                });
+            }
+            assertTrue(heights[1] > heights[0], "the description must wrap when narrowed");
+            String longParameter = "a_very_long_custom_parameter_name_that_cannot_fit_in_the_narrow_wizard";
+            SwingUtilities.invokeAndWait(() -> {
+                embedded[0].getProfile().addVisibleProperty(longParameter, "1");
+                embedded[0].updateUIFromData();
+            });
+            assertEventually(() -> {
+                JLabel parameter = findLabelStartingWith(embedded[0], longParameter);
+                assertNotNull(parameter);
+                JLabel status = findLabel(embedded[0], "MariaDB instance not initialized.");
+                assertNotNull(status, "status must survive a property-list rebuild");
+                JButton initialize = findButton(embedded[0], "Initialize Database");
+                int buttonBottom = SwingUtilities.convertPoint(initialize, 0, initialize.getHeight(), embedded[0]).y;
+                assertTrue(SwingUtilities.convertPoint(status, 0, 0, embedded[0]).y >= buttonBottom,
+                        "the rebuilt status must remain below Initialize Database");
+                JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, parameter);
+                assertTrue(scroll.getHorizontalScrollBar().isVisible(),
+                        "long, unbreakable parameter names must remain accessible");
+                JComponent field = embedded[0].getPropertyComponents().get(longParameter);
+                Rectangle fieldBounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(),
+                        scroll.getViewport().getView());
+                assertTrue(field.getWidth() > 0 && fieldBounds.x + fieldBounds.width
+                        <= scroll.getViewport().getView().getWidth());
+                scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
+                assertTrue(scroll.getViewport().getViewPosition().x > 0,
+                        "the parameter row must be horizontally scrollable");
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    @Test
+    void tallStepRemainsScrollableAfterLayout() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel panel = new JPanel();
+            panel.setPreferredSize(new Dimension(300, 1600));
+            WizardStep step = mock(WizardStep.class);
+            when(step.getId()).thenReturn("tall");
+            when(step.getTitle()).thenReturn("Tall");
+            when(step.getPanel()).thenReturn(panel);
+            JPanel nextPanel = new JPanel();
+            nextPanel.setPreferredSize(new Dimension(300, 1600));
+            WizardStep nextStep = mock(WizardStep.class);
+            when(nextStep.getId()).thenReturn("next");
+            when(nextStep.getTitle()).thenReturn("Next");
+            when(nextStep.getPanel()).thenReturn(nextPanel);
+            WizardNavigation navigation = mock(WizardNavigation.class);
+            when(navigation.getSteps()).thenReturn(List.of(step, nextStep));
+            when(navigation.currentStep()).thenReturn(step);
+            when(navigation.getContext()).thenReturn(new WizardContext());
+
+            SetupWizardDialog dialog = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+            try {
+                dialog.setModal(false);
+                dialog.setVisible(true);
+                dialog.validate();
+                JScrollPane scroll = find(dialog, JScrollPane.class);
+                assertNotNull(scroll);
+                assertTrue(scroll.getVerticalScrollBar().isVisible(), "tall content must be scrollable");
+                scroll.getViewport().setViewPosition(new Point(0, 200));
+                scroll.getViewport().doLayout();
+                assertTrue(scroll.getViewport().getViewPosition().y > 0, "layout must retain scroll position");
+                when(navigation.currentStep()).thenReturn(nextStep);
+                dialog.showStep();
+                dialog.validate();
+                assertEquals(0, scroll.getViewport().getViewPosition().y, "a new step must start at the top");
+            } finally {
+                dialog.dispose();
+            }
+        });
+    }
+
+    @Test
+    void databaseSelectionReflowsWhenResizedAndWhenEngineChanges() throws Exception {
+        NodeSetupWizardDialog[] holder = new NodeSetupWizardDialog[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0] = new NodeSetupWizardDialog(null, null);
+                holder[0].setModal(false);
+                holder[0].setVisible(true);
+                findButton(holder[0], "Next").doClick();
+            });
+            for (String engine : List.of("SQLite", "MariaDB", "PostgreSQL")) {
+                for (Dimension size : List.of(new Dimension(1000, 640),
+                        new Dimension(400, 420), new Dimension(360, 420), new Dimension(780, 640))) {
+                    SwingUtilities.invokeAndWait(() -> {
+                        findRadio(holder[0], engine).doClick();
+                        holder[0].setSize(size);
+                        holder[0].validate();
+                    });
+                    assertEventually(() -> assertDatabaseSelectionFits(holder[0], engine, size));
+                }
+
+            }
+        } finally {
+            if (holder[0] != null) {
+                SwingUtilities.invokeAndWait(holder[0]::dispose);
+            }
+        }
+    }
+
+    @Test
+    void changingDatabaseDoesNotScrollTheCurrentStep() throws Exception {
+        NodeSetupWizardDialog[] holder = new NodeSetupWizardDialog[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0] = new NodeSetupWizardDialog(null, null);
+                holder[0].setModal(false);
+                holder[0].setSize(360, 420);
+                holder[0].setVisible(true);
+                findButton(holder[0], "Next").doClick();
+            });
+            waitForLayout();
+            for (int position : List.of(0, 40)) {
+                if (position == 40) {
+                    SwingUtilities.invokeAndWait(() -> SwingUtilities.updateComponentTreeUI(holder[0]));
+                    waitForLayout();
+                }
+                for (String engine : List.of("MariaDB", "PostgreSQL", "SQLite")) {
+                    SwingUtilities.invokeAndWait(() -> {
+                        JScrollPane scroll = find(holder[0], JScrollPane.class);
+                        scroll.getViewport().setViewPosition(new Point(0, position));
+                        findRadio(holder[0], engine).doClick();
+                    });
+                    waitForLayout();
+                    SwingUtilities.invokeAndWait(() -> {
+                        JScrollPane scroll = find(holder[0], JScrollPane.class);
+                        assertEquals(position, scroll.getViewport().getViewPosition().y,
+                                "switching to " + engine + " must keep the scroll position");
+                        assertTrue(findRadio(holder[0], engine).isSelected());
+                    });
+                }
+            }
+            SwingUtilities.invokeAndWait(() -> {
+                JEditorPane description = findText(holder[0], "file-based");
+                assertNotNull(description);
+                description.selectAll();
+                assertTrue(description.getSelectedText().contains("file-based"),
+                        "the description must remain selectable");
+                JScrollPane scroll = find(holder[0], JScrollPane.class);
+                scroll.getVerticalScrollBar().setValue(50);
+                assertEquals(50, scroll.getViewport().getViewPosition().y,
+                        "manual scrolling must still work");
+            });
+        } finally {
+            if (holder[0] != null) {
+                SwingUtilities.invokeAndWait(holder[0]::dispose);
+            }
+        }
+    }
+
+    private static void waitForLayout() throws Exception {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        SwingUtilities.invokeAndWait(() -> {
+            javax.swing.Timer timer = new javax.swing.Timer(300, e -> latch.countDown());
+            timer.setRepeats(false);
+            timer.start();
+        });
+        assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS), "Swing layout did not settle");
+    }
+
+    @Test
+    void nodeConfigurationAndLoggingFitWhenResized() throws Exception {
+        NodeSetupWizardDialog[] holder = new NodeSetupWizardDialog[1];
+        int[] infoHeights = new int[2];
+        int[] previousInput = {-1, -1, -1};
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0] = new NodeSetupWizardDialog(null, null);
+                holder[0].setModal(false);
+                holder[0].setVisible(true);
+                findButton(holder[0], "Next").doClick();
+                findButton(holder[0], "Next").doClick();
+                findButton(holder[0], "Next").doClick();
+            });
+            for (Dimension size : List.of(new Dimension(780, 640), new Dimension(400, 420),
+                    new Dimension(360, 420), new Dimension(780, 640))) {
+                SwingUtilities.invokeAndWait(() -> {
+                    holder[0].setSize(size);
+                    holder[0].validate();
+                });
+                assertEventually(() -> {
+                    JScrollPane scroll = find(holder[0], JScrollPane.class);
+                    assertTrue(scroll.getWidth() <= size.width - 15 && scroll.getWidth() >= size.width - 80,
+                            "node configuration viewport must follow the window at " + size);
+                    assertTrue(!scroll.getHorizontalScrollBar().isVisible(),
+                            "node configuration must fit horizontally at " + size);
+                    JEditorPane info = findText(holder[0], "This is the node profile");
+                    assertNotNull(info);
+                    assertTextFits(scroll, info);
+                    assertTrue(info.getWidth() >= scroll.getViewport().getWidth() - 30,
+                            "node description must follow the viewport width");
+                    assertEquals(info.getPreferredSize().height, info.getHeight(),
+                            "node description must settle at its reflowed height");
+                    if (size.width == 780) {
+                        infoHeights[0] = info.getHeight();
+                    } else if (size.width == 360) {
+                        infoHeights[1] = info.getHeight();
+                        assertTrue(scroll.getVerticalScrollBar().isVisible(),
+                                "tall node settings must remain vertically scrollable");
+                    }
+                    JComponent stepPanel = holder[0].getNavigation().currentStep().getPanel();
+                    JLabel label = findLabel(stepPanel, "Database URL");
+                    assertNotNull(label, "the database key must not have a colon");
+                    Container rows = label.getParent();
+                    List<JTextField> fields = new java.util.ArrayList<>();
+                    for (String key : List.of("Database URL", "API port", "P2P port", "WebSocket port")) {
+                        JLabel rowLabel = findLabel(stepPanel, key);
+                        assertNotNull(rowLabel, key);
+                        int index = java.util.Arrays.asList(rows.getComponents()).indexOf(rowLabel);
+                        fields.add(find((Container) rows.getComponent(index + 1), JTextField.class));
+                    }
+                    Rectangle first = SwingUtilities.convertRectangle(fields.get(0).getParent(),
+                            fields.get(0).getBounds(), rows);
+                    int labelRight = java.util.stream.Stream.of("Database URL", "API port", "P2P port", "WebSocket port")
+                            .map(key -> findLabel(stepPanel, key))
+                            .mapToInt(rowLabel -> rowLabel.getX() + rowLabel.getWidth())
+                            .max().orElseThrow();
+                    assertEquals(GuiConstants.KEY_VALUE_GAP, first.x - labelRight,
+                            "node configuration must use the shared key/value gap");
+                    for (JTextField field : fields) {
+                        assertNotNull(field);
+                        Rectangle bounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(), rows);
+                        assertEquals(first.x, bounds.x, "node inputs must share their left edge");
+                        assertEquals(first.x + first.width, bounds.x + bounds.width,
+                                "node inputs must share their right edge");
+                    }
+                    if (previousInput[0] >= 0) {
+                        assertEquals(previousInput[0], first.x, "node labels must not move on resize");
+                        assertEquals(Integer.compare(size.width, previousInput[2]),
+                                Integer.compare(first.width, previousInput[1]), "node inputs must resize");
+                    }
+                    for (String value : List.of("8125", "8123", "8126")) {
+                        JTextField field = allComponents(holder[0]).stream()
+                                .filter(JTextField.class::isInstance)
+                                .map(JTextField.class::cast)
+                                .filter(f -> value.equals(f.getText()))
+                                .findFirst().orElseThrow();
+                        Rectangle bounds = SwingUtilities.convertRectangle(
+                                field.getParent(), field.getBounds(), scroll.getViewport().getView());
+                        assertTrue(field.getWidth() >= 60 && bounds.x + bounds.width
+                                <= scroll.getViewport().getWidth(), "port field must fit at " + size);
+                    }
+                    for (Component component : allComponents(holder[0].getNavigation().currentStep().getPanel())) {
+                        if (component.isVisible()
+                                && (component instanceof application.utils.gui.HelpButton
+                                || component instanceof JTextField)) {
+                            Rectangle bounds = SwingUtilities.convertRectangle(
+                                    component.getParent(), component.getBounds(), scroll.getViewport().getView());
+                            assertTrue(bounds.x >= 0 && bounds.x + bounds.width <= scroll.getViewport().getWidth(),
+                                    "node configuration control must fit at " + size + ": " + component.getClass());
+                        }
+                    }
+                    previousInput[0] = first.x;
+                    previousInput[1] = first.width;
+                    previousInput[2] = size.width;
+                });
+            }
+            assertTrue(infoHeights[1] > infoHeights[0], "node description must wrap when narrowed: "
+                    + java.util.Arrays.toString(infoHeights));
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0].setSize(360, 420);
+                JTextField apiPort = allComponents(holder[0]).stream()
+                        .filter(JTextField.class::isInstance)
+                        .map(JTextField.class::cast)
+                        .filter(f -> "8125".equals(f.getText()))
+                        .findFirst().orElseThrow();
+                apiPort.setText("invalid");
+            });
+            assertEventually(() -> {
+                JScrollPane scroll = find(holder[0], JScrollPane.class);
+                JLabel error = allComponents(holder[0]).stream()
+                        .filter(JLabel.class::isInstance)
+                        .map(JLabel.class::cast)
+                        .filter(l -> l.isVisible() && l.getText().startsWith("Invalid API.Port:"))
+                        .findFirst().orElseThrow();
+                Rectangle bounds = SwingUtilities.convertRectangle(
+                        error.getParent(), error.getBounds(), scroll.getViewport().getView());
+                assertTrue(bounds.x + error.getPreferredSize().width <= scroll.getViewport().getView().getWidth(),
+                        "the complete validation message must remain reachable");
+                assertTrue(scroll.getHorizontalScrollBar().isVisible(),
+                        "content wider than its minimum must remain horizontally scrollable");
+                scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
+                int end = SwingUtilities.convertPoint(error, error.getPreferredSize().width, 0,
+                        scroll.getViewport()).x;
+                assertTrue(end <= scroll.getViewport().getWidth(), "scrolling must reveal the validation message");
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JTextField apiPort = allComponents(holder[0]).stream()
+                        .filter(JTextField.class::isInstance)
+                        .map(JTextField.class::cast)
+                        .filter(f -> "invalid".equals(f.getText()))
+                        .findFirst().orElseThrow();
+                apiPort.setText("8125");
+                findButton(holder[0], "Next").doClick();
+                @SuppressWarnings("unchecked")
+                javax.swing.JComboBox<String> combo = find(holder[0], javax.swing.JComboBox.class);
+                combo.addItem("a-very-long-logging-profile-name-that-should-not-expand-the-wizard-window");
+                combo.setSelectedIndex(combo.getItemCount() - 1);
+            });
+            for (Dimension size : List.of(new Dimension(780, 640), new Dimension(400, 420),
+                    new Dimension(360, 420), new Dimension(780, 640))) {
+                SwingUtilities.invokeAndWait(() -> {
+                    holder[0].setSize(size);
+                    holder[0].validate();
+                });
+                assertEventually(() -> {
+                    JScrollPane scroll = find(holder[0], JScrollPane.class);
+                    assertTrue(scroll.getWidth() <= size.width - 15 && scroll.getWidth() >= size.width - 80,
+                            "logging viewport must follow the window at " + size);
+                    assertTrue(!scroll.getHorizontalScrollBar().isVisible(),
+                            "logging must fit horizontally at " + size);
+                    JEditorPane info = findText(holder[0], "Choose the logging profile");
+                    assertNotNull(info);
+                    assertTextFits(scroll, info);
+                    javax.swing.JComboBox<?> combo = find(holder[0], javax.swing.JComboBox.class);
+                    assertNotNull(combo);
+                    Rectangle bounds = SwingUtilities.convertRectangle(
+                            combo.getParent(), combo.getBounds(), scroll.getViewport().getView());
+                    assertTrue(combo.getWidth() >= 80 && bounds.x + bounds.width
+                            <= scroll.getViewport().getWidth(), "logging selector must fit at " + size);
+                    assertEquals("a-very-long-logging-profile-name-that-should-not-expand-the-wizard-window",
+                            combo.getSelectedItem());
+                });
+            }
+        } finally {
+            if (holder[0] != null) {
+                SwingUtilities.invokeAndWait(holder[0]::dispose);
+            }
+        }
+    }
+
+    @Test
+    void longNodeSettingLabelRemainsReadableAndScrollable() throws Exception {
+        SetupWizardDialog[] holder = new SetupWizardDialog[1];
+        String key = "test." + "long_property_name_".repeat(12);
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                WizardContext context = new WizardContext();
+                context.setName("wizard-layout-long-setting");
+                context.setEngine(DatabaseEngine.SQLITE);
+                NodeConfigurationStep step = new NodeConfigurationStep();
+                step.onEnter(context);
+                context.getVirtualProfile().getProperties().setProperty(key, "test");
+                step.onEnter(context);
+                WizardNavigation navigation = mock(WizardNavigation.class);
+                when(navigation.getSteps()).thenReturn(List.of(step));
+                when(navigation.currentStep()).thenReturn(step);
+                when(navigation.getContext()).thenReturn(context);
+                holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                holder[0].setModal(false);
+                holder[0].setSize(360, 420);
+                holder[0].setVisible(true);
+            });
+            assertEventually(() -> {
+                JLabel label = findLabel(holder[0], key);
+                assertNotNull(label);
+                assertTrue(label.getWidth() >= label.getPreferredSize().width, "the long key must not be clipped");
+                JScrollPane scroll = find(holder[0], JScrollPane.class);
+                assertTrue(scroll.getHorizontalScrollBar().isVisible(), "the long key must remain scrollable");
+                scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
+                Component field = label.getParent().getComponent(
+                        java.util.Arrays.asList(label.getParent().getComponents()).indexOf(label) + 1);
+                assertTrue(field instanceof JTextField);
+                int rightEdge = SwingUtilities.convertPoint(field, field.getWidth(), 0, scroll.getViewport()).x;
+                assertTrue(rightEdge <= scroll.getViewport().getWidth(), "scrolling must reveal the input");
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+            });
+        }
+    }
+
+    @Test
+    void sqliteDatabaseFieldsFollowTheWindowWidth() throws Exception {
+        NodeSetupWizardDialog[] holder = new NodeSetupWizardDialog[1];
+        int[] widths = new int[3];
+        int[] inputX = {-1};
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0] = new NodeSetupWizardDialog(null, null);
+                holder[0].setModal(false);
+                holder[0].setVisible(true);
+                findButton(holder[0], "Next").doClick();
+                findButton(holder[0], "Next").doClick();
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                assertNotNull(jdbc);
+                javax.swing.JComboBox<?> path = (javax.swing.JComboBox<?>) jdbc.getPathFieldComponent();
+                path.getEditor().setItem("./database/SQLite/a-very-long-database-path-that-must-not-expand-the-wizard");
+            });
+            List<Dimension> sizes = List.of(new Dimension(780, 640),
+                    new Dimension(400, 420), new Dimension(360, 420));
+            for (int i = 0; i < sizes.size(); i++) {
+                Dimension size = sizes.get(i);
+                int index = i;
+                SwingUtilities.invokeAndWait(() -> {
+                    holder[0].setSize(size);
+                    holder[0].validate();
+                });
+                assertEventually(() -> {
+                    NodeSetupWizardDialog dialog = holder[0];
+                    JScrollPane scroll = find(dialog, JScrollPane.class);
+                    JdbcConfigurationPanel jdbc = find(dialog, JdbcConfigurationPanel.class);
+                    assertNotNull(scroll);
+                    assertNotNull(jdbc);
+                    assertHeaderGap(dialog);
+                    assertTrue(!scroll.getHorizontalScrollBar().isVisible(), "database fields must fit at " + size);
+                    for (JComponent field : List.of(jdbc.getEngineComboComponent(), jdbc.getPathFieldComponent(),
+                            jdbc.getDbFileComboComponent(), previewScroll(jdbc))) {
+                        Rectangle bounds = SwingUtilities.convertRectangle(
+                                field.getParent(), field.getBounds(), scroll.getViewport().getView());
+                        assertTrue(field.getWidth() >= 80, "field must remain usable");
+                        assertTrue(bounds.x + bounds.width <= scroll.getViewport().getExtentSize().width,
+                                "field must not extend past the viewport: " + field.getClass() + " " + bounds
+                                        + ", field min " + field.getMinimumSize() + ", panel " + jdbc.getSize()
+                                        + ", viewport " + scroll.getViewport().getExtentSize());
+                    }
+                    Rectangle first = SwingUtilities.convertRectangle(jdbc.getEngineComboComponent().getParent(),
+                            jdbc.getEngineComboComponent().getBounds(), jdbc);
+                    for (JComponent field : List.of(jdbc.getPathFieldComponent(), jdbc.getDbFileComboComponent())) {
+                        Rectangle bounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(), jdbc);
+                        assertEquals(first.x, bounds.x, "SQLite inputs must share their left edge");
+                        assertEquals(first.x + first.width, bounds.x + bounds.width,
+                                "SQLite inputs must share their right edge");
+                    }
+                    if (inputX[0] >= 0) {
+                        assertEquals(inputX[0], first.x, "SQLite labels must not move on resize");
+                    }
+                    for (String label : List.of("Engine", "Path", "DB file", "JDBC URL")) {
+                        assertNotNull(findLabel(jdbc, label), "missing colon-free SQLite label " + label);
+                    }
+                    for (String key : List.of("Engine", "Path", "DB file")) {
+                        HelpButton help = findHelp(jdbc, key);
+                        assertNotNull(help, key);
+                        assertTrue(help.isShowing(), "SQLite help must be visible: " + key);
+                    }
+                    JEditorPane description = findText(dialog, "SQLite is a file-based database engine");
+                    assertNotNull(description);
+                    assertTextFits(scroll, description);
+                    javax.swing.JComboBox<?> path = (javax.swing.JComboBox<?>) jdbc.getPathFieldComponent();
+                    assertEquals("./database/SQLite/a-very-long-database-path-that-must-not-expand-the-wizard",
+                            path.getEditor().getItem());
+                    assertTrue(((JTextField) path.getEditor().getEditorComponent()).isEditable());
+                    widths[index] = jdbc.getPathFieldComponent().getWidth();
+                    inputX[0] = first.x;
+                });
+            }
+            assertTrue(widths[1] < widths[0], "the fields must shrink with the window");
+            assertTrue(widths[2] < widths[1], "the fields must keep shrinking at the minimum width");
+        } finally {
+            if (holder[0] != null) {
+                SwingUtilities.invokeAndWait(holder[0]::dispose);
+            }
+        }
+    }
+
+    @Test
+    void serverDatabaseFieldsFitNarrowWizard() throws Exception {
+        for (DatabaseEngine engine : List.of(DatabaseEngine.MARIADB, DatabaseEngine.POSTGRESQL)) {
+            SetupWizardDialog[] holder = new SetupWizardDialog[1];
+            try {
+                SwingUtilities.invokeAndWait(() -> {
+                    WizardContext context = new WizardContext();
+                    context.setEngine(engine);
+                    DatabaseConnectionStep step = new DatabaseConnectionStep();
+                    step.onEnter(context);
+                    WizardNavigation navigation = mock(WizardNavigation.class);
+                    when(navigation.getSteps()).thenReturn(List.of(step));
+                    when(navigation.currentStep()).thenReturn(step);
+                    when(navigation.getContext()).thenReturn(context);
+                    holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                    holder[0].setModal(false);
+                    holder[0].setSize(360, 420);
+                    holder[0].setVisible(true);
+                    JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                    ((JTextField) jdbc.getHostField()).setText("a-very-long-hostname-for-testing-field-sizing.example");
+                });
+                assertEventually(() -> {
+                    SetupWizardDialog dialog = holder[0];
+                    JScrollPane scroll = find(dialog, JScrollPane.class);
+                    JdbcConfigurationPanel jdbc = find(dialog, JdbcConfigurationPanel.class);
+                    assertTrue(!scroll.getHorizontalScrollBar().isVisible(), engine + " must fit horizontally");
+                    Rectangle first = SwingUtilities.convertRectangle(jdbc.getEngineComboComponent().getParent(),
+                            jdbc.getEngineComboComponent().getBounds(), jdbc);
+                    for (JComponent field : List.of(jdbc.getEngineComboComponent(), jdbc.getHostField(),
+                            jdbc.getPortField(), jdbc.getDatabaseField(), jdbc.getSuffixField(),
+                            jdbc.getUserEditComponent(), jdbc.getPassField(), previewScroll(jdbc))) {
+                        Rectangle bounds = SwingUtilities.convertRectangle(
+                                field.getParent(), field.getBounds(), scroll.getViewport().getView());
+                        assertTrue(field.getWidth() >= 80, "field must remain usable: " + field.getClass());
+                        assertTrue(bounds.x + bounds.width <= scroll.getViewport().getExtentSize().width,
+                                engine + " field must fit: " + bounds);
+                        if (field != previewScroll(jdbc)) {
+                            Rectangle rowBounds = SwingUtilities.convertRectangle(field.getParent(), field.getBounds(), jdbc);
+                            assertEquals(first.x, rowBounds.x, engine + " inputs must share their left edge");
+                            assertEquals(first.x + first.width, rowBounds.x + rowBounds.width,
+                                    engine + " inputs must share their right edge");
+                        }
+                    }
+                    for (String key : List.of("Engine", "Database", "Host", "Port", "Suffix", "Username", "Password")) {
+                        assertNotNull(findLabel(jdbc, key), "missing colon-free server label " + key);
+                        HelpButton help = findHelp(jdbc, key);
+                        assertNotNull(help, key);
+                        assertTrue(help.isShowing(), "server help must be visible: " + key);
+                    }
+                    assertEquals("a-very-long-hostname-for-testing-field-sizing.example",
+                            ((JTextField) jdbc.getHostField()).getText());
+                });
+            } finally {
+                if (holder[0] != null) {
+                    SwingUtilities.invokeAndWait(holder[0]::dispose);
+                }
+            }
+        }
+    }
+
+    @Test
+    void jdbcUrlPreviewScrollsOnlyWhenItDoesNotFit() throws Exception {
+        NodeSetupWizardDialog[] holder = new NodeSetupWizardDialog[1];
+        String path = "./database/SQLite/a-very-long-database-path-that-must-not-expand-the-wizard";
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0] = new NodeSetupWizardDialog(null, null);
+                holder[0].setModal(false);
+                holder[0].setVisible(true);
+                findButton(holder[0], "Next").doClick();
+                findButton(holder[0], "Next").doClick();
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                ((javax.swing.JComboBox<?>) jdbc.getPathFieldComponent()).getEditor().setItem(path);
+                holder[0].setSize(360, 640);
+                holder[0].validate();
+                jdbc.scrollRectToVisible(jdbc.getPreviewField().getBounds());
+            });
+            assertEventually(() -> {
+                assertTrue(holder[0].getMinimumSize().width <= 360, "the wizard must be narrower than before");
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                JTextField preview = (JTextField) jdbc.getPreviewField();
+                JScrollPane previewScroll = previewScroll(jdbc);
+                JScrollBar bar = previewBar(jdbc);
+                JLabel label = find(preview.getParent(), JLabel.class);
+                assertNotNull(bar, "the preview must provide its own scrollbar");
+                assertNotNull(label, "the label must be part of the scrollable row");
+                assertEquals("JDBC URL", label.getText());
+                assertEquals(label.getY() + label.getBaseline(label.getWidth(), label.getHeight()),
+                        preview.getY() + preview.getBaseline(preview.getWidth(), preview.getHeight()),
+                        "the label and URL must share a text baseline");
+                assertTrue(bar.isVisible(), "a long URL must be scrollable");
+                assertTrue(previewScroll.getViewport().getHeight() >= preview.getPreferredSize().height,
+                        "the complete text row must remain visible above the scrollbar");
+                assertEquals(jdbc.getJdbcUrl(), preview.getText());
+                assertTrue(preview.getText().contains(path));
+                assertTrue(!preview.isEditable() && preview.isFocusable());
+                preview.selectAll();
+                assertEquals(preview.getText(), preview.getSelectedText());
+                assertTrue(bar.getHeight() > 0, "the scrollbar must have a usable height");
+                assertEquals(previewScroll.getWidth(), bar.getWidth(), "the scrollbar must span the entire row");
+                Component view = find(holder[0], JScrollPane.class).getViewport().getView();
+                for (Component child = bar; child != view; child = child.getParent()) {
+                    assertTrue(child.getY() + child.getHeight() <= child.getParent().getHeight(),
+                            "the scrollbar must not be clipped");
+                }
+                bar.setValue(0);
+                assertEquals(0, previewScroll.getViewport().getViewPosition().x);
+                bar.setValue(bar.getMaximum());
+                assertTrue(previewScroll.getViewport().getViewPosition().x > 0,
+                        "the scrollbar must move the entire row");
+                assertTrue(SwingUtilities.convertPoint(label, 0, 0, previewScroll.getViewport()).x < 0,
+                        "the label must scroll with the URL");
+                try {
+                    Rectangle2D end = preview.modelToView2D(preview.getDocument().getLength());
+                    int endX = SwingUtilities.convertPoint(preview, (int) end.getX(), 0,
+                            previewScroll.getViewport()).x;
+                    assertTrue(endX >= 0 && endX <= previewScroll.getViewport().getWidth(),
+                            "scrolling must reveal the end of the URL");
+                } catch (javax.swing.text.BadLocationException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                ((javax.swing.JComboBox<?>) jdbc.getPathFieldComponent()).getEditor().setItem("./a");
+            });
+            assertEventually(() -> {
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                assertTrue(!previewBar(jdbc).isVisible(),
+                        "the scrollbar must disappear when the URL is shortened");
+                JTextField preview = (JTextField) jdbc.getPreviewField();
+                JLabel label = find(preview.getParent(), JLabel.class);
+                assertEquals(label.getY() + label.getBaseline(label.getWidth(), label.getHeight()),
+                        preview.getY() + preview.getBaseline(preview.getWidth(), preview.getHeight()),
+                        "the label and URL must remain aligned without a scrollbar");
+                assertEquals(0, previewScroll(jdbc).getViewport().getViewPosition().x);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                ((javax.swing.JComboBox<?>) jdbc.getPathFieldComponent()).getEditor().setItem(path);
+            });
+            assertEventually(() -> {
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                assertTrue(previewBar(jdbc).isVisible(),
+                        "the scrollbar must return when the URL grows");
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                holder[0].setSize(1200, 640);
+                holder[0].validate();
+            });
+            assertEventually(() -> {
+                JdbcConfigurationPanel jdbc = find(holder[0], JdbcConfigurationPanel.class);
+                JTextField preview = (JTextField) jdbc.getPreviewField();
+                JScrollBar bar = previewBar(jdbc);
+                assertNotNull(bar);
+                assertTrue(!bar.isVisible(), "the scrollbar must disappear when the URL fits");
+                assertEquals(jdbc.getJdbcUrl(), preview.getText());
+            });
+        } finally {
+            if (holder[0] != null) {
+                SwingUtilities.invokeAndWait(holder[0]::dispose);
+            }
+        }
+    }
+
+    private static JScrollPane previewScroll(JdbcConfigurationPanel jdbc) {
+        return (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, jdbc.getPreviewField());
+    }
+
+    private static JScrollBar previewBar(JdbcConfigurationPanel jdbc) {
+        return overflowBar(previewScroll(jdbc));
+    }
+
+    private static JScrollBar overflowBar(JScrollPane scroll) {
+        for (Component component : scroll.getParent().getComponents()) {
+            if (component instanceof JScrollBar bar) {
+                return bar;
+            }
+        }
+        throw new AssertionError("The preview scrollbar is missing");
+    }
+
+    private static void assertHeaderGap(Container dialog) {
+        for (Component component : allComponents(dialog)) {
+            if (component instanceof JLabel label && label.getText() != null
+                    && label.getText().startsWith("Step ")) {
+                JLabel icon = (JLabel) label.getParent().getComponent(0);
+                assertNotNull(icon.getIcon());
+                assertTrue(label.getX() - icon.getX() - icon.getIcon().getIconWidth() >= 8,
+                        "the step icon and text must be separated");
+                if (dialog instanceof javax.swing.JDialog window) {
+                    Rectangle bounds = SwingUtilities.convertRectangle(
+                            label.getParent(), label.getBounds(), window.getContentPane());
+                    assertTrue(bounds.x + bounds.width <= window.getContentPane().getWidth(),
+                            "the step indicator must fit in the window");
+                }
+                return;
+            }
+        }
+        throw new AssertionError("step indicator not found");
+    }
+
+    private static void assertDatabaseSelectionFits(NodeSetupWizardDialog dialog, String engine, Dimension size) {
+        JScrollPane scroll = find(dialog, JScrollPane.class);
+        assertNotNull(scroll);
+        assertTrue(!scroll.getHorizontalScrollBar().isVisible(), engine + " must fit horizontally at " + size);
+        for (String text : List.of("Select the database engine", "Description", "Setup required", "Best for")) {
+            JEditorPane heading = findText(dialog, text);
+            assertNotNull(heading, text);
+            assertTextFits(scroll, heading);
+        }
+        int bodyCount = 0;
+        for (Component component : allComponents(dialog)) {
+            if (component instanceof JEditorPane pane && pane.getDocument().getLength() > 80) {
+                assertTextFits(scroll, pane);
+                if (size.width == 1000) {
+                    assertTrue(pane.getWidth() > WizardTexts.STEP_WRAP_WIDTH,
+                            "text must expand when more width is available");
+                }
+                if (size.width <= 400) {
+                    try {
+                        assertTrue(pane.modelToView2D(pane.getDocument().getLength() - 1).getY() > 0,
+                                "long text must wrap to multiple lines");
+                    } catch (javax.swing.text.BadLocationException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                bodyCount++;
+            }
+        }
+        assertEquals(3, bodyCount);
+        if (size.height == 420) {
+            assertTrue(scroll.getVerticalScrollBar().isVisible(), "long content must remain scrollable");
+        }
+    }
+
+    private static void assertTextFits(JScrollPane scroll, JEditorPane pane) {
+        Component view = scroll.getViewport().getView();
+        Rectangle bounds = SwingUtilities.convertRectangle(pane.getParent(), pane.getBounds(), view);
+        assertTrue(bounds.x >= 0 && bounds.x + bounds.width <= scroll.getViewport().getExtentSize().width,
+                "text must fit viewport horizontally: " + bounds);
+        assertTrue(bounds.y + bounds.height <= view.getHeight(), "text must fit inside the scrollable view");
+        for (Component child = pane; child != view; child = child.getParent()) {
+            assertTrue(child.getY() + child.getHeight() <= child.getParent().getHeight(),
+                    "text must not be clipped by an ancestor: " + child.getParent().getClass());
+        }
+        try {
+            Rectangle2D last = pane.modelToView2D(pane.getDocument().getLength() - 1);
+            assertNotNull(last);
+            assertTrue(last.getMaxY() <= pane.getHeight(),
+                    "wrapped text must fit vertically: " + last + " in " + pane.getSize() + ": " + pane.getText());
+        } catch (javax.swing.text.BadLocationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void assertEventually(Runnable assertion) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+        while (true) {
+            try {
+                SwingUtilities.invokeAndWait(assertion);
+                return;
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                if (!(e.getCause() instanceof AssertionError) || System.nanoTime() >= deadline) {
+                    throw e;
+                }
+                Thread.sleep(25);
+            }
+        }
+    }
+
+    private static List<Component> allComponents(Container root) {
+        java.util.ArrayList<Component> result = new java.util.ArrayList<>();
+        for (Component child : root.getComponents()) {
+            result.add(child);
+            if (child instanceof Container container) {
+                result.addAll(allComponents(container));
+            }
+        }
+        return result;
+    }
+
+    private static JEditorPane findText(Container root, String text) {
+        for (Component component : allComponents(root)) {
+            if (component instanceof JEditorPane pane && pane.getText().contains(text)) {
+                return pane;
+            }
+        }
+        return null;
+    }
+
+    private static JLabel findLabel(Container root, String text) {
+        return allComponents(root).stream().filter(JLabel.class::isInstance)
+                .map(JLabel.class::cast).filter(label -> text.equals(label.getText())).findFirst().orElse(null);
+    }
+
+    private static JLabel findLabelStartingWith(Container root, String text) {
+        return allComponents(root).stream().filter(JLabel.class::isInstance)
+                .map(JLabel.class::cast)
+                .filter(label -> label.getText() != null && label.getText().startsWith(text)).findFirst().orElse(null);
+    }
+
+    private static JButton findButton(Container root, String text) {
+        for (Component component : allComponents(root)) {
+            if (component instanceof JButton button && text.equals(button.getText())) {
+                return button;
+            }
+        }
+        throw new AssertionError("button not found: " + text);
+    }
+
+    private static HelpButton findHelp(Container root, String key) {
+        for (Component component : allComponents(root)) {
+            if (component instanceof HelpButton button
+                    && ("Information about " + key).equals(button.getToolTipText())) {
+                return button;
+            }
+        }
+        return null;
+    }
+
+    private static int[] paintedHorizontalEdges(java.awt.image.BufferedImage image, Rectangle bounds) {
+        int y = bounds.y + bounds.height / 2;
+        int background = image.getRGB(bounds.x + bounds.width / 2, y);
+        int left = bounds.x;
+        while (left < bounds.x + 12 && image.getRGB(left, y) != background) {
+            left++;
+        }
+        int right = bounds.x + bounds.width - 1;
+        while (right > bounds.x + bounds.width - 12 && image.getRGB(right, y) != background) {
+            right--;
+        }
+        return new int[]{left, right};
+    }
+
+    private static JRadioButton findRadio(Container root, String text) {
+        for (Component component : allComponents(root)) {
+            if (component instanceof JRadioButton radio && text.equals(radio.getText())) {
+                return radio;
+            }
+        }
+        throw new AssertionError("radio not found: " + text);
+    }
+
+    private static <T extends JComponent> T find(Container root, Class<T> type) {
+        for (Component component : root.getComponents()) {
+            if (type.isInstance(component)) {
+                return type.cast(component);
+            }
+            if (component instanceof Container child) {
+                T found = find(child, type);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+}

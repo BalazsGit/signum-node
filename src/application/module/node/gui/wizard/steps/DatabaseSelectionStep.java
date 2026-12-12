@@ -10,7 +10,6 @@ import application.utils.gui.GuiFontManager;
 import jiconfont.icons.font_awesome.FontAwesome;
 
 import javax.swing.BorderFactory;
-import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -41,25 +40,32 @@ public class DatabaseSelectionStep implements WizardStep {
      * <b>top-anchored</b> (the same structure as the other steps). The dialog
      * stretches every step panel to the full available height — without this
      * the extra space would be handed to the stretchable text panes, opening
-     * visible blank gaps between the rows.
+     * visible blank gaps between the rows. A zero preferred width lets the
+     * outer scroll pane size the content to its viewport.
      */
-    private final JPanel panel = new JPanel(new BorderLayout());
+    private final JPanel panel = new JPanel(new BorderLayout()) {
+        @Override
+        public java.awt.Dimension getPreferredSize() {
+            java.awt.Dimension size = super.getPreferredSize();
+            return new java.awt.Dimension(0, size.height);
+        }
+    };
     private final ButtonGroup group = new ButtonGroup();
     private final Map<DatabaseEngine, JRadioButton> buttons = new LinkedHashMap<>();
 
     private final JLabel logoLabel = new JLabel();
-    private final javax.swing.JEditorPane engineNameLabel = WizardTexts.heading("");
+    private final javax.swing.JEditorPane engineNameLabel = WizardTexts.responsiveHeading("");
     // The details section keywords (headings, KEYWORD_FONT_SCALE bigger) and the
     // section body texts (default font, HTML-wrapped) as separate selectable
     // text panes — Swing's HTML font sizes cannot express a proportional 120%
     // step on one combined label, and every display text of the wizard must
     // stay selectable.
-    private final javax.swing.JEditorPane descriptionKey = WizardTexts.heading("Description");
-    private final javax.swing.JEditorPane setupKey = WizardTexts.heading("Setup required");
-    private final javax.swing.JEditorPane usageKey = WizardTexts.heading("Best for");
-    private final javax.swing.JEditorPane descriptionText = WizardTexts.info("");
-    private final javax.swing.JEditorPane setupText = WizardTexts.info("");
-    private final javax.swing.JEditorPane usageText = WizardTexts.info("");
+    private final javax.swing.JEditorPane descriptionKey = WizardTexts.responsiveHeading("Description");
+    private final javax.swing.JEditorPane setupKey = WizardTexts.responsiveHeading("Setup required");
+    private final javax.swing.JEditorPane usageKey = WizardTexts.responsiveHeading("Best for");
+    private final javax.swing.JEditorPane descriptionText = WizardTexts.responsiveInfo("");
+    private final javax.swing.JEditorPane setupText = WizardTexts.responsiveInfo("");
+    private final javax.swing.JEditorPane usageText = WizardTexts.responsiveInfo("");
     private DatabaseEngine shownEngine = null;
 
     /** Live navigation context (bound by the controller; null in standalone use). */
@@ -81,26 +87,20 @@ public class DatabaseSelectionStep implements WizardStep {
         content.setOpaque(false);
         content.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
 
-        JPanel top = new JPanel();
-        top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+        JPanel top = new JPanel(new net.miginfocom.swing.MigLayout("fillx, wrap, insets 0", "[grow]"));
         top.setOpaque(false);
 
-        javax.swing.JEditorPane title = WizardTexts.heading("Select the database engine for this node");
-        title.setAlignmentX(0f);
-        top.add(title);
+        javax.swing.JEditorPane title = WizardTexts.responsiveHeading("Select the database engine for this node");
+        title.setMinimumSize(new java.awt.Dimension(0, 0));
+        top.add(title, "growx");
 
         // A normal empty line between the title and the engine selection.
         javax.swing.JEditorPane blankLine = WizardTexts.info("");
-        blankLine.setAlignmentX(0f);
+        blankLine.setMinimumSize(new java.awt.Dimension(0, 0));
         top.add(blankLine);
 
         for (DatabaseEngine engine : DatabaseEngine.values()) {
             JRadioButton button = new JRadioButton(engine.getDisplayName());
-            // BoxLayout alignment: the Swing default (alignmentX = 0.5f) would
-            // CENTER each button in the panel, so the radio group "wanders"
-            // left/right as the selected (wider) entry changes. Pinning every
-            // radio to the left edge keeps the group in a fixed position.
-            button.setAlignmentX(0f);
             if (engine == DatabaseEngine.SQLITE) {
                 button.setSelected(true);
             }
@@ -117,39 +117,27 @@ public class DatabaseSelectionStep implements WizardStep {
 
         // Header: the (bigger) official engine logo with the engine name BELOW it
         // (stacked vertically — the name must not sit on the icon's row).
-        JPanel header = new JPanel();
-        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+        JPanel header = new JPanel(new net.miginfocom.swing.MigLayout("wrap, insets 0", "[grow]"));
         header.setOpaque(false);
         GuiFontManager.applyDefaultFont(logoLabel);
-        logoLabel.setAlignmentX(0f);
-        engineNameLabel.setAlignmentX(0f);
+        engineNameLabel.setMinimumSize(new java.awt.Dimension(0, 0));
         header.add(logoLabel);
         header.add(javax.swing.Box.createVerticalStrut(4));
-        header.add(engineNameLabel);
+        header.add(engineNameLabel, "growx");
         // A normal empty line below the engine name (before the section keywords).
         javax.swing.JEditorPane nameGap = WizardTexts.info("");
-        nameGap.setAlignmentX(0f);
+        nameGap.setMinimumSize(new java.awt.Dimension(0, 0));
         header.add(nameGap);
         details.add(header, BorderLayout.NORTH);
 
         // Body: one section per property (keyword heading + wrapped text).
-        JPanel detailsBody = new JPanel();
-        detailsBody.setLayout(new BoxLayout(detailsBody, BoxLayout.Y_AXIS));
+        JPanel detailsBody = new JPanel(
+                new net.miginfocom.swing.MigLayout("fillx, wrap, insets 0, gap 4", "[grow]"));
         detailsBody.setOpaque(false);
-        for (javax.swing.JEditorPane key : new javax.swing.JEditorPane[] { descriptionKey, setupKey, usageKey }) {
-            key.setAlignmentX(0f);
+        for (javax.swing.JEditorPane pane : new javax.swing.JEditorPane[] { descriptionKey, descriptionText, setupKey, setupText, usageKey, usageText }) {
+            pane.setMinimumSize(new java.awt.Dimension(0, 0));
+            detailsBody.add(pane, "growx");
         }
-        for (javax.swing.JEditorPane body : new javax.swing.JEditorPane[] { descriptionText, setupText, usageText }) {
-            body.setAlignmentX(0f);
-        }
-        detailsBody.add(descriptionKey);
-        detailsBody.add(descriptionText);
-        detailsBody.add(javax.swing.Box.createVerticalStrut(4));
-        detailsBody.add(setupKey);
-        detailsBody.add(setupText);
-        detailsBody.add(javax.swing.Box.createVerticalStrut(4));
-        detailsBody.add(usageKey);
-        detailsBody.add(usageText);
         details.add(detailsBody, BorderLayout.CENTER);
         // The "Engine details" box spans the full content width (stable across
         // engine selections). The database source (a dedicated URL vs. a linked

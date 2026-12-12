@@ -104,11 +104,14 @@ public class NodeConfigurationStep implements WizardStep {
             Props.P2P_PORT.getName(),
             Props.API_WEBSOCKET_PORT.getName(),
             Props.NETWORK_PARAMETERS.getName());
-    private static final int ROW_LABEL_WIDTH = 170;
-
     // The dialog stretches every step panel to the full available height —
     // NORTH keeps the content top-anchored (the same pattern as the other steps).
-    private final JPanel panel = new JPanel(new BorderLayout());
+    private final JPanel panel = new JPanel(new BorderLayout()) {
+        @Override
+        public Dimension getPreferredSize() {
+            return new Dimension(super.getMinimumSize().width, super.getPreferredSize().height);
+        }
+    };
     private final JPanel content = new JPanel();
     // Port values have no predefined choice catalog, so they use plain
     // editable inputs rather than editable dropdowns.
@@ -159,17 +162,20 @@ public class NodeConfigurationStep implements WizardStep {
 
         // The step title (bold 1.2× keyword style, selectable like every other
         // display text of the wizard) + a normal empty line + the description.
-        JEditorPane title = WizardTexts.heading("Node Profile configuration");
+        JEditorPane title = WizardTexts.responsiveHeading("Node Profile configuration");
         title.setAlignmentX(0f);
+        title.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(title);
         JEditorPane blankLine = WizardTexts.info("");
         blankLine.setAlignmentX(0f);
+        blankLine.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(blankLine);
-        JEditorPane info = WizardTexts.info(
+        JEditorPane info = WizardTexts.responsiveInfo(
                 "This is the node profile being created — the network and the database were decided in the previous steps.<br>"
                         + "The ports are pre-filled with their defaults; change them only when you need different ones.<br>"
                         + "The gear icon opens the full profile editor (all categories, with search) for everything else.");
         info.setAlignmentX(0f);
+        info.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(info);
         content.add(Box.createVerticalStrut(8));
 
@@ -334,7 +340,7 @@ public class NodeConfigurationStep implements WizardStep {
             configurationRows.removeAll();
             additionalSettingFields.clear();
             int row = addSectionHeading("Database", 0);
-            row = addConfigurationRow("Database URL:", dbUrlInputPanel, Props.DB_URL.getName(),
+            row = addConfigurationRow("Database URL", dbUrlInputPanel, Props.DB_URL.getName(),
                     Props.DB_URL.getDefaultValue(), "Database URL", row);
             row = addSectionHeading("Ports", row);
             row = addConfigurationRow("API port", portInputPanels.get(Props.API_PORT.getName()),
@@ -359,7 +365,7 @@ public class NodeConfigurationStep implements WizardStep {
                 additionalSettingFields.put(key, input);
                 Prop<?> prop = PROPERTIES_BY_NAME.get(key);
                 Object defaultValue = prop == null ? null : prop.getDefaultValue();
-                row = addConfigurationRow(key + ":", input, key, defaultValue, key, row);
+                row = addConfigurationRow(key, input, key, defaultValue, key, row);
             }
 
             GridBagConstraints advanced = new GridBagConstraints();
@@ -378,7 +384,7 @@ public class NodeConfigurationStep implements WizardStep {
     }
 
     private int addSectionHeading(String title, int row) {
-        JEditorPane heading = WizardTexts.heading(title);
+        JEditorPane heading = WizardTexts.responsiveHeading(title);
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = 0;
         c.gridy = row;
@@ -395,11 +401,10 @@ public class NodeConfigurationStep implements WizardStep {
             Object defaultValue, String helpLabel, int row) {
         JLabel label = new JLabel(labelText);
         label.setToolTipText(propertyName);
-        label.setPreferredSize(new Dimension(ROW_LABEL_WIDTH, 24));
         GuiFontManager.applyDefaultFont(label);
         GridBagConstraints c = new GridBagConstraints();
         c.gridy = row;
-        c.insets = new Insets(2, 0, 2, 6);
+        c.insets = new Insets(2, 0, 2, GuiConstants.KEY_VALUE_GAP);
         c.anchor = GridBagConstraints.WEST;
         configurationRows.add(label, c);
 

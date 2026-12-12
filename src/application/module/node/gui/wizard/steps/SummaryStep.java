@@ -43,6 +43,8 @@ public class SummaryStep implements WizardStep {
         panel.setOpaque(false);
 
         javax.swing.JEditorPane title = WizardTexts.heading("Summary — review before creating the profile");
+        title.setAlignmentX(0f);
+        title.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         panel.add(title);
 
         text.setEditable(false);
@@ -53,6 +55,7 @@ public class SummaryStep implements WizardStep {
         panel.add(scroll);
 
         conflictLabel.setAlignmentX(0f);
+        conflictLabel.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         panel.add(conflictLabel);
         panel.add(startNow);
     }
