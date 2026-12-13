@@ -785,6 +785,9 @@ public class NodeConfigurationStep implements WizardStep {
                     : unsaved ? GuiColors.getUnsaved() : GuiColors.getSaved();
             editor.setForeground(color);
             editor.setFont(editor.getFont().deriveFont(style));
+            // The key label shares the row's state color (the logging-profile
+            // panels' label/value pattern) — same state, same call site.
+            row.label().setForeground(color);
             if (editor instanceof JComboBox<?> combo && combo.isEditable()) {
                 Component text = combo.getEditor().getEditorComponent();
                 text.setForeground(color);

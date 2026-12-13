@@ -1837,6 +1837,9 @@ public class JdbcConfigurationPanel extends RowTablePanel {
             boolean dirty = state == ValueState.UNSAVED;
             String base = label.getText().replace(" *", "");
             label.setText(base + (dirty ? " *" : ""));
+            // The key label shares the row's state color (the logging-profile
+            // panels' label/value pattern) — same state, same call site.
+            label.setForeground(color);
         }
     }
 

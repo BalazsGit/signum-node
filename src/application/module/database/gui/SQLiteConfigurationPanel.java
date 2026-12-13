@@ -939,6 +939,15 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         String tooltip = buildValueTooltip(key, current, defaultValue, status);
         comp.setForeground(color);
         comp.setToolTipText(tooltip);
+        // The key label shares the row's state color (the logging-profile
+        // panels' label/value pattern) — same state, same call site. The
+        // database-file row (CFG_URL) is multi-valued and keeps per-item colors.
+        for (PropertyRow row : allPropertyRows) {
+            if (key.equals(row.propertyKey) && row.label != null) {
+                row.label.setForeground(color);
+                break;
+            }
+        }
         if (comp instanceof JComboBox<?> combo && combo.isEditable()
                 && combo.getEditor().getEditorComponent() instanceof JComponent editor) {
             editor.setForeground(color);

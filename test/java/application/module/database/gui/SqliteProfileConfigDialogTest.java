@@ -106,9 +106,13 @@ class SqliteProfileConfigDialogTest {
                 JLabel journalLabel = (JLabel) ((JPanel) rows.getComponent(0)).getComponent(0);
                 assertTrue(journalLabel.getText().endsWith(" *"),
                         "the unsaved row label carries the asterisk, was: " + journalLabel.getText());
+                assertEquals(GuiColors.getUnsaved(), journalLabel.getForeground(),
+                        "the unsaved journal label shares the row's unsaved state color");
                 JLabel cacheLabel = (JLabel) ((JPanel) rows.getComponent(1)).getComponent(0);
                 assertTrue(cacheLabel.getText().endsWith(" *"),
                         "the unsaved row label carries the asterisk, was: " + cacheLabel.getText());
+                assertEquals(GuiColors.getUnsaved(), cacheLabel.getForeground(),
+                        "the unsaved cache label shares the row's unsaved state color");
             } finally {
                 dialog.dispose();
             }

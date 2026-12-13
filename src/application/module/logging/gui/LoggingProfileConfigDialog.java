@@ -539,6 +539,9 @@ public final class LoggingProfileConfigDialog {
         String tooltip = valueTooltip(key, current);
         combo.setToolTipText(tooltip);
         Color color = status == ValueStatus.SAVED ? GuiColors.getSaved() : GuiColors.getUnsaved();
+        // The key label shares the row's state color (the logging-profile
+        // panels' label/value pattern) — same state, same call site.
+        label.setForeground(color);
         // The shared flag-aware style hook — the SAME rule the dropdown renderer
         // uses, so the collapsed value and the popup can never disagree.
         int style = ConfigurationUtils.valueStateStyle(
@@ -680,8 +683,8 @@ public final class LoggingProfileConfigDialog {
                 "Choose which value states to show. The states compare the current editor value "
                         + "with the value saved in the profile's file. A row whose value "
                         + "differs from the saved one carries a trailing asterisk (*) on its label; "
-                        + "the value itself is painted in the saved color while it matches the saved "
-                        + "baseline and in the normal text color while it does not.",
+                        + "the value and its key are painted in the saved color while the value "
+                        + "matches the saved baseline and in the normal text color while it does not.",
                 List.of(
                         new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
                                 "Differs from the value saved in the profile (or not saved yet) — "

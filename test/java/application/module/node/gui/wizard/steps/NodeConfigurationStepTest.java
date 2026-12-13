@@ -401,20 +401,27 @@ class NodeConfigurationStepTest {
                     button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Reset to Saved:"));
 
             assertEquals(java.awt.Font.BOLD | java.awt.Font.ITALIC, api.getFont().getStyle());
-            java.awt.Color labelColor = apiLabel.getForeground();
             assertEquals(GuiColors.getSaved(), api.getForeground());
+            assertEquals(GuiColors.getSaved(), apiLabel.getForeground(),
+                    "the saved row label shares the value's state color");
             assertFalse(save.isEnabled());
             api.setText("11111");
             p2p.setText("11112");
             assertEquals(GuiColors.getUnsaved(), api.getForeground());
-            assertEquals(labelColor, apiLabel.getForeground());
+            assertEquals(GuiColors.getUnsaved(), apiLabel.getForeground(),
+                    "the unsaved row label shares the value's state color");
+            assertTrue(apiLabel.getText().endsWith(" *"),
+                    "the unsaved row label carries the asterisk, was: " + apiLabel.getText());
             assertTrue(save.isEnabled());
             assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx));
             search.setSearchText("API port");
             assertFalse(p2pLabel.isVisible(), "the unmatched row is hidden");
             save.doClick();
             assertEquals(GuiColors.getSaved(), api.getForeground());
-            assertEquals(labelColor, apiLabel.getForeground());
+            assertEquals(GuiColors.getSaved(), apiLabel.getForeground(),
+                    "after saving, the row label shares the saved state color");
+            assertFalse(apiLabel.getText().endsWith(" *"),
+                    "the saved row label carries no asterisk, was: " + apiLabel.getText());
             assertFalse(save.isEnabled(), "hidden changes do not enable the visible-only save");
             assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx), "hidden edits remain unsaved");
             api.setText("11113");

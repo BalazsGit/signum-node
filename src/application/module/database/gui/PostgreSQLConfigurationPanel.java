@@ -1148,12 +1148,27 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         String applied = appliedProfileSettings.has(key) ? appliedProfileSettings.get(key).getAsString() : "";
 
-        if (!current.equals(saved))
-            comp.setForeground(GuiColors.getUnsaved());
+        boolean unsaved = !current.equals(saved);
+        Color color;
+        if (unsaved)
+            color = GuiColors.getUnsaved();
         else if (current.equals(applied))
-            comp.setForeground(GuiColors.getApplied());
+            color = GuiColors.getApplied();
         else
-            comp.setForeground(GuiColors.getSaved());
+            color = GuiColors.getSaved();
+        comp.setForeground(color);
+
+        // The key label shares the row's state color (the logging-profile
+        // panels' label/value pattern) — same state, same call site; the
+        // * marker signals an unsaved change only.
+        PropertyRow row = allPropertyRows.stream()
+                .filter(r -> key.equals(r.propertyKey))
+                .findFirst()
+                .orElse(null);
+        if (row != null && row.label != null) {
+            row.label.setForeground(color);
+            row.label.setText(unsaved ? row.labelText + " *" : row.labelText);
+        }
     }
 
     private void toggleConsole() {

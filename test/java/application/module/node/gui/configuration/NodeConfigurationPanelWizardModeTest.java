@@ -416,6 +416,8 @@ class NodeConfigurationPanelWizardModeTest {
                 JTextField editor = findTextField(apiPort.getEditor().getEditorComponent());
                 assertEquals(GuiColors.getUnsaved(), editor.getForeground(),
                         "typing updates the actual editor text color");
+                assertEquals(GuiColors.getUnsaved(), label.getForeground(),
+                        "typing updates the row label color to unsaved");
             } catch (Exception e) {
                 throw new AssertionError(e);
             }

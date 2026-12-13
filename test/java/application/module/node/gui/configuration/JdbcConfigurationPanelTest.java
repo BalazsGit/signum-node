@@ -79,6 +79,26 @@ class JdbcConfigurationPanelTest {
         return new JdbcConfigurationPanel("./conf", null, (panel, state) -> changes.add(state));
     }
 
+    private static JLabel findLabel(java.awt.Container root, String text) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof JLabel label
+                    && label.getText() != null && label.getText().startsWith(text)) {
+                return label;
+            }
+        }
+        if (root instanceof java.awt.Container) {
+            for (Component child : root.getComponents()) {
+                if (child instanceof java.awt.Container container) {
+                    JLabel found = findLabel(container, text);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private static JdbcConfigurationPanel buildPanel(Runnable onChange,
             List<JdbcConfigurationPanel.JdbcState> changes) {
         return new JdbcConfigurationPanel("./conf", onChange, (panel, state) -> changes.add(state));
@@ -96,6 +116,8 @@ class JdbcConfigurationPanelTest {
             JTextField host = (JTextField) panel.getHostField();
             assertEquals(GuiColors.getSaved(), host.getForeground());
             assertEquals("Status: Saved", host.getToolTipText());
+            assertEquals(GuiColors.getSaved(), findLabel(panel, "Host").getForeground(),
+                    "the host label shares the row's saved state color");
 
             @SuppressWarnings("unchecked")
             JComboBox<DatabaseConfigurationPanel.DatabaseEngine> engines =
@@ -110,6 +132,11 @@ class JdbcConfigurationPanelTest {
             panel.refreshColors();
             assertEquals(GuiColors.getUnsaved(), host.getForeground());
             assertEquals("Status: Unsaved", host.getToolTipText());
+            JLabel hostUnsavedLabel = findLabel(panel, "Host");
+            assertEquals(GuiColors.getUnsaved(), hostUnsavedLabel.getForeground(),
+                    "the host label shares the row's unsaved state color");
+            assertTrue(hostUnsavedLabel.getText().endsWith(" *"),
+                    "the unsaved host label carries the asterisk, was: " + hostUnsavedLabel.getText());
             host.setText("db.example");
             panel.refreshColors();
             assertEquals(GuiColors.getSaved(), host.getForeground());

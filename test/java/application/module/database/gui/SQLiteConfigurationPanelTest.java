@@ -654,6 +654,18 @@ class SQLiteConfigurationPanelTest {
                 "the saved cache-size baseline is saved-colored");
         assertEquals(GuiColors.getUnsaved(), cacheUnsavedColor.get(),
                 "the unsaved cache-size value is unsaved-colored");
+        // The edited rows' key labels share the unsaved state color.
+        AtomicReference<Color> journalLabelColor = new AtomicReference<>();
+        AtomicReference<Color> cacheLabelColor = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            Map<String, String> labels = rowLabels(panel);
+            journalLabelColor.set(findLabel(panel, labels.get(SQLiteProfile.CFG_JOURNAL_MODE)).getForeground());
+            cacheLabelColor.set(findLabel(panel, labels.get(SQLiteProfile.CFG_CACHE_SIZE)).getForeground());
+        });
+        assertEquals(GuiColors.getUnsaved(), journalLabelColor.get(),
+                "the edited journal-mode row label is unsaved-colored");
+        assertEquals(GuiColors.getUnsaved(), cacheLabelColor.get(),
+                "the edited cache-size row label is unsaved-colored");
     }
 
     @Test
@@ -1053,6 +1065,21 @@ class SQLiteConfigurationPanelTest {
             }
         }
         return labels;
+    }
+
+    private static javax.swing.JLabel findLabel(JComponent root, String text) {
+        for (java.awt.Component child : root.getComponents()) {
+            if (child instanceof javax.swing.JLabel label && text.equals(label.getText())) {
+                return label;
+            }
+            if (child instanceof JComponent container) {
+                javax.swing.JLabel found = findLabel(container, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static List<String> comboModelItems(JComboBox<?> combo) {

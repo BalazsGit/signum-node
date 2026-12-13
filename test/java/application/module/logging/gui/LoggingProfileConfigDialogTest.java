@@ -115,12 +115,16 @@ class LoggingProfileConfigDialogTest {
                 JLabel nodeLevelLabel = (JLabel) findRowByLabelPrefix(rows, "node.level").getComponent(0);
                 assertFalse(nodeLevelLabel.getText().endsWith(" *"),
                         "node.level matches the saved baseline → no asterisk, was: " + nodeLevelLabel.getText());
+                assertEquals(GuiColors.getSaved(), nodeLevelLabel.getForeground(),
+                        "the saved row label shares the value's saved state color");
                 // Editing the value flips the row to unsaved → the asterisk appears.
                 JComboBox<String> nodeLevelCombo = (JComboBox<String>) findRowByLabelPrefix(rows, "node.level").getComponent(1);
                 nodeLevelCombo.getEditor().setItem("WARN");
                 JLabel changedLabel = (JLabel) findRowByLabelPrefix(rows, "node.level").getComponent(0);
                 assertTrue(changedLabel.getText().endsWith(" *"),
                         "the edited row label carries the asterisk, was: " + changedLabel.getText());
+                assertEquals(GuiColors.getUnsaved(), changedLabel.getForeground(),
+                        "the unsaved row label shares the value's unsaved state color");
             } finally {
                 dialog.dispose();
             }

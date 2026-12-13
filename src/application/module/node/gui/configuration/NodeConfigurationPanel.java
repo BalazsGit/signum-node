@@ -5434,6 +5434,9 @@ public class NodeConfigurationPanel extends JPanel {
                 isDirty = !value.equals(savedValue);
             }
             row.label.setText(isDirty ? row.labelText + " *" : row.labelText);
+            // The key label shares the row's state color (the logging-profile
+            // panels' label/value pattern) — same state, same call site.
+            row.label.setForeground(color);
             // The label tooltip: the property key, the init value, the default
             // value, and the row's state — the same content the logging profile
             // panels' label tooltip shows (unsavedTooltip).

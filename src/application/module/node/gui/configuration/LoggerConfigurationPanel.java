@@ -1758,6 +1758,9 @@ public class LoggerConfigurationPanel extends JPanel {
         if (row != null && row.label != null) {
             boolean isDirty = isNewDynamic || isModified;
             row.label.setText(isDirty ? row.labelText + " *" : row.labelText);
+            // The key label shares the row's state color (the logging-profile
+            // panels' label/value pattern) — same state, same call site.
+            row.label.setForeground(color);
         }
     }
 

@@ -530,6 +530,9 @@ public final class SqliteProfileConfigDialog {
         String tooltip = valueTooltip(key, savedBaseline, current);
         valueComponent.setToolTipText(tooltip);
         Color color = status == ValueStatus.SAVED ? GuiColors.getSaved() : GuiColors.getUnsaved();
+        // The key label shares the row's state color (the logging-profile
+        // panels' label/value pattern) — same state, same call site.
+        label.setForeground(color);
         int style = Font.PLAIN;
         if (defaultValue != null && current != null && current.equals(defaultValue)) {
             style |= Font.ITALIC;
@@ -679,8 +682,8 @@ public final class SqliteProfileConfigDialog {
                 "Choose which value states to show. The states compare the current editor value "
                         + "with the value saved in the profile's profile.json. A row whose value "
                         + "differs from the saved one carries a trailing asterisk (*) on its label; "
-                        + "the value itself is painted in the saved color while it matches the saved "
-                        + "baseline and in the normal text color while it does not.",
+                        + "the value and its key are painted in the saved color while the value "
+                        + "matches the saved baseline and in the normal text color while it does not.",
                 List.of(
                         new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
                                 "Differs from the value saved in the profile (or not saved yet) — "
