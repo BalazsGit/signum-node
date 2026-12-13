@@ -6,6 +6,8 @@ import application.module.node.gui.wizard.WizardContext;
 import application.module.node.profile.Network;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.GuiColors;
+import application.utils.gui.SearchMatchPanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.junit.jupiter.api.BeforeAll;
@@ -97,6 +99,56 @@ class NodeConfigurationStepTest {
         });
     }
 
+    @Test
+    void valueEditorsMatchConfigurationTextMarginInDarkTheme() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            javax.swing.LookAndFeel original = javax.swing.UIManager.getLookAndFeel();
+            try {
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                NodeConfigurationStep step = new NodeConfigurationStep();
+                WizardContext ctx = new WizardContext();
+                ctx.setName("wizard_theme_" + System.nanoTime());
+                step.bindContext(ctx);
+                step.onEnter(ctx);
+                application.utils.gui.RowTablePanel rows = findByClass(step.getPanel(),
+                        application.utils.gui.RowTablePanel.class, panel -> true);
+                rows.setSize(700, 500);
+                List<JTextField> fields = List.of(dbUrlField(step), portField(step, "8125"),
+                        portField(step, "8123"), portField(step, "8126"));
+                fields.get(1).setText("12345");
+                List<String> values = fields.stream().map(JTextField::getText).toList();
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 1) {
+                        assertTrue(com.formdev.flatlaf.FlatLightLaf.setup());
+                        javax.swing.SwingUtilities.updateComponentTreeUI(step.getPanel());
+                    }
+                    layoutRecursively(rows);
+                    for (int index = 0; index < fields.size(); index++) {
+                        JTextField field = fields.get(index);
+                        JComboBox<?> combo = (JComboBox<?>) javax.swing.SwingUtilities.getAncestorOfClass(
+                                JComboBox.class, field);
+                        assertNotNull(combo, "the original editor must remain installed");
+                        assertEquals(values.get(index), field.getText(), "theme changes preserve the live value");
+                        int textX = javax.swing.SwingUtilities.convertPoint(field, 0, 0, combo).x
+                                + field.getInsets().left;
+                        assertEquals(ConfigurationUtils.plainComboTextX(), textX,
+                                "wizard editor text must use the configuration panel margin");
+                    }
+                }
+                fields.get(1).setText("12346");
+                assertEquals(12346, ctx.getApiPort(), "the original editor still mirrors live changes");
+                assertEquals("12346", ctx.getVirtualProfile().getProperties().getProperty(
+                        application.module.node.props.Props.API_PORT.getName()));
+            } finally {
+                try {
+                    javax.swing.UIManager.setLookAndFeel(original);
+                } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                    throw new AssertionError(e);
+                }
+            }
+        });
+    }
+
     private static java.awt.image.BufferedImage paintRows(JPanel rows) {
         java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
                 rows.getWidth(), rows.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
@@ -119,15 +171,15 @@ class NodeConfigurationStepTest {
     }
 
     @Test
-    @DisplayName("port values use plain editable fields pre-filled with defaults and a help button each")
+    @DisplayName("port values use editable dropdowns pre-filled with defaults and a help button each")
     void portInputsUseTheConfigurationFormat() {
         NodeConfigurationStep step = new NodeConfigurationStep();
         assertNotNull(portField(step, "8125"), "the API port field is pre-filled with the default");
         assertNotNull(portField(step, "8123"), "the P2P port field is pre-filled with the default");
         assertNotNull(portField(step, "8126"), "the WebSocket port field is pre-filled with the default");
-        assertEquals(0, count(step, JComboBox.class), "there are no port choice catalogs");
-        assertEquals(4, count(step, HelpButton.class),
-                "the database URL and each port row have a property-information button");
+        assertEquals(4, count(step, JComboBox.class), "the URL and ports offer their baseline values");
+        assertEquals(5, count(step, HelpButton.class),
+                "each property and the value filter have a help button");
     }
 
     @Test
@@ -175,10 +227,9 @@ class NodeConfigurationStepTest {
     @DisplayName("the advanced settings are an icon button that opens the full editor dialog")
     void advancedSettingsIsAnIconButton() {
         NodeConfigurationStep step = new NodeConfigurationStep();
-        // The advanced-settings entry is the only text-less icon JButton in the step.
         JButton btn = findByClass(step.getPanel(), JButton.class, b ->
-                b.getIcon() != null
-                        && (b.getText() == null || b.getText().isEmpty()));
+                b.getToolTipText() != null
+                        && b.getToolTipText().contains("Open the full node profile configuration"));
         assertNotNull(btn, "the advanced-settings entry button");
         assertNotNull(btn.getIcon(), "the entry is an icon (the COGS glyph)");
     }
@@ -329,6 +380,419 @@ class NodeConfigurationStepTest {
     }
 
     @Test
+    void visibleSaveAndResetKeepOtherRowsUnsaved() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_filter_" + System.nanoTime());
+            ctx.setEngine(DatabaseEngine.SQLITE);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField api = portField(step, "8125");
+            JTextField p2p = portField(step, "8123");
+            JLabel apiLabel = findByClass(step.getPanel(), JLabel.class,
+                    label -> label.getText().equals("API port"));
+            JLabel p2pLabel = findByClass(step.getPanel(), JLabel.class,
+                    label -> label.getText().equals("P2P port"));
+            SearchMatchPanel search = findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true);
+            JButton save = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Save:"));
+            JButton reset = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Reset to Saved:"));
+
+            assertEquals(java.awt.Font.BOLD | java.awt.Font.ITALIC, api.getFont().getStyle());
+            java.awt.Color labelColor = apiLabel.getForeground();
+            assertEquals(GuiColors.getSaved(), api.getForeground());
+            assertFalse(save.isEnabled());
+            api.setText("11111");
+            p2p.setText("11112");
+            assertEquals(GuiColors.getUnsaved(), api.getForeground());
+            assertEquals(labelColor, apiLabel.getForeground());
+            assertTrue(save.isEnabled());
+            assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx));
+            search.setSearchText("API port");
+            assertFalse(p2pLabel.isVisible(), "the unmatched row is hidden");
+            save.doClick();
+            assertEquals(GuiColors.getSaved(), api.getForeground());
+            assertEquals(labelColor, apiLabel.getForeground());
+            assertFalse(save.isEnabled(), "hidden changes do not enable the visible-only save");
+            assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx), "hidden edits remain unsaved");
+            api.setText("11113");
+            reset.doClick();
+            assertEquals("11111", api.getText());
+            assertEquals("11112", p2p.getText(), "reset does not change hidden edits");
+            assertEquals("11111", ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.API_PORT.getName()));
+            step.onEnter(ctx);
+            assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx),
+                    "returning to the step preserves the hidden unsaved baseline");
+            p2p = portField(step, "11112");
+            assertEquals("11112", p2p.getText());
+            search.setSearchText("");
+            assertFalse(step.performPrimaryAction(null, ctx));
+            assertNull(step.getPrimaryButtonLabel(ctx));
+            api.setText("invalid");
+            search.setSearchText("P2P port");
+            assertNotNull(step.validate(ctx), "hidden invalid fields still block navigation");
+            assertFalse(step.performPrimaryAction(null, ctx));
+            assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx),
+                    "invalid values are not recorded as saved");
+        });
+    }
+
+    @Test
+    void resetToDefaultAffectsOnlyVisibleRowsAndKeepsSavedBaseline() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_reset_default_" + System.nanoTime());
+            ctx.setApiPort(9000);
+            ctx.setP2pPort(9001);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField api = portField(step, "9000");
+            JTextField p2p = portField(step, "9001");
+            p2p.setText("9101");
+            SearchMatchPanel search = findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true);
+            JButton defaults = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Default:"));
+            JButton saved = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Saved:"));
+            assertEquals(defaults.getParent(), saved.getParent());
+            assertTrue(defaults.getParent().getComponentZOrder(defaults)
+                    < saved.getParent().getComponentZOrder(saved));
+            search.setSearchText("API port");
+            assertTrue(defaults.isEnabled(), "a saved non-default value can be reset");
+            defaults.doClick();
+            assertEquals("8125", api.getText());
+            assertEquals("9101", p2p.getText(), "hidden edits must not be reset");
+            assertEquals(8125, ctx.getApiPort());
+            assertEquals("8125", ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.API_PORT.getName()));
+            assertEquals("Save & Next", step.getPrimaryButtonLabel(ctx));
+            assertTrue(saved.isEnabled(), "default reset does not replace the saved baseline");
+            saved.doClick();
+            assertEquals("9000", api.getText());
+            assertEquals("9101", p2p.getText());
+        });
+    }
+
+    @Test
+    void resetToDefaultUsesInitialVisibleSetWhenStateFilterChanges() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_reset_filtered_" + System.nanoTime());
+            ctx.setApiPort(9000);
+            ctx.setP2pPort(9001);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField api = portField(step, "9000");
+            JTextField p2p = portField(step, "9001");
+            findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true).setSearchText("port");
+            findByClass(step.getPanel(), JCheckBox.class,
+                    checkbox -> "Unsaved".equals(checkbox.getText())).doClick();
+            JButton defaults = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Default:"));
+            defaults.doClick();
+            assertEquals("8125", api.getText());
+            assertEquals("8123", p2p.getText(), "rows visible at click time are all reset");
+            assertEquals("8125", ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.API_PORT.getName()));
+            assertEquals("8123", ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.P2P_PORT.getName()));
+        });
+    }
+
+    @Test
+    void resetToDefaultUpdatesDatabaseUrlWithoutReplacingSavedValue() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_reset_url_" + System.nanoTime());
+            ctx.setEngine(DatabaseEngine.SQLITE);
+            String original = "jdbc:sqlite:C:\\node\\custom.db";
+            ctx.setSqliteDbUrl(original);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField field = dbUrlField(step);
+            findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true).setSearchText("Database URL");
+            findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Default:")).doClick();
+            String defaultUrl = application.module.node.props.Props.DB_URL.getDefaultValue();
+            assertEquals(defaultUrl, field.getText());
+            assertEquals(defaultUrl, ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.DB_URL.getName()));
+            findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Saved:")).doClick();
+            assertEquals(original, field.getText());
+            assertEquals(original, ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.DB_URL.getName()));
+        });
+    }
+
+    @Test
+    void resetToDefaultHandlesAdditionalSettingTypesAndUnknownKeys() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_reset_extra_" + System.nanoTime());
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            String booleanKey = application.module.node.props.Props.API_WEBSOCKET_ENABLE.getName();
+            String selectKey = application.module.node.props.Props.API_DOC_MODE.getName();
+            String passwordKey = application.module.node.props.Props.API_SSL_KEY_STORE_PASSWORD.getName();
+            ctx.getVirtualProfile().getProperties().setProperty(booleanKey, "false");
+            ctx.getVirtualProfile().getProperties().setProperty(selectKey, "legacy");
+            ctx.getVirtualProfile().getProperties().setProperty(passwordKey, "custom-secret");
+            ctx.getVirtualProfile().getProperties().setProperty("test.unknown", "keep");
+            step.readBackFromVirtualProfile(ctx);
+            SearchMatchPanel search = findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true);
+            JButton defaults = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Default:"));
+            search.setSearchText("API.");
+            defaults.doClick();
+            assertTrue(((JCheckBox) step.getAdditionalSettingComponent(booleanKey)).isSelected());
+            assertEquals("modern", ((JComboBox<?>) step.getAdditionalSettingComponent(selectKey)).getSelectedItem());
+            assertEquals("password", step.getAdditionalSettingField(passwordKey).getText());
+            assertNull(ctx.getVirtualProfile().getProperties().getProperty(booleanKey));
+            assertNull(ctx.getVirtualProfile().getProperties().getProperty(selectKey));
+            assertNull(ctx.getVirtualProfile().getProperties().getProperty(passwordKey));
+            assertEquals("keep", ctx.getVirtualProfile().getProperties().getProperty("test.unknown"));
+            search.setSearchText("test.unknown");
+            assertFalse(defaults.isEnabled(), "unknown properties have no default to restore");
+        });
+    }
+
+    @Test
+    void valueFilterSeparatesSavedAndUnsavedRows() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_states_" + System.nanoTime());
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField api = portField(step, "8125");
+            JLabel apiLabel = findByClass(step.getPanel(), JLabel.class,
+                    label -> label.getText().equals("API port"));
+            JLabel p2pLabel = findByClass(step.getPanel(), JLabel.class,
+                    label -> label.getText().equals("P2P port"));
+            api.setText("11111");
+            JCheckBox saved = findByClass(step.getPanel(), JCheckBox.class,
+                    checkbox -> "Saved".equals(checkbox.getText()));
+            saved.doClick();
+            assertTrue(apiLabel.isVisible());
+            assertFalse(p2pLabel.isVisible());
+            JCheckBox unsaved = findByClass(step.getPanel(), JCheckBox.class,
+                    checkbox -> "Unsaved".equals(checkbox.getText()));
+            unsaved.doClick();
+            assertFalse(apiLabel.isVisible());
+        });
+    }
+
+    @Test
+    void editableChoicesRestoreSavedInitialAndDefaultValues() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_choices_" + System.nanoTime());
+            ctx.setApiPort(9000);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField field = portField(step, "9000");
+            JComboBox<?> combo = (JComboBox<?>) javax.swing.SwingUtilities.getAncestorOfClass(JComboBox.class, field);
+            JButton save = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Save:"));
+            field.setText("9100");
+            assertTrue(save.isEnabled());
+            save.doClick();
+            field.setText("9200");
+            assertTrue(save.isEnabled());
+            javax.swing.event.PopupMenuEvent event = new javax.swing.event.PopupMenuEvent(combo);
+            for (javax.swing.event.PopupMenuListener listener : combo.getPopupMenuListeners()) {
+                listener.popupMenuWillBecomeVisible(event);
+            }
+            List<String> choices = new ArrayList<>();
+            for (int i = 0; i < combo.getItemCount(); i++) {
+                choices.add((String) combo.getItemAt(i));
+            }
+            assertEquals(List.of("9200", "9100", "9000", "8125"), choices);
+            combo.setSelectedItem("9100");
+            assertEquals("9100", field.getText());
+            assertFalse(save.isEnabled());
+            assertEquals("9100", ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.API_PORT.getName()));
+            field.setText("9300");
+            findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null
+                            && button.getToolTipText().startsWith("Reset to Saved:")).doClick();
+            assertEquals("9100", field.getText(), "reset restores a baseline already selected in the model");
+            combo.setSelectedItem("9000");
+            assertEquals(java.awt.Font.BOLD, field.getFont().getStyle());
+            combo.setSelectedItem("8125");
+            assertEquals(java.awt.Font.ITALIC, field.getFont().getStyle());
+            assertEquals(8125, ctx.getApiPort());
+        });
+    }
+
+    @Test
+    void dropdownDoesNotRevealCredentialBearingDatabaseUrls() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_url_secret_" + System.nanoTime());
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField field = dbUrlField(step);
+            field.setText("jdbc:mariadb://user:secret@localhost/node?password=secret");
+            JComboBox<?> combo = (JComboBox<?>) javax.swing.SwingUtilities.getAncestorOfClass(JComboBox.class, field);
+            javax.swing.event.PopupMenuEvent event = new javax.swing.event.PopupMenuEvent(combo);
+            for (javax.swing.event.PopupMenuListener listener : combo.getPopupMenuListeners()) {
+                listener.popupMenuWillBecomeVisible(event);
+            }
+            for (int i = 0; i < combo.getItemCount(); i++) {
+                assertFalse(combo.getItemAt(i).toString().contains("user:secret@"));
+                assertFalse(combo.getItemAt(i).toString().contains("password=secret"));
+            }
+            assertTrue(field.getText().contains("secret"), "opening choices must not change the live editor");
+        });
+    }
+
+    @Test
+    void additionalFreeFormSettingOffersSessionBaselines() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_additional_choices_" + System.nanoTime());
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            String key = application.module.node.props.Props.NODE_SHUTDOWN_TIMEOUT.getName();
+            ctx.getVirtualProfile().getProperties().setProperty(key, "240");
+            step.readBackFromVirtualProfile(ctx);
+            JTextField field = step.getAdditionalSettingField(key);
+            JComboBox<?> combo = (JComboBox<?>) step.getAdditionalSettingComponent(key);
+            field.setText("250");
+            findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Save:"))
+                    .doClick();
+            field.setText("260");
+            javax.swing.event.PopupMenuEvent event = new javax.swing.event.PopupMenuEvent(combo);
+            for (javax.swing.event.PopupMenuListener listener : combo.getPopupMenuListeners()) {
+                listener.popupMenuWillBecomeVisible(event);
+            }
+            List<String> choices = new ArrayList<>();
+            for (int i = 0; i < combo.getItemCount(); i++) {
+                choices.add((String) combo.getItemAt(i));
+            }
+            assertEquals(List.of("260", "250", "240", "180"), choices);
+            combo.setSelectedItem("240");
+            assertEquals("240", ctx.getVirtualProfile().getProperties().getProperty(key));
+        });
+    }
+
+    @Test
+    void searchDoesNotMatchSensitiveValues() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_sensitive_" + System.nanoTime());
+            ctx.setSqliteDbUrl("jdbc:sqlite:C:\\data\\private-sample.db");
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            ctx.getVirtualProfile().getProperties().setProperty("example.password", "private-sample");
+            step.readBackFromVirtualProfile(ctx);
+            JLabel label = findByClass(step.getPanel(), JLabel.class,
+                    item -> "example.password".equals(item.getText()));
+            assertTrue(label.getToolTipText().contains("(hidden)"));
+            SearchMatchPanel search = findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true);
+            search.setSearchText("private-sample");
+            assertFalse(label.isVisible());
+            assertFalse(findByClass(step.getPanel(), JLabel.class,
+                    item -> "Database URL".equals(item.getText())).isVisible());
+            search.setSearchText("example.password");
+            assertTrue(label.isVisible());
+        });
+    }
+
+    @Test
+    void resetRestoresDatabaseUrlWithoutChangingBackslashes() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_url_" + System.nanoTime());
+            ctx.setEngine(DatabaseEngine.SQLITE);
+            String original = "jdbc:sqlite:C:\\node\\one.db";
+            ctx.setSqliteDbUrl(original);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField url = dbUrlField(step);
+            url.setText("jdbc:sqlite:C:\\node\\two.db");
+            findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true).setSearchText("Database URL");
+            JButton reset = findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Reset to Saved:"));
+            reset.doClick();
+            assertEquals(original, url.getText());
+            assertEquals(original, ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.DB_URL.getName()));
+        });
+    }
+
+    @Test
+    void savedDatabaseUrlSurvivesReenteringTheStep() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_custom_url_" + System.nanoTime());
+            ctx.setEngine(DatabaseEngine.SQLITE);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JTextField url = dbUrlField(step);
+            url.setText("jdbc:custom:example");
+            findByClass(step.getPanel(), SearchMatchPanel.class, panel -> true).setSearchText("Database URL");
+            findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Save:"))
+                    .doClick();
+            assertEquals("jdbc:custom:example", ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.DB_URL.getName()));
+            step.onExit(ctx);
+            step.onEnter(ctx);
+            assertEquals("jdbc:custom:example", url.getText());
+            assertNull(step.getPrimaryButtonLabel(ctx));
+            url.setText("");
+            findByClass(step.getPanel(), JButton.class,
+                    button -> button.getToolTipText() != null && button.getToolTipText().startsWith("Save:"))
+                    .doClick();
+            step.onExit(ctx);
+            step.onEnter(ctx);
+            assertEquals("", url.getText());
+            assertNull(ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.DB_URL.getName()));
+        });
+    }
+
+    @Test
+    void unconfiguredServerKeepsTheDefaultDatabaseUrl() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_unconfigured_db_" + System.nanoTime());
+            ctx.setEngine(DatabaseEngine.MARIADB);
+            ctx.setSkipDbSetup(true);
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            step.onExit(ctx);
+            assertNull(ctx.getVirtualProfile().getProperties().getProperty(
+                    application.module.node.props.Props.DB_URL.getName()));
+        });
+    }
+
+    @Test
     @DisplayName("the API port uses a directly editable text field")
     void apiPortUsesPlainTextField() {
         NodeConfigurationStep step = new NodeConfigurationStep();
@@ -398,6 +862,10 @@ class NodeConfigurationStepTest {
         assertEquals(FlatClientProperties.OUTLINE_ERROR,
                 apiPort.getClientProperty(FlatClientProperties.OUTLINE),
                 "an invalid port gets the standard error outline");
+        JComboBox<?> apiCombo = (JComboBox<?>) javax.swing.SwingUtilities.getAncestorOfClass(JComboBox.class, apiPort);
+        assertEquals(FlatClientProperties.OUTLINE_ERROR,
+                apiCombo.getClientProperty(FlatClientProperties.OUTLINE),
+                "the visible combo border also shows the error outline");
         JLabel rangeError = findByClass(step.getPanel(), JLabel.class,
                 label -> label.isVisible() && label.getText().contains("between 1 and 65535"));
         assertEquals(application.utils.gui.GuiColors.getContrastRed(), rangeError.getForeground(),
@@ -655,8 +1123,8 @@ class NodeConfigurationStepTest {
         ctx.getVirtualProfile().getProperties().setProperty(textKey, "240");
         step.readBackFromVirtualProfile(ctx);
 
-        assertEquals(7, count(step, HelpButton.class),
-                "each database, port and additional-setting row has an info button");
+        assertEquals(8, count(step, HelpButton.class),
+                "each setting and the value filter have an info button");
         assertTrue(step.getAdditionalSettingComponent(booleanKey) instanceof JCheckBox,
                 "boolean settings use a checkbox");
         JCheckBox checkbox = (JCheckBox) step.getAdditionalSettingComponent(booleanKey);
@@ -675,8 +1143,8 @@ class NodeConfigurationStepTest {
         assertEquals("off", ctx.getVirtualProfile().getProperties().getProperty(selectKey),
                 "select edits are mirrored to the virtual profile");
 
-        assertTrue(step.getAdditionalSettingComponent(textKey) instanceof JTextField,
-                "a free-form value without predefined options uses a plain editable field");
+        assertTrue(step.getAdditionalSettingComponent(textKey) instanceof JComboBox<?> combo && combo.isEditable(),
+                "free-form values offer editable baseline choices");
     }
 
     @Test
@@ -716,6 +1184,46 @@ class NodeConfigurationStepTest {
     }
 
     @SuppressWarnings("unchecked")
+    @Test
+    void renderedEditorTextStartsWhereTheConfigurationEditorTextStarts() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+            JComboBox<String> reference = new JComboBox<>(new String[0]);
+            reference.setEditable(true);
+            ConfigurationUtils.styleComboEditor(reference);
+            reference.getEditor().setItem("8888");
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            WizardContext ctx = new WizardContext();
+            ctx.setName("wizard_render_" + System.nanoTime());
+            step.bindContext(ctx);
+            step.onEnter(ctx);
+            JComboBox<?> wizard = findByClass(step.getPanel(), JComboBox.class, JComboBox::isEditable);
+            ((JTextField) wizard.getEditor().getEditorComponent()).setText("8888");
+            assertEquals(firstTextPixel(reference), firstTextPixel(wizard),
+                    "the rendered value text must start where the Configuration panel's value text starts");
+        });
+    }
+
+    private static int firstTextPixel(JComboBox<?> combo) {
+        combo.setSize(300, 28);
+        combo.doLayout();
+        for (Component child : combo.getComponents()) {
+            child.doLayout();
+        }
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(300, 28,
+                java.awt.image.BufferedImage.TYPE_INT_RGB);
+        combo.print(image.getGraphics());
+        int background = new java.awt.Color(image.getRGB(40, 4)).getRed();
+        for (int x = 2; x < 100; x++) {
+            for (int y = 8; y < 20; y++) {
+                if (Math.abs(new java.awt.Color(image.getRGB(x, y)).getRed() - background) > 40) {
+                    return x;
+                }
+            }
+        }
+        return -1;
+    }
+
     private static <T extends JComponent> T findByClass(
             JComponent root, Class<T> type, Predicate<T> filter) {
         List<Component> children = new ArrayList<>();

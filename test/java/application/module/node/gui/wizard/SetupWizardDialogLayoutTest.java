@@ -695,6 +695,80 @@ class SetupWizardDialogLayoutTest {
     }
 
     @Test
+    void mariaDbInitializationHelpOpensForDefaultAndAddedParameters() throws Exception {
+        SetupWizardDialog[] holder = new SetupWizardDialog[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                WizardContext context = new WizardContext();
+                context.setName("wizard-help-test");
+                MariaDBInitializationStep step = new MariaDBInitializationStep();
+                step.onEnter(context);
+                MariaDBLegacyProfilePanel embedded = find(step.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotNull(embedded);
+                WizardNavigation navigation = mock(WizardNavigation.class);
+                when(navigation.getSteps()).thenReturn(List.of(step));
+                when(navigation.currentStep()).thenReturn(step);
+                when(navigation.getContext()).thenReturn(context);
+                holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                holder[0].setModal(false);
+                holder[0].setSize(780, 640);
+                holder[0].setVisible(true);
+
+                assertMariaDbHelp(holder[0], findHelp(embedded, "port"), "port", "TCP port");
+                assertMariaDbHelp(holder[0], findHelp(embedded, "datadir"), "datadir", "database files");
+                JButton add = findButton(embedded, "Add");
+                Container addPanel = add.getParent();
+                HelpButton addHelp = allComponents(addPanel).stream()
+                        .filter(HelpButton.class::isInstance).map(HelpButton.class::cast)
+                        .findFirst().orElseThrow();
+                assertMariaDbHelp(holder[0], addHelp, "Add Parameter", "Select or type");
+
+                javax.swing.JComboBox<?> parameter = find(addPanel, javax.swing.JComboBox.class);
+                assertNotNull(parameter);
+                parameter.setSelectedItem("custom_server_option");
+                add.doClick();
+                assertMariaDbHelp(holder[0], findHelp(embedded, "custom_server_option"),
+                        "custom_server_option", "MariaDB documentation");
+                assertMariaDbHelp(holder[0], findHelp(embedded, "port"), "port", "TCP port");
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+            });
+        }
+    }
+
+    private static void assertMariaDbHelp(javax.swing.JDialog owner, HelpButton help, String key, String expected) {
+        assertNotNull(help, key);
+        assertTrue(help.isShowing(), "help must be visible: " + key);
+        StringBuilder content = new StringBuilder();
+        java.awt.Window[] dialogOwner = new java.awt.Window[1];
+        javax.swing.Timer close = new javax.swing.Timer(50, event -> {
+            for (java.awt.Window window : java.awt.Window.getWindows()) {
+                if (window instanceof javax.swing.JDialog dialog
+                        && dialog.isShowing() && "MariaDB Parameter Information".equals(dialog.getTitle())) {
+                    dialogOwner[0] = dialog.getOwner();
+                    for (Component component : allComponents(dialog)) {
+                        if (component instanceof JLabel label && label.getText() != null) {
+                            content.append(label.getText());
+                        }
+                    }
+                    dialog.dispose();
+                }
+            }
+        });
+        close.setRepeats(false);
+        close.start();
+        help.doClick();
+        close.stop();
+        assertSame(owner, dialogOwner[0], "help must belong to the wizard: " + key);
+        assertTrue(content.toString().contains("<b>" + key + "</b>"), "missing title for " + key);
+        assertTrue(content.toString().contains(expected), "incorrect description for " + key + ": " + content);
+    }
+
+    @Test
     void mariaDbInitializationShowsStateAndFitsTheWizard() throws Exception {
         SetupWizardDialog[] holder = new SetupWizardDialog[1];
         MariaDBLegacyProfilePanel[] embedded = new MariaDBLegacyProfilePanel[1];
@@ -729,8 +803,9 @@ class SetupWizardDialogLayoutTest {
                             key + " must remain editable before installation");
                 }
                 JButton initialize = findButton(embedded[0], "Initialize Database");
-                assertTrue(initialize.isShowing() && !initialize.isEnabled(),
+                assertTrue(!initialize.isShowing() && !initialize.isEnabled(),
                         "initialization must not be available before installation");
+                assertEquals("Save & Initialize Database", step.getPrimaryButtonLabel(context));
                 JLabel icon = (JLabel) status.getParent().getComponent(2);
                 assertTrue(icon.isVisible());
                 javax.swing.Icon incomplete = icon.getIcon();
@@ -802,12 +877,11 @@ class SetupWizardDialogLayoutTest {
                     int descriptionBottom = SwingUtilities.convertPoint(description, 0, description.getHeight(),
                             holder[0]).y;
                     int statusY = SwingUtilities.convertPoint(status, 0, 0, holder[0]).y;
-                    JButton initialize = findButton(embedded[0], "Initialize Database");
-                    int initializeBottom = SwingUtilities.convertPoint(initialize, 0, initialize.getHeight(), holder[0]).y;
                     JButton open = findButton(embedded[0], "Open my.ini");
                     int openY = SwingUtilities.convertPoint(open, 0, 0, holder[0]).y;
-                    assertTrue(statusY >= initializeBottom && statusY + status.getHeight() <= openY,
-                            "initialization status must be directly below the action buttons");
+                    assertTrue(statusY >= SwingUtilities.convertPoint(port, 0, port.getHeight(), holder[0]).y
+                            && (!open.isVisible() || statusY + status.getHeight() <= openY),
+                            "initialization status must follow the fields and precede the open button");
                     assertTrue(SwingUtilities.convertPoint(port, 0, 0, holder[0]).y >= descriptionBottom,
                             "fields must follow the introduction");
                     heights[index] = description.getHeight();
@@ -823,7 +897,7 @@ class SetupWizardDialogLayoutTest {
                         assertTrue(field.getWidth() >= 40 && bounds.x + bounds.width <= inner.getViewport().getWidth(),
                                 key + " must remain usable at " + size + ": " + bounds);
                     }
-                    for (String buttonText : List.of("Initialize Database", "Save All to my.ini", "Open my.ini")) {
+                    for (String buttonText : List.of("Save All to my.ini", "Open my.ini")) {
                         JButton button = findButton(embedded[0], buttonText);
                         Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(),
                                 inner.getViewport().getView());
@@ -863,10 +937,10 @@ class SetupWizardDialogLayoutTest {
                 assertNotNull(parameter);
                 JLabel status = findLabel(embedded[0], "MariaDB instance not initialized.");
                 assertNotNull(status, "status must survive a property-list rebuild");
-                JButton initialize = findButton(embedded[0], "Initialize Database");
-                int buttonBottom = SwingUtilities.convertPoint(initialize, 0, initialize.getHeight(), embedded[0]).y;
+                JButton save = findButton(embedded[0], "Save All to my.ini");
+                int buttonBottom = SwingUtilities.convertPoint(save, 0, save.getHeight(), embedded[0]).y;
                 assertTrue(SwingUtilities.convertPoint(status, 0, 0, embedded[0]).y >= buttonBottom,
-                        "the rebuilt status must remain below Initialize Database");
+                        "the rebuilt status must remain below the configuration action");
                 JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, parameter);
                 assertTrue(scroll.getHorizontalScrollBar().isVisible(),
                         "long, unbreakable parameter names must remain accessible");
@@ -1066,6 +1140,14 @@ class SetupWizardDialogLayoutTest {
                                 "tall node settings must remain vertically scrollable");
                     }
                     JComponent stepPanel = holder[0].getNavigation().currentStep().getPanel();
+                    application.utils.gui.CheckboxGroupPanel valueFilter =
+                            find(stepPanel, application.utils.gui.CheckboxGroupPanel.class);
+                    application.utils.gui.SearchMatchPanel search =
+                            find(stepPanel, application.utils.gui.SearchMatchPanel.class);
+                    assertEquals(valueFilter.getParent(), search.getParent());
+                    assertEquals(valueFilter.getY(), search.getY(), "value filter and search share one row");
+                    assertTrue(valueFilter.getX() + valueFilter.getWidth() <= search.getX(),
+                            "search follows the value filter");
                     JLabel label = findLabel(stepPanel, "Database URL");
                     assertNotNull(label, "the database key must not have a colon");
                     Container rows = label.getParent();
@@ -1124,6 +1206,23 @@ class SetupWizardDialogLayoutTest {
             }
             assertTrue(infoHeights[1] > infoHeights[0], "node description must wrap when narrowed: "
                     + java.util.Arrays.toString(infoHeights));
+            SwingUtilities.invokeAndWait(() -> {
+                JTextField apiPort = allComponents(holder[0]).stream()
+                        .filter(JTextField.class::isInstance)
+                        .map(JTextField.class::cast)
+                        .filter(f -> "8125".equals(f.getText()))
+                        .findFirst().orElseThrow();
+                apiPort.setText("12345");
+                javax.swing.JComboBox<?> combo = (javax.swing.JComboBox<?>)
+                        SwingUtilities.getAncestorOfClass(javax.swing.JComboBox.class, apiPort);
+                combo.setPopupVisible(true);
+                assertTrue(combo.isPopupVisible(), "baseline choices remain open after rebuilding the model");
+                assertEquals("12345", combo.getItemAt(0));
+                assertEquals("8125", combo.getItemAt(1));
+                combo.setSelectedItem("8125");
+                combo.setPopupVisible(false);
+                assertEquals("8125", apiPort.getText());
+            });
             SwingUtilities.invokeAndWait(() -> {
                 holder[0].setSize(360, 420);
                 JTextField apiPort = allComponents(holder[0]).stream()
@@ -1227,7 +1326,7 @@ class SetupWizardDialogLayoutTest {
                 scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
                 Component field = label.getParent().getComponent(
                         java.util.Arrays.asList(label.getParent().getComponents()).indexOf(label) + 1);
-                assertTrue(field instanceof JTextField);
+                assertTrue(field instanceof javax.swing.JComboBox<?> combo && combo.isEditable());
                 int rightEdge = SwingUtilities.convertPoint(field, field.getWidth(), 0, scroll.getViewport()).x;
                 assertTrue(rightEdge <= scroll.getViewport().getWidth(), "scrolling must reveal the input");
             });

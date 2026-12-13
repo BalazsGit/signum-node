@@ -40,7 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Step-level tests for the MariaDB profile wizard's new steps
@@ -78,6 +82,14 @@ class MariaDBProfileWizardStepsTest {
         assertEquals("mariadb_02", field.getText(),
                 "the suggested name must be visible in the input field after binding");
         assertFalse(field.isEnabled(), "the field is read-only while the suggested option is selected");
+    }
+
+    private static javax.swing.JTextField portField(MariaDBLegacyProfilePanel panel) {
+        Object component = panel.getPropertyComponents().get("port");
+        if (component instanceof JComboBox<?> combo) {
+            return (javax.swing.JTextField) combo.getEditor().getEditorComponent();
+        }
+        return (javax.swing.JTextField) component;
     }
 
     private static javax.swing.JTextField nameField(MariaDBProfileNameStep step) {
@@ -258,6 +270,8 @@ class MariaDBProfileWizardStepsTest {
                     assertNull(controller.next());
                     assertEquals(target, installer.getProfile().getProfileRootPath());
                     assertNull(controller.next());
+                    assertNotNull(controller.next(), "initialization is required before proceeding");
+                    installer.getProfile().setStep2Completed(true);
                     assertNull(controller.next());
                     assertNull(controller.next());
                     assertNull(controller.finish());
@@ -291,12 +305,16 @@ class MariaDBProfileWizardStepsTest {
     @Test
     @DisplayName("full real-step walk: name → download → initialize → connection → summary → finish")
     void fullWalkWithRealSteps() {
-        // Headless-safe: the download + init steps embed a lightweight fake panel (no real
-        // Database-module UI is built), and the download step reports "already installed".
+        // This walk isolates navigation; initialization validation is tested separately.
         DatabaseInstallationStep download =
                 new DatabaseInstallationStep(false, (engine, name) -> new javax.swing.JPanel(), engine -> true);
         MariaDBInitializationStep init =
-                new MariaDBInitializationStep(name -> new javax.swing.JPanel());
+                new MariaDBInitializationStep(name -> new javax.swing.JPanel()) {
+                    @Override
+                    public String validate(WizardContext context) {
+                        return null;
+                    }
+                };
         MariaDBProfileWizardController c = new MariaDBProfileWizardController(
                 java.util.Arrays.asList(
                         new MariaDBProfileNameStep(() -> Set.of()),
@@ -375,7 +393,7 @@ class MariaDBProfileWizardStepsTest {
                 assertNotNull(initialization);
                 assertSame(installer.getProfile(), initialization.getProfile());
                 assertNotNull(findLabel(initialization, "MariaDB instance initialized."));
-                ((JTextField) initialization.getPropertyComponents().get("port")).setText("3311");
+                portField(initialization).setText("3311");
 
                 assertNull(controller.back());
                 assertNull(controller.back());
@@ -386,7 +404,7 @@ class MariaDBProfileWizardStepsTest {
                 assertEquals("mariadb_01", controller.getContext().getName());
                 assertNull(controller.next());
                 assertSame(initialization, find(initialize.getPanel(), MariaDBLegacyProfilePanel.class));
-                assertEquals("3311", ((JTextField) initialization.getPropertyComponents().get("port")).getText());
+                assertEquals("3311", portField(initialization).getText());
 
                 assertNull(controller.back());
                 installer.getProfile().setInstalledVersion("11.4");
@@ -399,7 +417,7 @@ class MariaDBProfileWizardStepsTest {
                 installer.updateUIFromData();
                 assertNull(controller.next());
                 assertNotNull(findLabel(initialization, "MariaDB instance not initialized."));
-                assertEquals("3311", ((JTextField) initialization.getPropertyComponents().get("port")).getText(),
+                assertEquals("3311", portField(initialization).getText(),
                         "refreshing installation state must preserve unsaved input");
 
                 assertNull(controller.back());
@@ -505,7 +523,7 @@ class MariaDBProfileWizardStepsTest {
     }
 
     @Test
-    @DisplayName("initialize step: requires the profile name and is otherwise optional")
+    @DisplayName("initialize step: requires a named and initialized profile")
     void initializationStepValidation() {
         MariaDBInitializationStep step = new MariaDBInitializationStep(name -> new javax.swing.JPanel());
         WizardContext missingName = new WizardContext();
@@ -513,9 +531,79 @@ class MariaDBProfileWizardStepsTest {
 
         WizardContext named = new WizardContext();
         named.setName("alpha");
-        assertNull(step.validate(named), "a named context must pass (initialization is optional)");
+        step.onEnter(named);
+        assertNotNull(step.validate(named), "a name alone must not bypass initialization");
         assertEquals("mariadb-initialization", step.getId());
         assertEquals("Initialize the database", step.getTitle());
+    }
+
+    @Test
+    void initializationRequiresCompletionAndSavesChangesBeforeAdvancing(@TempDir Path databaseDir)
+            throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                         mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                var profile = spy(application.module.database.profile.MariadbProfile.forInstallation("alpha"));
+                profile.setStep1Completed(true);
+                MariaDBInitializationStep step = new MariaDBInitializationStep(
+                        name -> MariaDBLegacyProfilePanel.initializeContentForProfile(profile));
+                WizardContext context = new WizardContext();
+                context.setName("alpha");
+                step.onEnter(context);
+                assertEquals("Save & Initialize Database", step.getPrimaryButtonLabel(context));
+                assertNotNull(step.validate(context));
+
+                profile.setStep2Completed(true);
+                try {
+                    profile.writeConfigFile();
+                } catch (java.io.IOException e) {
+                    throw new AssertionError(e);
+                }
+                step.onEnter(context);
+                assertNull(step.validate(context));
+                assertNull(step.getPrimaryButtonLabel(context));
+
+                MariaDBLegacyProfilePanel embedded = find(step.getPanel(), MariaDBLegacyProfilePanel.class);
+                portField(embedded).setText("4406");
+                assertEquals("Save & Next", step.getPrimaryButtonLabel(context));
+                portField(embedded).setText(profile.getPort());
+                assertNull(step.getPrimaryButtonLabel(context), "reverting the edit restores Next");
+                clearInvocations(profile);
+                assertFalse(step.performPrimaryAction(null, context));
+                try {
+                    verify(profile, never()).writeConfigFile();
+                } catch (java.io.IOException e) {
+                    throw new AssertionError(e);
+                }
+                portField(embedded).setText("4406");
+                assertFalse(step.performPrimaryAction(null, context));
+                assertNull(step.getPrimaryButtonLabel(context));
+                try {
+                    assertTrue(Files.readString(profile.getConfigPath()).contains("port=4406"));
+                    Files.delete(profile.getConfigPath());
+                    Files.createDirectory(profile.getConfigPath());
+                } catch (java.io.IOException e) {
+                    throw new AssertionError(e);
+                }
+                portField(embedded).setText("5506");
+                javax.swing.Timer closeError = new javax.swing.Timer(50, event -> {
+                    for (java.awt.Window window : java.awt.Window.getWindows()) {
+                        if (window instanceof javax.swing.JDialog dialog
+                                && dialog.isShowing() && "Error".equals(dialog.getTitle())) {
+                            dialog.dispose();
+                        }
+                    }
+                });
+                closeError.setRepeats(false);
+                closeError.start();
+                assertTrue(step.performPrimaryAction(null, context), "failed saves must not advance");
+                closeError.stop();
+                assertEquals("4406", profile.getPort(), "a failed write must not become the saved baseline");
+                assertEquals("Save & Next", step.getPrimaryButtonLabel(context));
+            }
+        });
     }
 
     @Test

@@ -18,6 +18,7 @@ import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.database.utils.DatabaseConfigurationUtils.ProgressListener;
 import application.module.node.Signum;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.CustomDrawingComponent;
 import application.utils.gui.CustomDrawings;
 import application.utils.gui.FilteredComboBoxModel;
@@ -30,6 +31,7 @@ import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
+import application.utils.gui.SearchMatchPanel;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
@@ -60,6 +62,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -174,6 +177,21 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private JLabel step2HeaderLabel;
     private JPanel dbControlPanel;
     private JPanel step2ContentPanel;
+    private final Map<String, String> initializationSaved = new LinkedHashMap<>();
+    private final Map<String, String> initializationInitial = new LinkedHashMap<>();
+    private JTextField initializationSearch;
+    private SearchMatchPanel initializationSearchPanel;
+    private JCheckBox initializationShowUnsaved;
+    private JCheckBox initializationShowSaved;
+    private boolean initializationEditorReady;
+    private boolean initializationRefreshing;
+    private static final Map<String, String> INITIALIZATION_DEFAULTS = Map.of(
+            MariadbProfile.CFG_PORT, MariadbProfile.DEFAULT_PORT,
+            MariadbProfile.CFG_DATADIR, MariadbProfile.DEFAULT_DATA_DIR_RELATIVE,
+            MariadbProfile.CFG_LOG_ERROR, MariadbProfile.DEFAULT_ERROR_LOG,
+            MariadbProfile.CFG_PID_FILE, MariadbProfile.DEFAULT_PID_FILE,
+            MariadbProfile.CFG_BIND_ADDRESS, MariadbProfile.DEFAULT_BIND_ADDRESS,
+            MariadbProfile.CFG_INNODB_FLUSH, MariadbProfile.DEFAULT_INNODB_FLUSH_VAL);
     private static final String[] COMMON_MARIADB_PARAMS = {
             "port", "datadir", "log_error", "pid_file", "bind-address", "innodb_flush_log_at_trx_commit",
             "max_connections", "innodb_buffer_pool_size", "query_cache_size", "max_allowed_packet",
@@ -388,6 +406,29 @@ public class MariaDBLegacyProfilePanel extends JPanel {
      */
     public boolean isEngineInstalledForProfile() {
         return currentProfile != null && currentProfile.isStep1Completed();
+    }
+
+    /** Starts the initialization action from the wizard's primary button. */
+    public void triggerInitialization() {
+        initializeDatabaseBtn.doClick();
+    }
+
+    /** Whether an initialization parameter differs from the configuration file. */
+    public boolean hasUnsavedInitializationValues() {
+        if (currentProfile == null) {
+            return false;
+        }
+        for (String key : configurationKeysTracked) {
+            if (isInitializationUnsaved(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Saves all initialization values before the wizard advances. */
+    public boolean saveInitializationValues() {
+        return saveInitializationKeys(new ArrayList<>(configurationKeysTracked));
     }
 
     public void setDownloadStatusLabel(JLabel label) {
@@ -778,7 +819,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         populateStep1Content(step1ContentPanel);
 
         this.step2ContentPanel = new JPanel(new MigLayout(
-                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 0, gap 5" : "fillx, insets 0 25 0 0, gap 5",
+                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 0, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
         this.step2ContentPanel.setOpaque(false);
         populateStep2Content(this.step2ContentPanel);
@@ -1035,6 +1076,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         });
         configurationKeysTracked.clear();
 
+        if (mode == Mode.INITIALIZE_ONLY) {
+            addInitializationControls(step2ContentPanel);
+        }
         for (String key : currentProfile.getVisibleProperties()) {
             configurationKeysTracked.add(key);
             if (key.equals("innodb_flush_log_at_trx_commit")) {
@@ -1048,11 +1092,166 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         addQuickAddSection(step2ContentPanel);
         addStep2Buttons(step2ContentPanel);
 
+        if (mode == Mode.INITIALIZE_ONLY) {
+            applyInitializationFilter();
+        }
         step2ContentPanel.revalidate();
         step2ContentPanel.repaint();
     }
 
     private final List<String> configurationKeysTracked = new ArrayList<>();
+
+    private void addInitializationControls(JPanel panel) {
+        JPanel controls = new JPanel(new MigLayout("fillx, insets 0, wrap", "[grow]", ""));
+        controls.setOpaque(false);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        actions.setOpaque(false);
+        JButton resetDefault = new JButton();
+        JButton resetSaved = new JButton();
+        JButton save = new JButton();
+        resetDefault.setName("initialization.resetDefaults");
+        resetSaved.setName("initialization.resetSaved");
+        save.setName("initialization.saveDisplayed");
+        ConfigurationUtils.configureProfileToolbar(null, save, null, null, null, null, null,
+                resetDefault, null, null);
+        ConfigurationUtils.styleProfileIconButton(resetSaved, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+        resetDefault.setToolTipText("Reset displayed parameters with known defaults (does not save)");
+        resetSaved.setToolTipText("Reset displayed parameters to my.ini; remove displayed newly added parameters");
+        save.setToolTipText("Save displayed parameters to my.ini");
+        resetDefault.addActionListener(e -> resetDisplayedInitializationValues(false));
+        resetSaved.addActionListener(e -> resetDisplayedInitializationValues(true));
+        save.addActionListener(e -> saveInitializationKeys(displayedInitializationKeys()));
+        save.setEnabled(currentProfile.getConfigPath() != null);
+        actions.add(resetDefault);
+        actions.add(resetSaved);
+        actions.add(save);
+        JButton help = new HelpButton();
+        help.setToolTipText("Initialization editor help");
+        help.addActionListener(e -> HelpDialog.show(help, "MariaDB initialization",
+                HelpDialog.profileContent("Configuration",
+                        "Unsaved values differ from my.ini; Saved values match it. Search matches parameter "
+                                + "names, not values; Show values "
+                                + "filter the displayed rows. The icon actions affect only displayed rows: "
+                                + "reset known defaults, reset to my.ini, or save to my.ini. "
+                                + "Reset to saved restores opening values where my.ini has no entry and removes "
+                                + "newly added parameters. Resetting does not save. Save & Next saves all "
+                                + "unsaved rows, including hidden rows. "
+                                + "Italic marks a known default; bold marks the value present when this editor opened. "
+                                + "Save writes to the current my.ini path even before initialization; initialization "
+                                + "writes all settings and is required before continuing.")));
+        actions.add(help);
+        controls.add(actions, "growx");
+
+        if (initializationSearch == null) {
+            initializationSearchPanel = new SearchMatchPanel("Filter MariaDB parameter names; values are not searched.");
+            initializationSearchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40::,fill][][][]", ""));
+            initializationSearch = initializationSearchPanel.getSearchField();
+            initializationSearch.setName("initialization.search");
+            initializationSearch.setMinimumSize(new Dimension(40, initializationSearch.getMinimumSize().height));
+            initializationSearchPanel.setSearchTextListener(text -> applyInitializationFilter());
+        }
+        initializationSearchPanel.setMinimumSize(new Dimension(80, initializationSearchPanel.getMinimumSize().height));
+        CheckboxGroupPanel statuses = new CheckboxGroupPanel("Show values");
+        if (initializationShowUnsaved == null) {
+            initializationShowUnsaved = statuses.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
+            initializationShowSaved = statuses.addCheckbox("Saved", GuiColors.getSaved(), true);
+            initializationShowUnsaved.addActionListener(e -> applyInitializationFilter());
+            initializationShowSaved.addActionListener(e -> applyInitializationFilter());
+        } else {
+            statuses.add(initializationShowUnsaved);
+            statuses.add(initializationShowSaved);
+        }
+        JButton valuesHelp = new HelpButton();
+        valuesHelp.setName("initialization.valuesHelp");
+        valuesHelp.setToolTipText("Show values information");
+        valuesHelp.addActionListener(e -> HelpDialog.showValues(valuesHelp,
+                "Choose which values to show. Status compares the current editor value with the "
+                        + "entry in my.ini; a missing entry is unsaved. Bold marks the value present "
+                        + "when this editor opened, and italic marks a known built-in default. "
+                        + "Both styles can apply together.",
+                List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                "The entry is missing from my.ini or differs from the editor; the label has an asterisk."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                "The editor value matches the entry in my.ini."))));
+        statuses.add(valuesHelp);
+        // Same arrangement as the Configuration panel: Show values left, Search filling the rest.
+        JPanel filters = new JPanel(new GridBagLayout());
+        filters.setOpaque(false);
+        GridBagConstraints filterConstraints = new GridBagConstraints();
+        filterConstraints.anchor = GridBagConstraints.WEST;
+        filters.add(statuses, filterConstraints);
+        filterConstraints.gridx = 1;
+        filterConstraints.fill = GridBagConstraints.HORIZONTAL;
+        filterConstraints.insets = new Insets(0, 4, 0, 0);
+        filters.add(initializationSearchPanel, filterConstraints);
+        filterConstraints.gridx = 2;
+        filterConstraints.weightx = 1;
+        filterConstraints.insets = new Insets(0, 0, 0, 0);
+        filters.add(Box.createHorizontalGlue(), filterConstraints);
+        ConfigurationUtils.unifyTitledBoxHeights(statuses, initializationSearchPanel);
+        controls.add(filters, "growx");
+        panel.add(controls, "span, growx, wrap");
+    }
+
+    private boolean isInitializationUnsaved(String key) {
+        Supplier<String> supplier = properties.valueSuppliers().get(key);
+        return supplier != null && (!initializationSaved.containsKey(key)
+                || !Objects.equals(supplier.get(), initializationSaved.get(key)));
+    }
+
+    private List<String> displayedInitializationKeys() {
+        return allPropertyRows.stream()
+                .filter(row -> row.originalParent == step2ContentPanel && row.propertyKey != null
+                        && row.input != null && row.input.isVisible())
+                .map(row -> row.propertyKey).collect(Collectors.toList());
+    }
+
+    private void applyInitializationFilter() {
+        if (mode != Mode.INITIALIZE_ONLY || initializationSearch == null || initializationShowSaved == null) {
+            return;
+        }
+        String query = initializationSearch.getText().trim().toLowerCase(java.util.Locale.ROOT);
+        for (PropertyRow row : allPropertyRows) {
+            if (row.originalParent != step2ContentPanel || row.propertyKey == null || row.input == null) {
+                continue;
+            }
+            boolean visible = row.propertyKey.toLowerCase(java.util.Locale.ROOT).contains(query)
+                    && (isInitializationUnsaved(row.propertyKey)
+                            ? initializationShowUnsaved.isSelected() : initializationShowSaved.isSelected());
+            if (row.label != null) row.label.setVisible(visible);
+            row.input.setVisible(visible);
+            if (row.extra != null) row.extra.setVisible(visible);
+            if (row.help != null) row.help.setVisible(visible);
+            if (row.separator != null) row.separator.setVisible(visible);
+        }
+        step2ContentPanel.revalidate();
+        step2ContentPanel.repaint();
+    }
+
+    private void setInitializationEditorValue(String key, String value) {
+        JComponent component = propertyComponents.get(key);
+        if (component instanceof JComboBox<?> combo) {
+            combo.setSelectedItem(value);
+        } else if (component instanceof javax.swing.text.JTextComponent text) {
+            text.setText(value);
+        }
+    }
+
+    private void resetDisplayedInitializationValues(boolean saved) {
+        for (String key : displayedInitializationKeys()) {
+            if (!propertyComponents.get(key).isEnabled()) continue;
+            Map<String, String> source = saved ? initializationSaved : INITIALIZATION_DEFAULTS;
+            if (source.containsKey(key)) {
+                setInitializationEditorValue(key, source.get(key));
+            } else if (saved && initializationInitial.containsKey(key)) {
+                setInitializationEditorValue(key, initializationInitial.get(key));
+            } else if (saved) {
+                currentProfile.removeProperty(key);
+            }
+        }
+        updateUIFromData();
+    }
 
     private void addQuickAddSection(JPanel panel) {
         JPanel quickAddPanel = new JPanel(new MigLayout(
@@ -1070,6 +1269,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 allAvailableParams.add(p);
         }
         JComboBox<String> paramCombo = new JComboBox<>(new FilteredComboBoxModel<>(allAvailableParams));
+        if (mode == Mode.INITIALIZE_ONLY) paramCombo.setName("initialization.addName");
         paramCombo.setEditable(true);
         paramCombo.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
         paramCombo.setMaximumRowCount(10);
@@ -1141,20 +1341,29 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         }
 
         JTextField paramValueField = createStyledTextField("");
+        if (mode == Mode.INITIALIZE_ONLY) paramValueField.setName("initialization.addValue");
         paramValueField.putClientProperty("JTextField.placeholderText", "Value");
         ConfigurationUtils.fixComponentSize(paramValueField);
         quickAddPanel.add(paramValueField, mode == Mode.INITIALIZE_ONLY ? "w 40::, growx" : "growx");
 
         JButton addParamBtn = new JButton("Add");
+        if (mode == Mode.INITIALIZE_ONLY) addParamBtn.setName("initialization.add");
         ConfigurationUtils.fixComponentSize(addParamBtn);
         addParamBtn.setToolTipText("Add selected parameter to the custom configuration area.");
         addParamBtn.addActionListener(e -> {
             String key = (String) paramCombo.getSelectedItem();
             String value = paramValueField.getText();
             if (key != null && !key.trim().isEmpty() && currentProfile != null) {
+                if (mode == Mode.INITIALIZE_ONLY && currentProfile.getVisibleProperties().contains(key.trim())) {
+                    JOptionPane.showMessageDialog(this, "That parameter is already present.", "Add Parameter",
+                            JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
                 currentProfile.addVisibleProperty(key.trim(), value.trim());
                 paramValueField.setText(""); // Clear value field
-                refreshStep2DynamicContent();
+                if (mode != Mode.INITIALIZE_ONLY) {
+                    refreshStep2DynamicContent();
+                }
                 updateUIFromData();
             }
         });
@@ -1163,6 +1372,12 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         JButton addParamHelp = new HelpButton();
         addParamHelp.setToolTipText(
                 "Select or type a MariaDB parameter name and provide a value to add it to the configuration.");
+        addParamHelp.addActionListener(e -> HelpDialog.show(addParamHelp, "MariaDB Parameter Information",
+                HelpDialog.profileContent("Add Parameter",
+                        "Select or type a MariaDB server parameter, enter its value, and click Add. "
+                                + "The parameter is written to the MariaDB configuration file during initialization "
+                                + "or when the configuration file is updated. Consult the MariaDB documentation "
+                                + "for supported parameters and values.")));
         quickAddPanel.add(addParamHelp, "wrap");
 
         panel.add(quickAddPanel, "span, growx, wrap, gaptop 10");
@@ -1170,19 +1385,21 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
     private void addStep2Buttons(JPanel panel) {
         JPanel configActionsPanel = new JPanel(new MigLayout(
-                mode == Mode.INITIALIZE_ONLY ? "wrap 2, insets 0, gap 5" : "insets 0, gap 5", "", ""));
+                mode == Mode.INITIALIZE_ONLY ? "wrap 2, insets 0, gap 5, hidemode 3" : "insets 0, gap 5", "", ""));
         configActionsPanel.setOpaque(false);
 
         initializeDatabaseBtn = new JButton("Initialize Database");
         ConfigurationUtils.fixComponentSize(initializeDatabaseBtn);
         initializeDatabaseBtn.setToolTipText("Initializes the MariaDB instance in the profile folder.");
         initializeDatabaseBtn.addActionListener(e -> initializeDatabase());
+        initializeDatabaseBtn.setVisible(mode != Mode.INITIALIZE_ONLY);
         configActionsPanel.add(initializeDatabaseBtn);
 
         updateConfigFileBtn = new JButton("Save All to my.ini"); // Renamed as per request
         ConfigurationUtils.fixComponentSize(updateConfigFileBtn);
         updateConfigFileBtn.setToolTipText("Save all current configuration changes to the my.ini/my.cnf file.");
         updateConfigFileBtn.addActionListener(e -> updateConfigFile());
+        updateConfigFileBtn.setVisible(mode != Mode.INITIALIZE_ONLY);
         configActionsPanel.add(updateConfigFileBtn);
 
         if (mode == Mode.INITIALIZE_ONLY) {
@@ -1657,13 +1874,80 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     private void updateConfigFile() {
+        updateConfigFile(true);
+    }
+
+    private Map<String, String> readInitializationFile() throws IOException {
+        if (currentProfile.getConfigPath() == null) return new LinkedHashMap<>();
+        return currentProfile.readConfigFileValues();
+    }
+
+    private void refreshInitializationBaseline() {
+        try {
+            Map<String, String> disk = readInitializationFile();
+            initializationSaved.clear();
+            initializationSaved.putAll(disk);
+        } catch (IOException e) {
+            logger.error("Failed to read MariaDB configuration", e);
+            JOptionPane.showMessageDialog(this, "Failed to read my.ini: " + e.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private boolean saveInitializationKeys(List<String> keys) {
+        if (keys.isEmpty()) return true;
+        if (currentProfile == null) {
+            JOptionPane.showMessageDialog(this, "A database profile is required to save my.ini.",
+                    "Error", JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
+        Map<String, String> previous = new LinkedHashMap<>(currentProfile.getConfiguration());
+        boolean written = false;
+        try {
+            Map<String, String> toWrite = new LinkedHashMap<>();
+            for (String key : keys) {
+                Supplier<String> supplier = properties.valueSuppliers().get(key);
+                if (supplier != null) toWrite.put(key, supplier.get());
+            }
+            if (currentProfile.getConfigPath() == null) throw new IOException("Configuration path is unavailable");
+            currentProfile.updateConfigFileValues(toWrite);
+            written = true;
+            Map<String, String> persisted = readInitializationFile();
+            initializationSaved.clear();
+            initializationSaved.putAll(persisted);
+            for (String key : keys) {
+                if (persisted.containsKey(key)) {
+                    previous.put(key, persisted.get(key));
+                    setInitializationEditorValue(key, persisted.get(key));
+                }
+            }
+            Map<String, Object> updates = new HashMap<>();
+            updates.put("configFilePath", currentProfile.getConfigFilePath());
+            currentProfile.saveToProfileJson(updates);
+            return true;
+        } catch (IOException e) {
+            logger.error("Failed to save MariaDB configuration", e);
+            String message = written ? "my.ini was saved, but the follow-up update failed: "
+                    : "Failed to save my.ini: ";
+            JOptionPane.showMessageDialog(this, message + e.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+            return false;
+        } finally {
+            currentProfile.getConfiguration().clear();
+            currentProfile.getConfiguration().putAll(previous);
+            if (written) updateUIFromData();
+        }
+    }
+
+    private boolean updateConfigFile(boolean showSuccess) {
         if (currentProfile == null || !currentProfile.isStep2Completed()) {
             JOptionPane.showMessageDialog(this,
                     "Database instance must be initialized (Step 2 completed) to update the config file.", "Error",
                     JOptionPane.ERROR_MESSAGE);
-            return;
+            return false;
         }
 
+        Map<String, String> previousConfiguration = new LinkedHashMap<>(currentProfile.getConfiguration());
         // Collect current UI values for all visible config properties and update the
         // profile object
         for (String key : currentProfile.getVisibleProperties()) {
@@ -1673,20 +1957,32 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             }
         }
 
+        boolean configWritten = false;
         try {
             currentProfile.writeConfigFile(); // New method in MariadbProfile
+            configWritten = true;
 
             Map<String, Object> updates = new HashMap<>();
             updates.put("configFilePath", currentProfile.getConfigFilePath());
             currentProfile.saveToProfileJson(updates);
 
             updateUIFromData(); // Refresh UI colors
-            JOptionPane.showMessageDialog(this, "Configuration file updated successfully.", "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
+            if (showSuccess) {
+                JOptionPane.showMessageDialog(this, "Configuration file updated successfully.", "Success",
+                        JOptionPane.INFORMATION_MESSAGE);
+            }
+            return true;
         } catch (IOException e) {
+            if (!configWritten) {
+                currentProfile.getConfiguration().clear();
+                currentProfile.getConfiguration().putAll(previousConfiguration);
+            } else {
+                updateUIFromData();
+            }
             logger.error("Failed to update config file: {}", e.getMessage(), e);
             JOptionPane.showMessageDialog(this, "Failed to update config file: " + e.getMessage(), "Error",
                     JOptionPane.ERROR_MESSAGE);
+            return false;
         }
     }
 
@@ -1758,6 +2054,16 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     public void updateUIFromData() {
+        Map<String, String> initializationEdits = new LinkedHashMap<>();
+        if (mode == Mode.INITIALIZE_ONLY && initializationEditorReady) {
+            for (String key : configurationKeysTracked) {
+                Supplier<String> supplier = properties.valueSuppliers().get(key);
+                if (supplier != null && currentProfile.getVisibleProperties().contains(key)) {
+                    initializationEdits.put(key, supplier.get());
+                }
+            }
+        }
+        initializationRefreshing = true;
         // Refresh Step 2 dynamic content to update visibility of sync/delete icons
         // based on state (Requirements 1 & 2)
         if (currentProfile != null) {
@@ -1767,7 +2073,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         for (Map.Entry<String, JComponent> entry : propertyComponents.entrySet()) {
             String key = entry.getKey();
             JComponent comp = entry.getValue();
-            String val = properties.getProfileValue(currentProfile, key);
+            String val = mode == Mode.INITIALIZE_ONLY && !initializationEditorReady
+                    && configurationKeysTracked.contains(key) && initializationInitial.containsKey(key)
+                            ? initializationInitial.get(key) : properties.getProfileValue(currentProfile, key);
 
             if (val == null)
                 val = "";
@@ -1778,6 +2086,17 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 ((javax.swing.text.JTextComponent) comp).setText(val);
             }
             updateColor(comp, key);
+        }
+        for (Map.Entry<String, String> entry : initializationEdits.entrySet()) {
+            setInitializationEditorValue(entry.getKey(), entry.getValue());
+        }
+        initializationRefreshing = false;
+        if (mode == Mode.INITIALIZE_ONLY) {
+            initializationEditorReady = true;
+            for (String key : configurationKeysTracked) {
+                updateColor(propertyComponents.get(key), key);
+            }
+            applyInitializationFilter();
         }
 
         // Update the installed version label
@@ -1877,6 +2196,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 && Boolean.valueOf(initialized).equals(renderedInitializationState)) {
             return;
         }
+        refreshInitializationBaseline();
         Map<String, String> edits = new LinkedHashMap<>();
         for (String key : configurationKeysTracked) {
             Supplier<String> supplier = properties.valueSuppliers().get(key);
@@ -2269,6 +2589,93 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         return textField;
     }
 
+    private static final String EDITOR_FIELD_PROPERTY = "initialization.editorField";
+
+    /** Editable combo whose editor is the row's text field; survives look-and-feel changes. */
+    private static final class InitializationValueCombo extends JComboBox<String> {
+        private javax.swing.ComboBoxEditor retainedEditor;
+        private boolean rebuilding;
+
+        @Override
+        public void updateUI() {
+            boolean was = rebuilding;
+            rebuilding = true;
+            try {
+                super.updateUI();
+                if (retainedEditor != null) {
+                    ((JComponent) retainedEditor.getEditorComponent()).setBorder(null);
+                    setEditor(retainedEditor);
+                    ConfigurationUtils.styleComboEditor(this);
+                }
+            } finally {
+                rebuilding = was;
+            }
+        }
+    }
+
+    /**
+     * Wraps a row's text field in an editable dropdown offering the current, my.ini (saved),
+     * initial and default values, like the Configuration panel's value selects.
+     */
+    private JComboBox<String> createInitializationValueCombo(String propertyKey, JTextField field) {
+        InitializationValueCombo combo = new InitializationValueCombo();
+        combo.setEditable(true);
+        combo.putClientProperty(EDITOR_FIELD_PROPERTY, field);
+        javax.swing.ComboBoxEditor editor = new javax.swing.ComboBoxEditor() {
+            @Override public Component getEditorComponent() { return field; }
+            @Override public void setItem(Object item) {
+                String text = item == null ? "" : item.toString();
+                if (!combo.rebuilding && !field.getText().equals(text)) {
+                    field.setText(text);
+                }
+            }
+            @Override public Object getItem() { return field.getText(); }
+            @Override public void selectAll() { field.selectAll(); }
+            @Override public void addActionListener(ActionListener l) { field.addActionListener(l); }
+            @Override public void removeActionListener(ActionListener l) { field.removeActionListener(l); }
+        };
+        combo.retainedEditor = editor;
+        // Installed borderless so the L&F adds the same field margin as the Configuration panel.
+        field.setBorder(null);
+        combo.rebuilding = true;
+        try {
+            combo.setEditor(editor);
+            ConfigurationUtils.styleComboEditor(combo);
+        } finally {
+            combo.rebuilding = false;
+        }
+        combo.setMinimumSize(new Dimension(80, combo.getMinimumSize().height));
+        combo.setRenderer(ConfigurationUtils.stateAwareDropdownRenderer(
+                field::getText,
+                () -> initializationSaved.get(propertyKey),
+                () -> INITIALIZATION_DEFAULTS.get(propertyKey),
+                () -> initializationInitial.get(propertyKey)));
+        combo.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+            @Override public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                Set<String> choices = new java.util.LinkedHashSet<>();
+                choices.add(field.getText());
+                choices.add(initializationSaved.get(propertyKey));
+                choices.add(initializationInitial.get(propertyKey));
+                choices.add(INITIALIZATION_DEFAULTS.get(propertyKey));
+                String current = field.getText();
+                combo.rebuilding = true;
+                try {
+                    combo.removeAllItems();
+                    for (String choice : choices) {
+                        if (choice != null && !choice.isEmpty()) combo.addItem(choice);
+                    }
+                    combo.setSelectedIndex(-1);
+                    combo.getEditor().setItem(current);
+                } finally {
+                    combo.rebuilding = false;
+                }
+            }
+            @Override public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) { }
+            @Override public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) { }
+        });
+        return combo;
+    }
+
     // Refreshes the visible profile list from disk and keeps the combo box
     // selection consistent.
     // This is important because the panel is designed to own exactly one
@@ -2618,9 +3025,6 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private void initializeDatabase() {
         logger.info("DATABASE STEP 2: Starting MariaDB instance initialization for profile '{}'...",
                 currentProfile.getProfileName());
-        if (!validateInitializationPrerequisites())
-            return;
-
         // Transfer GUI data to profile for Step 2
         for (String key : currentProfile.getVisibleProperties()) {
             Supplier<String> supplier = properties.valueSuppliers().get(key);
@@ -2629,7 +3033,34 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             }
         }
 
+        if (!validateInitializationPrerequisites())
+            return;
+        if (mode == Mode.INITIALIZE_ONLY && !confirmDataDirectoryReplacement()) {
+            return;
+        }
         executeInitializationWorker(profileRootPath, currentProfile.getPort());
+    }
+
+    private boolean confirmDataDirectoryReplacement() {
+        Path dataPath = currentProfile.getDataPath();
+        if (dataPath == null || !Files.isDirectory(dataPath)) {
+            return true;
+        }
+        try (java.util.stream.Stream<Path> entries = Files.list(dataPath)) {
+            if (entries.findAny().isEmpty()) {
+                return true;
+            }
+        } catch (IOException e) {
+            logger.error("Failed to inspect MariaDB data directory {}", dataPath, e);
+            JOptionPane.showMessageDialog(this, "Cannot inspect the data directory: " + e.getMessage(),
+                    "Initialization Error", JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
+        return JOptionPane.showConfirmDialog(this,
+                "Initialization will delete all existing contents of:\n" + dataPath.toAbsolutePath()
+                        + "\n\nContinue?",
+                "Confirm Database Initialization", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE)
+                == JOptionPane.YES_OPTION;
     }
 
     private boolean validateInitializationPrerequisites() {
@@ -2679,7 +3110,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         SwingWorker<Void, ProgressInfo> worker = new SwingWorker<>() {
             @Override
             protected Void doInBackground() throws Exception {
-                currentProfile.initializeInstance(new DatabaseConfigurationUtils.ProgressListener() {
+                DatabaseConfigurationUtils.ProgressListener listener = new DatabaseConfigurationUtils.ProgressListener() {
                     @Override
                     public void onProgress(String message, int progress) {
                         publish(new ProgressInfo(message, progress));
@@ -2689,7 +3120,12 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                     public void onLog(String line) {
                         appendLog(line);
                     }
-                });
+                };
+                if (mode == Mode.INITIALIZE_ONLY) {
+                    currentProfile.initializeInstancePreservingConfig(listener);
+                } else {
+                    currentProfile.initializeInstance(listener);
+                }
                 return null;
             }
 
@@ -2709,12 +3145,30 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 initializeDatabaseBtn.setEnabled(true); // Re-enable button
                 try {
                     get(); // Check for exceptions from doInBackground
+                    if (mode == Mode.INITIALIZE_ONLY) {
+                        refreshInitializationBaseline();
+                        for (String key : configurationKeysTracked) {
+                            if (initializationSaved.containsKey(key)) {
+                                setInitializationEditorValue(key, initializationSaved.get(key));
+                            }
+                        }
+                    }
                     updateUIFromData();
                     JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
                             "MariaDB instance initialized successfully for profile '" + currentProfile.getProfileName()
                                     + "'.",
                             "Operation Complete", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception e) {
+                    if (mode == Mode.INITIALIZE_ONLY) {
+                        refreshInitializationBaseline();
+                        updateUIFromData();
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        logger.error("MariaDB initialization failed", cause);
+                        JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
+                                "Database initialization failed: " + cause.getMessage(),
+                                "Operation Error", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
                     JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
                             "Database initialization failed: " + e.getCause().getMessage(),
                             "Operation Error", JOptionPane.ERROR_MESSAGE);
@@ -3392,6 +3846,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             }
             if (openConfigFileBtn != null) {
                 openConfigFileBtn.setEnabled(false);
+                openConfigFileBtn.setVisible(false);
             }
             if (startDbBtn != null) {
                 startDbBtn.setEnabled(false);
@@ -3453,9 +3908,12 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
         if (updateConfigFileBtn != null)
             updateConfigFileBtn.setEnabled(!isNoProfileSelected && step2Completed);
-        if (openConfigFileBtn != null)
-            openConfigFileBtn.setEnabled(
-                    !isNoProfileSelected && step2Completed && currentProfile.getConfigFilePath() != null);
+        if (openConfigFileBtn != null) {
+            String configPath = currentProfile.getConfigFilePath();
+            boolean configExists = configPath != null && !configPath.isEmpty() && new File(configPath).isFile();
+            openConfigFileBtn.setVisible(configExists);
+            openConfigFileBtn.setEnabled(configExists && !isNoProfileSelected);
+        }
     }
 
     private void addPermissionProperty(JPanel panel, String propertyKey, String labelText, String initialPermissions,
@@ -3487,6 +3945,25 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         row.separatorConstraints = "span, growx, wrap, gaptop 2, gapbottom 2";
         panel.add(row.separator, row.separatorConstraints);
         allPropertyRows.add(row);
+    }
+
+    private void showMariaDbParameterHelp(Component owner, String propertyKey) {
+        String description = switch (propertyKey) {
+            case MariadbProfile.CFG_PORT -> "The TCP port on which the MariaDB server listens for connections. "
+                    + "The default is " + MariadbProfile.DEFAULT_PORT + ".";
+            case MariadbProfile.CFG_DATADIR -> "The directory where MariaDB stores its database files. "
+                    + "A relative path is resolved from the MariaDB installation directory. "
+                    + "The data directory cannot be changed here after initialization.";
+            case MariadbProfile.CFG_LOG_ERROR -> "The path to the MariaDB error log.";
+            case MariadbProfile.CFG_PID_FILE -> "The path to the MariaDB server process ID file.";
+            case MariadbProfile.CFG_BIND_ADDRESS -> "The network address on which MariaDB accepts connections.";
+            case MariadbProfile.CFG_INNODB_FLUSH -> "Controls InnoDB transaction log flushing. "
+                    + "Values 0, 1 and 2 trade durability for performance; consult the MariaDB documentation.";
+            default -> "This is a MariaDB server configuration parameter. "
+                    + "Consult the MariaDB documentation for its meaning, supported values, and version compatibility.";
+        };
+        String safeKey = propertyKey.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        HelpDialog.show(owner, "MariaDB Parameter Information", HelpDialog.profileContent(safeKey, description));
     }
 
     private void addProperty(JPanel panel, String propertyKey, String labelText, JTextField existingTextField) {
@@ -3531,12 +4008,20 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 Object selectedItem = combo.getSelectedItem();
                 return selectedItem != null ? selectedItem.toString() : "";
             });
+            if (mode == Mode.INITIALIZE_ONLY && panel == step2ContentPanel) {
+                combo.setRenderer(ConfigurationUtils.stateAwareDropdownRenderer(
+                        () -> String.valueOf(combo.getSelectedItem()),
+                        () -> initializationSaved.get(propertyKey),
+                        () -> INITIALIZATION_DEFAULTS.get(propertyKey),
+                        () -> initializationInitial.get(propertyKey)));
+            }
             combo.addActionListener(e -> {
                 updateColor(combo, propertyKey);
             });
         } else {
             final JTextField textField = (existingTextField != null) ? existingTextField : createStyledTextField("");
-            inputComponent = textField;
+            inputComponent = mode == Mode.INITIALIZE_ONLY && panel == step2ContentPanel && existingTextField == null
+                    ? createInitializationValueCombo(propertyKey, textField) : textField;
             properties.valueSuppliers().put(propertyKey, () -> {
                 String text = textField.getText();
                 return text != null ? text : "";
@@ -3565,7 +4050,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         row.input = inputComponent;
 
         // Check if this is a my.ini configuration property (typically Step 2)
-        boolean isMyIni = currentProfile != null && propertyKey != null && currentProfile.isMyIniProperty(propertyKey);
+        boolean isMyIni = mode != Mode.INITIALIZE_ONLY && currentProfile != null && propertyKey != null
+                && currentProfile.isMyIniProperty(propertyKey);
         boolean step2Completed = currentProfile != null && currentProfile.isStep2Completed();
 
         // Removal/Refresh icons only visible after Step 2 completion (Requirement 1)
@@ -3637,6 +4123,10 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         }
 
         JButton helpBtn = new HelpButton();
+        if (panel == step2ContentPanel) {
+            helpBtn.setToolTipText("Information about " + propertyKey);
+            helpBtn.addActionListener(e -> showMariaDbParameterHelp(helpBtn, propertyKey));
+        }
         row.help = helpBtn;
         row.helpConstraints = "wrap";
         panel.add(helpBtn, row.helpConstraints);
@@ -3729,6 +4219,38 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     private void updateColor(JComponent comp, String propKey) {
+        if (mode == Mode.INITIALIZE_ONLY && configurationKeysTracked.contains(propKey)) {
+            if (comp == null) return;
+            JComponent target = comp.getClientProperty(EDITOR_FIELD_PROPERTY) instanceof JTextField editorField
+                    ? editorField : comp;
+            Supplier<String> supplier = properties.valueSuppliers().get(propKey);
+            String value = supplier == null ? "" : supplier.get();
+            boolean unsaved = isInitializationUnsaved(propKey);
+            target.setForeground(unsaved ? GuiColors.getUnsaved() : GuiColors.getSaved());
+            target.setToolTipText("Status: " + (unsaved ? "Unsaved" : "Saved")
+                    + (initializationInitial.containsKey(propKey)
+                            ? "; initial value: " + initializationInitial.get(propKey) : "")
+                    + (INITIALIZATION_DEFAULTS.containsKey(propKey)
+                            ? "; default: " + INITIALIZATION_DEFAULTS.get(propKey) : ""));
+            Font base = UIManager.getFont(target instanceof JComboBox ? "ComboBox.font" : "TextField.font");
+            if (base != null) {
+                target.setFont(base.deriveFont(ConfigurationUtils.valueStateStyle(
+                        initializationInitial.containsKey(propKey)
+                                && Objects.equals(value, initializationInitial.get(propKey)),
+                        INITIALIZATION_DEFAULTS.containsKey(propKey)
+                                && Objects.equals(value, INITIALIZATION_DEFAULTS.get(propKey)))));
+            }
+            allPropertyRows.stream().filter(r -> propKey.equals(r.propertyKey) && r.originalParent == step2ContentPanel)
+                    .findFirst().ifPresent(row -> {
+                        row.label.setText(row.labelText + (unsaved ? " *" : ""));
+                        row.label.setForeground(unsaved ? GuiColors.getUnsaved() : GuiColors.getSaved());
+                    });
+            if (!initializationRefreshing) {
+                applyInitializationFilter();
+                if (stateChangeCallback != null) SwingUtilities.invokeLater(stateChangeCallback);
+            }
+            return;
+        }
         // The value-state decision (unsaved / applied / saved + modified) is
         // the model's contract; this panel only applies the Swing result.
         MariaDBPropertiesModel.ValueState state = properties.valueState(currentProfile, propKey);
@@ -3737,6 +4259,10 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         PropertyRow row = allPropertyRows.stream().filter(r -> propKey.equals(r.propertyKey)).findFirst().orElse(null);
         if (row != null && row.label != null) {
             row.label.setText(state.isModified() ? row.labelText + " *" : row.labelText);
+        }
+        if (mode == Mode.INITIALIZE_ONLY && configurationKeysTracked.contains(propKey)
+                && stateChangeCallback != null) {
+            SwingUtilities.invokeLater(stateChangeCallback);
         }
     }
 
@@ -4320,6 +4846,19 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         if (this.currentProfile != null && this.profileRootPath != null) {
             if (reload) {
                 loadProfileData();
+            }
+            if (mode == Mode.INITIALIZE_ONLY) {
+                refreshInitializationBaseline();
+                for (Map.Entry<String, String> entry : initializationSaved.entrySet()) {
+                    if (!currentProfile.getVisibleProperties().contains(entry.getKey())) {
+                        currentProfile.addVisibleProperty(entry.getKey(),
+                                currentProfile.getConfiguration().getOrDefault(entry.getKey(), entry.getValue()));
+                    }
+                }
+                initializationInitial.clear();
+                initializationInitial.putAll(currentProfile.getConfiguration());
+                initializationInitial.putAll(initializationSaved);
+                initializationEditorReady = false;
             }
             updateUIFromData();
         }

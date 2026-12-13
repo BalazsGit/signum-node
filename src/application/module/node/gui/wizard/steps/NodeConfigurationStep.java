@@ -16,17 +16,25 @@ import application.module.node.props.Prop;
 import application.module.node.props.Props;
 import application.module.node.Signum;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.CheckboxGroupPanel;
+import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.IconFontCache;
+import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.RowTablePanel;
+import application.utils.gui.SearchMatchPanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.Box;
+import javax.swing.ComboBoxEditor;
+import javax.swing.DefaultComboBoxModel;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -34,6 +42,7 @@ import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JEditorPane;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
@@ -41,6 +50,8 @@ import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.event.PopupMenuEvent;
+import javax.swing.event.PopupMenuListener;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -55,14 +66,17 @@ import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.ActionListener;
 import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.TreeMap;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
@@ -72,7 +86,7 @@ import java.util.function.Consumer;
  * <p>
  * The profile NAME and the NETWORK (mainnet / testnet — mocknet is not
  * offered for now) live in the first step ({@link ProfileNameStep}). The three
- * port inputs are plain editable fields pre-filled with the property's default
+ * port inputs are editable fields pre-filled with the property's default
  * port and use the profile editor's property-information help — there is no
  * "use default ports" toggle: the fields always hold a value and that value
  * is what the profile gets.
@@ -90,7 +104,9 @@ import java.util.function.Consumer;
  * it, and the virtual profile is read back into the wizard's fields on close,
  * including dynamic inputs for additional saved overrides — the virtual profile is
  * the authoritative source of the profile's properties (the finish step persists
- * it as the file).
+ * it as the file). The Saved / Unsaved filter compares the live inputs with a
+ * separately recorded session baseline; saving visible rows updates that baseline
+ * without writing a file or discarding hidden edits.
  * </p>
  */
 public class NodeConfigurationStep implements WizardStep {
@@ -114,8 +130,6 @@ public class NodeConfigurationStep implements WizardStep {
         }
     };
     private final JPanel content = new JPanel();
-    // Port values have no predefined choice catalog, so they use plain
-    // editable inputs rather than editable dropdowns.
     private final JTextField apiPortField = new JTextField(String.valueOf(Props.API_PORT.getDefaultValue()), 8);
     private final JTextField p2pPortField = new JTextField(String.valueOf(Props.P2P_PORT.getDefaultValue()), 8);
     private final JTextField wsPortField = new JTextField(
@@ -131,11 +145,27 @@ public class NodeConfigurationStep implements WizardStep {
     private final RowTablePanel configurationRows =
             new RowTablePanel(new GridBagLayout(), 0, RowTablePanel.RowSeparator.class);
     private final Map<String, JComponent> additionalSettingFields = new HashMap<>();
+    private final Map<String, JComboBox<String>> valueCombos = new HashMap<>();
     private final Map<String, JPanel> portInputPanels = new HashMap<>();
     private final Map<String, JLabel> portValidationLabels = new HashMap<>();
     private final Map<String, JButton> portResetButtons = new HashMap<>();
     private final Map<String, Color> portNormalForegrounds = new HashMap<>();
+    private final Map<String, ConfigurationRow> valueRows = new java.util.LinkedHashMap<>();
+    private final Map<String, JComponent> sectionHeadings = new java.util.LinkedHashMap<>();
+    private final Map<String, String> rowSections = new HashMap<>();
+    private String currentSection;
+    private final Map<String, String> savedValues = new HashMap<>();
+    private final Map<String, String> initialValues = new HashMap<>();
+    private final CheckboxGroupPanel valueFilter = new CheckboxGroupPanel("Show values");
+    private final JCheckBox showUnsaved = valueFilter.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
+    private final JCheckBox showSaved = valueFilter.addCheckbox("Saved", GuiColors.getSaved(), true);
+    private final SearchMatchPanel search = new SearchMatchPanel("Filter by name or non-sensitive value.");
+    private final JButton saveVisible = new JButton();
+    private final JButton resetVisible = new JButton();
+    private final JButton resetDefaultsVisible = new JButton();
+    private String snapshotProfileName;
     private boolean refreshingAdditionalSettings = false;
+    private boolean rebuildingValueCombos = false;
     // The advanced settings: an icon that opens the full profile editor dialog.
     private final JButton advancedBtn = new JButton();
     private NodeConfigurationPanel advancedPanel; // (re)built on every open
@@ -189,6 +219,64 @@ public class NodeConfigurationStep implements WizardStep {
         advancedBtn.setAlignmentX(0f);
         advancedBtn.addActionListener(e -> openAdvanced());
 
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        actions.setOpaque(false);
+        actions.setAlignmentX(0f);
+        ConfigurationUtils.styleProfileIconButton(resetDefaultsVisible, ProfileActionIcon.RESET_PROFILE_TO_DEFAULTS,
+                GuiConstants.getToolBarIconSize());
+        resetDefaultsVisible.setToolTipText("Reset to Default: restore the visible rows to their default values.");
+        resetDefaultsVisible.addActionListener(e -> resetVisibleDefaults());
+        ConfigurationUtils.styleProfileIconButton(resetVisible, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+        resetVisible.setToolTipText("Reset to Saved: restore the visible rows from the wizard session.");
+        resetVisible.addActionListener(e -> resetVisibleValues());
+        ConfigurationUtils.styleProfileIconButton(saveVisible, FontAwesome.FLOPPY_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+        saveVisible.setToolTipText("Save: record the visible rows in the wizard session, not in a file.");
+        saveVisible.addActionListener(e -> saveVisibleValues());
+        actions.add(resetDefaultsVisible);
+        actions.add(resetVisible);
+        actions.add(saveVisible);
+        content.add(actions);
+
+        JPanel filters = new JPanel(new GridBagLayout());
+        filters.setOpaque(false);
+        filters.setAlignmentX(0f);
+        HelpButton help = new HelpButton();
+        help.setToolTipText("Show values information");
+        help.addActionListener(e -> HelpDialog.showValues(help,
+                "The wizard keeps values in memory; the profile file is created only on Finish. "
+                        + "Edits immediately update the virtual profile. Save records the visible rows "
+                        + "as the session baseline used by Reset to Saved. Reset to Default restores "
+                        + "the visible rows' defaults without saving. The value dropdowns offer "
+                        + "the saved, initialized and default values where available; sensitive values "
+                        + "are not listed.",
+                List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                "Differs from the saved session baseline; marked with *."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                "Matches the saved session baseline, not a file on disk."))));
+        valueFilter.add(help);
+        valueFilter.setChangeListener(button -> refreshValueRows());
+        search.setSearchTextListener(text -> refreshValueRows());
+        search.setLayout(new net.miginfocom.swing.MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40::,fill][][][]", ""));
+        search.getSearchField().setMinimumSize(new Dimension(40, search.getSearchField().getMinimumSize().height));
+        search.setMinimumSize(new Dimension(80, search.getMinimumSize().height));
+        GridBagConstraints filterConstraints = new GridBagConstraints();
+        filterConstraints.anchor = GridBagConstraints.WEST;
+        filters.add(valueFilter, filterConstraints);
+        // Compact, like the Configuration panel: a 4px gap and the search box at its own preferred width
+        // (it only shrinks when the wizard is too narrow); the filler absorbs the remaining width.
+        filterConstraints.gridx = 1;
+        filterConstraints.fill = GridBagConstraints.HORIZONTAL;
+        filterConstraints.insets = new Insets(0, 4, 0, 0);
+        filters.add(search, filterConstraints);
+        filterConstraints.gridx = 2;
+        filterConstraints.weightx = 1;
+        filterConstraints.insets = new Insets(0, 0, 0, 0);
+        filters.add(Box.createHorizontalGlue(), filterConstraints);
+        ConfigurationUtils.unifyTitledBoxHeights(valueFilter, search);
+        content.add(filters);
+
         configurationRows.setOpaque(false);
         configurationRows.setAlignmentX(0f);
         ConfigurationUtils.styleInputComponent(dbUrlField);
@@ -197,7 +285,7 @@ public class NodeConfigurationStep implements WizardStep {
         dbUrlValidationLabel.setVisible(false);
         dbUrlField.getDocument().addDocumentListener(docListener(this::onDbUrlChanged));
         dbUrlInputPanel.setOpaque(false);
-        dbUrlInputPanel.add(dbUrlField, BorderLayout.CENTER);
+        dbUrlInputPanel.add(createEditableValueCombo(Props.DB_URL.getName(), dbUrlField), BorderLayout.CENTER);
         dbUrlInputPanel.add(dbUrlValidationLabel, BorderLayout.SOUTH);
         content.add(Box.createVerticalStrut(8));
         JComponent rowsLayer = configurationRows.createLayer();
@@ -210,9 +298,7 @@ public class NodeConfigurationStep implements WizardStep {
         // and leaves the extra space below.
         panel.add(content, BorderLayout.NORTH);
 
-        // There are no predefined port choices. The direct text fields mirror
-        // keystrokes live into the virtual in-memory profile and show inline
-        // validation with a one-click reset when the value is invalid.
+        // The text editors mirror keystrokes live and retain inline validation.
         portInputPanels.put(Props.API_PORT.getName(), createPortInput(apiPortField, Props.API_PORT,
                 value -> {
                     if (boundContext != null) {
@@ -255,7 +341,7 @@ public class NodeConfigurationStep implements WizardStep {
 
         JPanel fieldRow = new JPanel(new BorderLayout(ConfigurationUtils.INPUT_ACTION_GAP, 0));
         fieldRow.setOpaque(false);
-        fieldRow.add(field, BorderLayout.CENTER);
+        fieldRow.add(createEditableValueCombo(prop.getName(), field), BorderLayout.CENTER);
         fieldRow.add(resetButton, BorderLayout.EAST);
 
         JPanel inputPanel = new JPanel(new BorderLayout(0, 2));
@@ -279,6 +365,8 @@ public class NodeConfigurationStep implements WizardStep {
         field.setForeground(invalid ? GuiColors.getContrastRed() : portNormalForegrounds.get(prop.getName()));
         field.setToolTipText(error);
         field.putClientProperty(FlatClientProperties.OUTLINE,
+                invalid ? FlatClientProperties.OUTLINE_ERROR : null);
+        valueCombos.get(prop.getName()).putClientProperty(FlatClientProperties.OUTLINE,
                 invalid ? FlatClientProperties.OUTLINE_ERROR : null);
         JButton resetButton = portResetButtons.get(prop.getName());
         resetButton.setVisible(invalid);
@@ -336,6 +424,10 @@ public class NodeConfigurationStep implements WizardStep {
         try {
             configurationRows.removeAll();
             additionalSettingFields.clear();
+            valueCombos.keySet().removeIf(key -> !STEP_MANAGED_PROPERTIES.contains(key));
+            valueRows.clear();
+            sectionHeadings.clear();
+            rowSections.clear();
             int row = addSectionHeading("Database", 0);
             row = addConfigurationRow("Database URL", dbUrlInputPanel, Props.DB_URL.getName(),
                     Props.DB_URL.getDefaultValue(), "Database URL", row);
@@ -379,10 +471,13 @@ public class NodeConfigurationStep implements WizardStep {
         } finally {
             refreshingAdditionalSettings = false;
         }
+        refreshValueRows();
     }
 
     private int addSectionHeading(String title, int row) {
         JEditorPane heading = WizardTexts.responsiveHeading(title);
+        currentSection = title;
+        sectionHeadings.put(title, heading);
         RowTablePanel.markSectionHeader(heading);
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = 0;
@@ -446,7 +541,350 @@ public class NodeConfigurationStep implements WizardStep {
         line.setPreferredSize(new Dimension(0, 2));
         line.setMinimumSize(new Dimension(0, 2));
         configurationRows.add(line, separator);
+        valueRows.put(propertyName, new ConfigurationRow(labelText, label, input, help, line, defaultValue));
+        rowSections.put(propertyName, currentSection);
         return row + 2;
+    }
+
+    private record ConfigurationRow(String name, JLabel label, JComponent input, JButton help,
+                                    JComponent separator, Object defaultValue) {
+    }
+
+    private final class ValueCombo extends JComboBox<String> {
+        private ComboBoxEditor retainedEditor;
+
+        @Override
+        public void updateUI() {
+            boolean wasRebuilding = rebuildingValueCombos;
+            rebuildingValueCombos = true;
+            try {
+                super.updateUI();
+                if (retainedEditor != null) {
+                    ((JComponent) retainedEditor.getEditorComponent()).setBorder(null);
+                    setEditor(retainedEditor);
+                    ConfigurationUtils.styleComboEditor(this);
+                }
+            } finally {
+                rebuildingValueCombos = wasRebuilding;
+            }
+        }
+    }
+
+    private JComboBox<String> createEditableValueCombo(String key, JTextField field) {
+        ValueCombo combo = new ValueCombo();
+        combo.setEditable(true);
+        ComboBoxEditor editor = new ComboBoxEditor() {
+            @Override public Component getEditorComponent() { return field; }
+            @Override public Object getItem() { return field.getText(); }
+            @Override public void setItem(Object item) {
+                String text = Objects.toString(item, "");
+                if (!rebuildingValueCombos && !field.getText().equals(text)) {
+                    field.setText(text);
+                }
+            }
+            @Override public void selectAll() { field.selectAll(); }
+            @Override public void addActionListener(ActionListener listener) { field.addActionListener(listener); }
+            @Override public void removeActionListener(ActionListener listener) { field.removeActionListener(listener); }
+        };
+        combo.retainedEditor = editor;
+        // The editor must be installed borderless (as the Configuration panel's default editor is),
+        // otherwise the L&F does not add the field margin and the text sits flush at the left.
+        field.setBorder(null);
+        installValueComboEditor(combo, editor);
+        combo.setMinimumSize(new Dimension(80, combo.getMinimumSize().height));
+        registerValueCombo(key, combo);
+        return combo;
+    }
+
+    private void installValueComboEditor(JComboBox<String> combo, ComboBoxEditor editor) {
+        boolean wasRebuilding = rebuildingValueCombos;
+        rebuildingValueCombos = true;
+        try {
+            combo.setEditor(editor);
+            ConfigurationUtils.styleComboEditor(combo);
+        } finally {
+            rebuildingValueCombos = wasRebuilding;
+        }
+    }
+
+    private void registerValueCombo(String key, JComboBox<String> combo) {
+        valueCombos.put(key, combo);
+        combo.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object item, int index,
+                    boolean selected, boolean focused) {
+                JList<?> actualList = list == null ? new JList<>() : list;
+                if (list != null && index >= 0) {
+                    ComboBoxItemToolTips.install(list, value -> valueChoiceTooltip(key, combo, value));
+                }
+                Component component = super.getListCellRendererComponent(actualList, item, index, selected, focused);
+                ConfigurationRow row = valueRows.get(key);
+                if (row != null && item != null) {
+                    String text = item.toString();
+                    String value = combo.isEditable() && !STEP_MANAGED_PROPERTIES.contains(key)
+                            ? ConfigurationUtils.propertyValueFromEditing(text) : text;
+                    boolean saved = Objects.equals(savedValues.get(key), value) && savedValues.containsKey(key);
+                    boolean initial = Objects.equals(initialValues.get(key), value) && initialValues.containsKey(key);
+                    boolean defaultValue = row.defaultValue() != null
+                            && Objects.equals(String.valueOf(row.defaultValue()), value);
+                    component.setForeground(saved ? GuiColors.getSaved() : GuiColors.getUnsaved());
+                    component.setFont(actualList.getFont().deriveFont(
+                            ConfigurationUtils.valueStateStyle(initial, defaultValue)));
+                    setToolTipText(valueChoiceTooltip(key, combo, item));
+                }
+                return component;
+            }
+        });
+        combo.addPopupMenuListener(new PopupMenuListener() {
+            @Override public void popupMenuWillBecomeVisible(PopupMenuEvent event) { rebuildValueCombo(key, combo); }
+            @Override public void popupMenuWillBecomeInvisible(PopupMenuEvent event) { }
+            @Override public void popupMenuCanceled(PopupMenuEvent event) { }
+        });
+    }
+
+    private String valueChoiceTooltip(String key, JComboBox<String> combo, Object item) {
+        ConfigurationRow row = valueRows.get(key);
+        if (row == null || item == null) {
+            return null;
+        }
+        String text = item.toString();
+        String value = combo.isEditable() && !STEP_MANAGED_PROPERTIES.contains(key)
+                ? ConfigurationUtils.propertyValueFromEditing(text) : text;
+        boolean saved = savedValues.containsKey(key) && Objects.equals(savedValues.get(key), value);
+        boolean initial = initialValues.containsKey(key) && Objects.equals(initialValues.get(key), value);
+        boolean defaultValue = row.defaultValue() != null
+                && Objects.equals(String.valueOf(row.defaultValue()), value);
+        return (saved ? "Saved" : "Unsaved")
+                + (initial && ConfigurationUtils.SHOW_INIT_CUE ? " / Init" : "")
+                + (defaultValue && ConfigurationUtils.SHOW_DEFAULT_CUE ? " / Default" : "");
+    }
+
+    private void rebuildValueCombo(String key, JComboBox<String> combo) {
+        ConfigurationRow row = valueRows.get(key);
+        if (row == null) {
+            return;
+        }
+        String current = rowValue(key, row);
+        LinkedHashSet<String> choices = new LinkedHashSet<>();
+        String[] options = additionalSettingOptions(key);
+        if (options != null) {
+            choices.addAll(java.util.Arrays.asList(options));
+        }
+        addComboChoice(choices, key, combo, current);
+        addComboChoice(choices, key, combo, savedValues.get(key));
+        if (ConfigurationUtils.SHOW_INIT_CUE) {
+            addComboChoice(choices, key, combo, initialValues.get(key));
+        }
+        if (ConfigurationUtils.SHOW_DEFAULT_CUE && row.defaultValue() != null) {
+            addComboChoice(choices, key, combo, String.valueOf(row.defaultValue()));
+        }
+        List<String> existing = new ArrayList<>();
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            existing.add(combo.getItemAt(i));
+        }
+        if (existing.equals(new ArrayList<>(choices))) {
+            return;
+        }
+        String selected = combo.isEditable() && !STEP_MANAGED_PROPERTIES.contains(key)
+                ? ConfigurationUtils.propertyValueForEditing(current) : current;
+        rebuildingValueCombos = true;
+        try {
+            combo.setModel(new DefaultComboBoxModel<>(choices.toArray(String[]::new)));
+            combo.setSelectedItem(selected);
+        } finally {
+            rebuildingValueCombos = false;
+        }
+    }
+
+    private void addComboChoice(LinkedHashSet<String> choices, String key, JComboBox<String> combo, String value) {
+        if (value == null || (Props.DB_URL.getName().equals(key)
+                && (value.contains("@") || value.contains("?") || value.contains(";")))) {
+            return;
+        }
+        choices.add(combo.isEditable() && !STEP_MANAGED_PROPERTIES.contains(key)
+                ? ConfigurationUtils.propertyValueForEditing(value) : value);
+    }
+
+    private JComponent valueEditor(String key, ConfigurationRow row) {
+        return valueCombos.containsKey(key) ? valueCombos.get(key) : row.input();
+    }
+
+    private String rowValue(String key, ConfigurationRow row) {
+        JComponent editor = valueEditor(key, row);
+        if (editor instanceof JCheckBox checkbox) {
+            return String.valueOf(checkbox.isSelected());
+        }
+        if (editor instanceof JTextField field) {
+            return STEP_MANAGED_PROPERTIES.contains(key) ? field.getText()
+                    : ConfigurationUtils.propertyValueFromEditing(field.getText());
+        }
+        if (editor instanceof JComboBox<?> combo) {
+            Object item = combo.isEditable() ? combo.getEditor().getItem() : combo.getSelectedItem();
+            String value = Objects.toString(item, "");
+            return combo.isEditable() && !STEP_MANAGED_PROPERTIES.contains(key)
+                    ? ConfigurationUtils.propertyValueFromEditing(value) : value;
+        }
+        throw new IllegalStateException("Unsupported setting editor: " + key);
+    }
+
+    private void setRowValue(String key, ConfigurationRow row, String value) {
+        JComponent editor = valueEditor(key, row);
+        if (editor instanceof JCheckBox checkbox) {
+            checkbox.setSelected(Boolean.parseBoolean(value));
+            onAdditionalSettingChanged(key, value);
+        } else if (editor instanceof JTextField field) {
+            field.setText(STEP_MANAGED_PROPERTIES.contains(key) ? value
+                    : ConfigurationUtils.propertyValueForEditing(value));
+        } else if (editor instanceof JComboBox<?> combo) {
+            if (combo.isEditable()) {
+                combo.getEditor().setItem(!STEP_MANAGED_PROPERTIES.contains(key)
+                        ? ConfigurationUtils.propertyValueForEditing(value) : value);
+            } else {
+                combo.setSelectedItem(value);
+            }
+        } else {
+            throw new IllegalStateException("Unsupported setting editor: " + key);
+        }
+    }
+
+    private boolean rowUnsaved(String key, ConfigurationRow row) {
+        return savedValues.containsKey(key) && !Objects.equals(savedValues.get(key), rowValue(key, row));
+    }
+
+    private void refreshValueRows() {
+        boolean visibleChanges = false;
+        boolean visibleDefaults = false;
+        java.util.Set<String> visibleSections = new java.util.HashSet<>();
+        String query = search.getSearchText().trim().toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, ConfigurationRow> entry : valueRows.entrySet()) {
+            String key = entry.getKey();
+            ConfigurationRow row = entry.getValue();
+            String value = rowValue(key, row);
+            boolean unsaved = rowUnsaved(key, row);
+            boolean match = query.isEmpty() || key.toLowerCase(Locale.ROOT).contains(query)
+                    || row.name().toLowerCase(Locale.ROOT).contains(query)
+                    || (!isSensitiveRowValue(key) && value.toLowerCase(Locale.ROOT).contains(query));
+            boolean visible = match && (unsaved ? showUnsaved.isSelected() : showSaved.isSelected());
+            row.label().setVisible(visible);
+            row.input().setVisible(visible);
+            row.help().setVisible(visible);
+            row.separator().setVisible(visible);
+            if (visible) {
+                visibleSections.add(rowSections.get(key));
+            }
+            row.label().setText(row.name() + (unsaved ? " *" : ""));
+            if (initialValues.containsKey(key)) {
+                row.label().setToolTipText(key + " — Init value: "
+                        + (isSensitiveRowValue(key) ? "(hidden)" : initialValues.get(key)));
+            }
+            JComponent editor = valueEditor(key, row);
+            int style = ConfigurationUtils.valueStateStyle(
+                    initialValues.containsKey(key) && Objects.equals(initialValues.get(key), value),
+                    row.defaultValue() != null && Objects.equals(String.valueOf(row.defaultValue()), value));
+            Color color = visibleValueError(key) != null ? GuiColors.getContrastRed()
+                    : unsaved ? GuiColors.getUnsaved() : GuiColors.getSaved();
+            editor.setForeground(color);
+            editor.setFont(editor.getFont().deriveFont(style));
+            if (editor instanceof JComboBox<?> combo && combo.isEditable()) {
+                Component text = combo.getEditor().getEditorComponent();
+                text.setForeground(color);
+                text.setFont(text.getFont().deriveFont(style));
+            }
+            visibleChanges |= visible && unsaved;
+            visibleDefaults |= visible && row.defaultValue() != null;
+        }
+        sectionHeadings.forEach((section, heading) -> heading.setVisible(visibleSections.contains(section)));
+        saveVisible.setEnabled(visibleChanges);
+        resetVisible.setEnabled(visibleChanges);
+        resetDefaultsVisible.setEnabled(visibleDefaults);
+        configurationRows.revalidate();
+        configurationRows.repaint();
+    }
+
+    private void rememberNewRows() {
+        for (Map.Entry<String, ConfigurationRow> entry : valueRows.entrySet()) {
+            String value = rowValue(entry.getKey(), entry.getValue());
+            savedValues.putIfAbsent(entry.getKey(), value);
+            initialValues.putIfAbsent(entry.getKey(), value);
+        }
+        refreshValueRows();
+    }
+
+    private String visibleValueError(String key) {
+        if (Props.DB_URL.getName().equals(key)) {
+            return dbUrlValidationError();
+        }
+        if (Props.API_PORT.getName().equals(key)) {
+            return portValidationError("API port", getApiPortText());
+        }
+        if (Props.P2P_PORT.getName().equals(key)) {
+            return portValidationError("P2P port", getP2pPortText());
+        }
+        if (Props.API_WEBSOCKET_PORT.getName().equals(key)) {
+            return portValidationError("WebSocket port", getWsPortText());
+        }
+        return null;
+    }
+
+    private void saveVisibleValues() {
+        for (Map.Entry<String, ConfigurationRow> entry : valueRows.entrySet()) {
+            if (entry.getValue().label().isVisible()) {
+                String error = visibleValueError(entry.getKey());
+                if (error != null) {
+                    JOptionPane.showMessageDialog(panel, error, "Please fix the highlighted input",
+                            JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+            }
+        }
+        ConfigurationRow dbRow = valueRows.get(Props.DB_URL.getName());
+        if (dbRow != null && dbRow.label().isVisible() && boundContext != null
+                && boundContext.getVirtualProfile() != null) {
+            syncDbUrlProperty(boundContext.getVirtualProfile().getProperties());
+        }
+        for (Map.Entry<String, ConfigurationRow> entry : valueRows.entrySet()) {
+            if (entry.getValue().label().isVisible()) {
+                savedValues.put(entry.getKey(), rowValue(entry.getKey(), entry.getValue()));
+            }
+        }
+        notifyValueChange();
+    }
+
+    private void resetVisibleValues() {
+        List<String> visible = valueRows.entrySet().stream()
+                .filter(entry -> entry.getValue().label().isVisible() && savedValues.containsKey(entry.getKey()))
+                .map(Map.Entry::getKey).toList();
+        for (String key : visible) {
+            setRowValue(key, valueRows.get(key), savedValues.get(key));
+        }
+        if (visible.contains(Props.DB_URL.getName()) && boundContext != null
+                && boundContext.getVirtualProfile() != null) {
+            syncDbUrlProperty(boundContext.getVirtualProfile().getProperties());
+        }
+        notifyValueChange();
+    }
+
+    private void resetVisibleDefaults() {
+        Map<String, String> visibleDefaults = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, ConfigurationRow> entry : valueRows.entrySet()) {
+            ConfigurationRow row = entry.getValue();
+            if (row.label().isVisible() && row.defaultValue() != null) {
+                visibleDefaults.put(entry.getKey(), String.valueOf(row.defaultValue()));
+            }
+        }
+        visibleDefaults.forEach((key, value) -> setRowValue(key, valueRows.get(key), value));
+        if (visibleDefaults.containsKey(Props.DB_URL.getName()) && boundContext != null
+                && boundContext.getVirtualProfile() != null) {
+            syncDbUrlProperty(boundContext.getVirtualProfile().getProperties());
+        }
+        notifyValueChange();
+    }
+
+    private void notifyValueChange() {
+        refreshValueRows();
+        for (Consumer<WizardContext> listener : changeListeners) {
+            listener.accept(boundContext);
+        }
     }
 
     private static boolean isSensitiveProperty(String key) {
@@ -455,8 +893,14 @@ public class NodeConfigurationStep implements WizardStep {
                 || normalized.contains("passphrase")
                 || normalized.contains("secret")
                 || normalized.contains("adminkey")
+                || normalized.contains("apikey")
+                || normalized.contains("api_key")
                 || normalized.contains("token")
                 || normalized.contains("privatekey");
+    }
+
+    private static boolean isSensitiveRowValue(String key) {
+        return Props.DB_URL.getName().equals(key) || isSensitiveProperty(key);
     }
 
     private JComponent createAdditionalSettingInput(String key, String value) {
@@ -488,21 +932,25 @@ public class NodeConfigurationStep implements WizardStep {
             field.getDocument().addDocumentListener(docListener(
                     () -> onAdditionalSettingChanged(key,
                             ConfigurationUtils.propertyValueFromEditing(field.getText()))));
-            return field;
+            return createEditableValueCombo(key, field);
         }
 
-        String[] choices = options;
-        if (!java.util.Arrays.asList(options).contains(value)) {
-            choices = java.util.Arrays.copyOf(options, options.length + 1);
-            choices[options.length] = value;
+        List<String> choices = new ArrayList<>(java.util.Arrays.asList(options));
+        if (!choices.contains(value)) {
+            choices.add(value);
         }
-        JComboBox<String> combo = new JComboBox<>(choices);
+        String saved = savedValues.get(key);
+        if (saved != null && !choices.contains(saved)) {
+            choices.add(saved);
+        }
+        JComboBox<String> combo = new JComboBox<>(choices.toArray(String[]::new));
         combo.setEditable(false);
         ConfigurationUtils.fixComponentSize(combo);
         combo.setSelectedItem(value);
         combo.addActionListener(e -> {
             onAdditionalSettingChanged(key, String.valueOf(combo.getSelectedItem()));
         });
+        registerValueCombo(key, combo);
         return combo;
     }
 
@@ -523,7 +971,8 @@ public class NodeConfigurationStep implements WizardStep {
     }
 
     private void onAdditionalSettingChanged(String key, String value) {
-        if (refreshingAdditionalSettings || boundContext == null || boundContext.getVirtualProfile() == null) {
+        if (refreshingAdditionalSettings || rebuildingValueCombos
+                || boundContext == null || boundContext.getVirtualProfile() == null) {
             return;
         }
         String defaultValue = PROPERTY_DEFAULTS.get(key);
@@ -533,6 +982,7 @@ public class NodeConfigurationStep implements WizardStep {
         } else {
             properties.setProperty(key, value);
         }
+        notifyValueChange();
     }
 
     JTextField getAdditionalSettingField(String key) {
@@ -622,6 +1072,8 @@ public class NodeConfigurationStep implements WizardStep {
         }
         try {
             syncStepFourValuesToVirtualProfile(ctx);
+            Map<String, String> beforeAdvanced = new HashMap<>();
+            valueRows.forEach((key, row) -> beforeAdvanced.put(key, rowValue(key, row)));
             if (advancedDialog != null) {
                 advancedDialog.dispose();
             }
@@ -637,6 +1089,13 @@ public class NodeConfigurationStep implements WizardStep {
             // authoritative for the values it holds (wizard values + the user's
             // own full-editor edits).
             readBackFromVirtualProfile(ctx);
+            valueRows.forEach((key, row) -> {
+                String value = rowValue(key, row);
+                if (!Objects.equals(beforeAdvanced.get(key), value)) {
+                    savedValues.put(key, value);
+                }
+            });
+            notifyValueChange();
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(NodeConfigurationStep.class)
                     .error("Could not open the advanced settings", e);
@@ -783,6 +1242,7 @@ public class NodeConfigurationStep implements WizardStep {
         // The reconciliation snapshot can equal these fields even when an
         // Advanced edit has since changed the shared virtual profile.
         Properties properties = virtual.getProperties();
+        syncDbUrlProperty(properties);
         syncPortProperty(properties, Props.API_PORT, getApiPortText());
         syncPortProperty(properties, Props.P2P_PORT, getP2pPortText());
         syncPortProperty(properties, Props.API_WEBSOCKET_PORT, getWsPortText());
@@ -793,6 +1253,17 @@ public class NodeConfigurationStep implements WizardStep {
         Integer port = tryParsePort(text);
         if (port != null) {
             properties.setProperty(prop.getName(), String.valueOf(port));
+        }
+    }
+
+    private void syncDbUrlProperty(Properties properties) {
+        if (dbUrlValidationError() == null) {
+            String url = dbUrlField.getText().trim();
+            if (url.isEmpty()) {
+                properties.remove(Props.DB_URL.getName());
+            } else {
+                properties.setProperty(Props.DB_URL.getName(), url);
+            }
         }
     }
 
@@ -851,6 +1322,7 @@ public class NodeConfigurationStep implements WizardStep {
         syncFieldsFromContext(ctx);
         syncPortFieldsFromProfile(ctx, props);
         refreshAdditionalSettings(props);
+        rememberNewRows();
     }
 
     private void syncPortFieldsFromProfile(WizardContext ctx, Properties properties) {
@@ -901,11 +1373,12 @@ public class NodeConfigurationStep implements WizardStep {
     private void firePortFieldChange(JTextField field, Prop<Integer> prop,
             Consumer<Integer> updateContext) {
         WizardContext context = boundContext;
-        if (programmaticChange || context == null || updateContext == null) {
+        if (programmaticChange || rebuildingValueCombos || context == null || updateContext == null) {
             return;
         }
         Integer value = tryParsePort(fieldText(field));
         if (value == null) {
+            notifyValueChange();
             return;
         }
 
@@ -916,9 +1389,7 @@ public class NodeConfigurationStep implements WizardStep {
             syncPortProperty(virtual.getProperties(), prop, fieldText(field));
             pushSnapshot(WizardFinish.buildProperties(context));
         }
-        for (Consumer<WizardContext> listener : changeListeners) {
-            listener.accept(context);
-        }
+        notifyValueChange();
     }
 
     // ── WizardStep contract ───────────────────────────────────────────────
@@ -959,6 +1430,25 @@ public class NodeConfigurationStep implements WizardStep {
         return null;
     }
 
+    @Override
+    public String getPrimaryButtonLabel(WizardContext context) {
+        return valueRows.entrySet().stream().anyMatch(entry -> rowUnsaved(entry.getKey(), entry.getValue()))
+                ? "Save & Next" : null;
+    }
+
+    @Override
+    public boolean performPrimaryAction(Window parent, WizardContext context) {
+        if (validate(context) != null) {
+            return false;
+        }
+        syncStepFourValuesToVirtualProfile(context);
+        for (Map.Entry<String, ConfigurationRow> entry : valueRows.entrySet()) {
+            savedValues.put(entry.getKey(), rowValue(entry.getKey(), entry.getValue()));
+        }
+        refreshValueRows();
+        return false;
+    }
+
     /**
      * The full editor runs in its own modal dialog, so while the wizard's
      * Back / Next / Finish buttons are active it is necessarily closed — no
@@ -993,7 +1483,27 @@ public class NodeConfigurationStep implements WizardStep {
         if (context == null) {
             return;
         }
-        updateDbUrlField(context);
+        if (!Objects.equals(snapshotProfileName, context.getName())) {
+            savedValues.clear();
+            initialValues.clear();
+            snapshotProfileName = context.getName();
+        }
+        NodeProfile existing = context.getVirtualProfile();
+        String managedUrl = WizardFinish.buildProperties(context).getProperty(Props.DB_URL.getName());
+        if (existing != null && !lastPushedManaged.isEmpty()
+                && Objects.equals(managedUrl, lastPushedManaged.get(Props.DB_URL.getName()))) {
+            String url = existing.getProperties().getProperty(Props.DB_URL.getName());
+            if (url == null) {
+                url = savedValues.get(Props.DB_URL.getName());
+            }
+            if (url == null) {
+                updateDbUrlField(context);
+            } else {
+                setDbUrlField(url);
+            }
+        } else {
+            updateDbUrlField(context);
+        }
         syncFieldsFromContext(context);
         // The virtual in-memory session profile tracks the wizard's managed
         // values (created on the first visit — pure memory, no file: the
@@ -1001,6 +1511,7 @@ public class NodeConfigurationStep implements WizardStep {
         syncStepFourValuesToVirtualProfile(context);
         NodeProfile virtualProfile = context.getVirtualProfile();
         refreshAdditionalSettings(virtualProfile == null ? new Properties() : virtualProfile.getProperties());
+        rememberNewRows();
     }
 
     @Override
@@ -1169,24 +1680,28 @@ public class NodeConfigurationStep implements WizardStep {
      * Notifies the controller (the title-bar / name preview follows).
      */
     private void onDbUrlChanged() {
-        if (programmaticDbUrlChange || boundContext == null) {
+        if (programmaticDbUrlChange || rebuildingValueCombos || boundContext == null) {
             return;
         }
         String url = dbUrlField.getText().trim();
         updateDbUrlValidationDisplay();
         if (url.isBlank()) {
+            notifyValueChange();
             return;
         }
         if (dbUrlValidationError() != null) {
+            notifyValueChange();
             return;
         }
         applyDbUrlToContext(boundContext, url);
         // The last edit is the current one (same rule as the port fields): the
         // virtual in-memory session profile tracks the URL's keystrokes.
         syncVirtualProfile(boundContext);
-        for (Consumer<WizardContext> listener : changeListeners) {
-            listener.accept(boundContext);
+        NodeProfile virtual = boundContext.getVirtualProfile();
+        if (virtual != null) {
+            syncDbUrlProperty(virtual.getProperties());
         }
+        notifyValueChange();
     }
 
     /**

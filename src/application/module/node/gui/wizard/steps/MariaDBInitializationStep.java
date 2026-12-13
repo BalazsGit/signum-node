@@ -15,7 +15,11 @@ import javax.swing.JScrollPane;
 import javax.swing.ScrollPaneConstants;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.Window;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -24,16 +28,15 @@ import java.util.function.Predicate;
  * <p>
  * This is the step that follows the "Download &amp; Install" step: the engine has already
  * been downloaded/extracted into the profile folder, and this step configures and
- * optionally initializes the local instance. It embeds the <b>existing</b> Database-module
+ * initializes the local instance. It embeds the <b>existing</b> Database-module
  * initialization content ({@link MariaDBLegacyProfilePanel#initializeContent(String)} —
  * the same {@code my.ini} editor the full configuration surface uses, in
  * {@link MariaDBLegacyProfilePanel.Mode#INITIALIZE_ONLY} scope, so the wizard does not
  * duplicate that UI).
  * </p>
  * <p>
- * The initialization itself (Initialize / Save to my.ini) is performed through the
- * embedded panel's own buttons; the step therefore only requires the profile name and
- * never blocks navigation on top of that (the defaults are valid).
+ * Initialization is required before proceeding. The primary wizard button starts it,
+ * then saves any subsequent edits before advancing.
  * </p>
  * <p>
  * The embedded panel factory is injectable so headless unit tests can drive the step
@@ -56,6 +59,8 @@ public class MariaDBInitializationStep implements WizardStep {
     private String builtForProfileName;
     private boolean built = false;
     private JComponent embeddedPanel;
+    private WizardContext boundContext;
+    private final List<Consumer<WizardContext>> changeListeners = new ArrayList<>();
 
     /** Production wiring: the real Database-module initialization content. */
     public MariaDBInitializationStep() {
@@ -109,6 +114,9 @@ public class MariaDBInitializationStep implements WizardStep {
             }
             return;
         }
+        if (embeddedPanel instanceof MariaDBLegacyProfilePanel oldPanel) {
+            oldPanel.setStateChangeCallback(null);
+        }
         embeddedSlot.removeAll();
         // The embedded content panel already carries its own inner vertical scroll
         // surface (GuiUtils.createVerticalScrollPanel), so the outer scroll pane only
@@ -116,6 +124,9 @@ public class MariaDBInitializationStep implements WizardStep {
         // horizontal scrollbar) and the horizontal policy is NEVER. The border is
         // removed so the content is not in a separate bordered panel.
         embeddedPanel = embeddedFactory.create(currentProfileName);
+        if (embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel) {
+            mariaDBPanel.setStateChangeCallback(this::fireChangeListeners);
+        }
         JScrollPane scroll = new JScrollPane(embeddedPanel,
                 ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                 ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -154,15 +165,61 @@ public class MariaDBInitializationStep implements WizardStep {
         if (name == null || name.isBlank()) {
             return "The profile name is missing — go back and name the profile.";
         }
-        // The initialization (Initialize / Save to my.ini) is optional: the defaults are
-        // valid, so the step never blocks navigation on top of the name check.
+        if (!(embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel)
+                || !Objects.equals(builtForProfileName, name)
+                || mariaDBPanel.getProfile() == null || !mariaDBPanel.getProfile().isStep2Completed()) {
+            return "Initialize the database before continuing.";
+        }
         return null;
     }
 
     @Override
     public void onEnter(WizardContext context) {
+        boundContext = context;
         currentProfileName = context == null ? null : context.getName();
         ensureEmbeddedPanel();
+    }
+
+    @Override
+    public void bindContext(WizardContext context) {
+        boundContext = context;
+    }
+
+    @Override
+    public void addChangeListener(Consumer<WizardContext> listener) {
+        changeListeners.add(listener);
+    }
+
+    private void fireChangeListeners() {
+        for (Consumer<WizardContext> listener : changeListeners) {
+            listener.accept(boundContext);
+        }
+    }
+
+    @Override
+    public String getPrimaryButtonLabel(WizardContext context) {
+        boolean unsaved = embeddedPanel instanceof MariaDBLegacyProfilePanel panel
+                && panel.getProfile() != null && panel.hasUnsavedInitializationValues();
+        boolean initialized = embeddedPanel instanceof MariaDBLegacyProfilePanel panel
+                && panel.getProfile() != null && panel.getProfile().isStep2Completed();
+        if (!initialized) {
+            return unsaved ? "Save & Initialize Database" : "Initialize Database";
+        }
+        return unsaved ? "Save & Next" : null;
+    }
+
+    @Override
+    public boolean performPrimaryAction(Window parent, WizardContext context) {
+        if (!(embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel)
+                || !Objects.equals(builtForProfileName, context.getName())
+                || mariaDBPanel.getProfile() == null) {
+            return true;
+        }
+        if (!mariaDBPanel.getProfile().isStep2Completed()) {
+            mariaDBPanel.triggerInitialization();
+            return true;
+        }
+        return mariaDBPanel.hasUnsavedInitializationValues() && !mariaDBPanel.saveInitializationValues();
     }
 
     /**
