@@ -26,6 +26,11 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -1183,6 +1188,243 @@ public class MariadbProfile {
     }
 
     /**
+     * Reads key/value entries from the mysqld sections without changing profile state.
+     * Standalone directives are left untouched by the selective writer.
+     */
+    public Map<String, String> readConfigFileValues() throws IOException {
+        Path path = getConfigPath();
+        if (path == null) throw new IOException("Configuration path is unavailable");
+        return parseConfigValues(Files.exists(path) ? Files.readString(path, StandardCharsets.UTF_8) : "");
+    }
+
+    /**
+     * Updates only the supplied mysqld settings, retaining all other file content.
+     * The replacement is written to a sibling file before replacing the original.
+     */
+    public void updateConfigFileValues(Map<String, String> updates) throws IOException {
+        Path path = getConfigPath();
+        if (path == null || path.getParent() == null) throw new IOException("Configuration path is unavailable");
+        if (updates == null || updates.isEmpty()) return;
+        for (Map.Entry<String, String> entry : updates.entrySet()) {
+            if (entry.getKey() == null || !entry.getKey().matches("[A-Za-z0-9_.-]+")
+                    || entry.getValue() == null || entry.getValue().contains("\n")
+                    || entry.getValue().contains("\r")) {
+                throw new IOException("Invalid MariaDB configuration parameter or value: " + entry.getKey());
+            }
+            if (configCommentStart(entry.getValue(), 0) >= 0) {
+                throw new IOException("Value for " + entry.getKey()
+                        + " contains an unquoted comment marker; quote the value before saving.");
+            }
+        }
+        String original = Files.exists(path) ? Files.readString(path, StandardCharsets.UTF_8) : "";
+        String updated = updateConfigContent(original, updates);
+        Path target = Files.isSymbolicLink(path) ? path.toRealPath() : path;
+        Files.createDirectories(target.getParent());
+        PosixFileAttributeView existingView = Files.exists(target)
+                ? Files.getFileAttributeView(target, PosixFileAttributeView.class) : null;
+        PosixFileAttributes existingAttributes = existingView != null ? existingView.readAttributes() : null;
+        AclFileAttributeView existingAclView = Files.exists(target)
+                ? Files.getFileAttributeView(target, AclFileAttributeView.class) : null;
+        List<AclEntry> existingAcl = existingAclView != null ? existingAclView.getAcl() : null;
+        UserPrincipal existingOwner = existingAclView != null ? existingAclView.getOwner() : null;
+        Path temporary = Files.createTempFile(target.getParent(), ".mariadb-config-", ".tmp");
+        try {
+            Files.writeString(temporary, updated, StandardCharsets.UTF_8);
+            if (existingAttributes != null) {
+                PosixFileAttributeView temporaryView = Files.getFileAttributeView(temporary, PosixFileAttributeView.class);
+                if (temporaryView == null) throw new IOException("Cannot preserve configuration file permissions");
+                PosixFileAttributes temporaryAttributes = temporaryView.readAttributes();
+                if (!temporaryAttributes.owner().equals(existingAttributes.owner())) {
+                    temporaryView.setOwner(existingAttributes.owner());
+                }
+                if (!temporaryAttributes.group().equals(existingAttributes.group())) {
+                    temporaryView.setGroup(existingAttributes.group());
+                }
+                temporaryView.setPermissions(existingAttributes.permissions());
+            }
+            if (existingAcl != null) {
+                AclFileAttributeView temporaryAclView = Files.getFileAttributeView(temporary, AclFileAttributeView.class);
+                if (temporaryAclView == null) throw new IOException("Cannot preserve configuration file ACL");
+                if (!temporaryAclView.getOwner().equals(existingOwner)) {
+                    temporaryAclView.setOwner(existingOwner);
+                }
+                temporaryAclView.setAcl(existingAcl);
+            }
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        configFilePath = path.toAbsolutePath().toString();
+        keysInFile.clear();
+        keysInFile.addAll(configKeys(updated));
+    }
+
+    private static String updateConfigContent(String original, Map<String, String> updates) {
+        String newline = original.contains("\r\n") ? "\r\n" : original.contains("\n") ? "\n"
+                : original.contains("\r") ? "\r" : System.lineSeparator();
+        List<String> lines = new ArrayList<>(Arrays.asList(original.split("(?<=\\n)|(?<=\\r)(?!\\n)", -1)));
+        Set<String> found = new HashSet<>();
+        boolean inMysqld = false;
+        boolean sawMysqld = false;
+        int insertionIndex = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            String body = stripLineEnding(line);
+            String section = configSection(body);
+            if (section != null) {
+                if (inMysqld && insertionIndex < 0) insertionIndex = i;
+                inMysqld = section.equalsIgnoreCase("mysqld");
+                sawMysqld |= inMysqld;
+                continue;
+            }
+            if (!inMysqld) continue;
+            String key = configKey(body);
+            if (key == null || !updates.containsKey(key)) continue;
+            found.add(key);
+            int equals = body.indexOf('=');
+            int existingComment = configCommentStart(body, 0);
+            if (existingComment >= 0 && equals > existingComment) equals = -1;
+            String value = formatConfigValue(key, updates.get(key));
+            if (equals >= 0) {
+                int valueStart = equals + 1;
+                while (valueStart < body.length() && Character.isWhitespace(body.charAt(valueStart))) valueStart++;
+                int comment = configCommentStart(body, valueStart);
+                lines.set(i, body.substring(0, valueStart) + value
+                        + (comment < 0 ? "" : (comment == valueStart ? " " : "") + body.substring(comment))
+                        + line.substring(body.length()));
+            } else {
+                int start = body.indexOf(key);
+                int end = start + key.length();
+                lines.set(i, body.substring(0, start) + key + "=" + value + body.substring(end)
+                        + line.substring(body.length()));
+            }
+        }
+        List<String> additions = new ArrayList<>();
+        for (Map.Entry<String, String> entry : updates.entrySet()) {
+            if (!found.contains(entry.getKey())) {
+                additions.add(entry.getKey() + "=" + formatConfigValue(entry.getKey(), entry.getValue()) + newline);
+            }
+        }
+        if (!additions.isEmpty()) {
+            if (!sawMysqld) {
+                if (!original.isEmpty() && !endsWithLineEnding(original)) lines.add(newline);
+                lines.add(MYSQLD_SECTION + newline);
+                lines.addAll(additions);
+            } else {
+                int index = insertionIndex >= 0 ? insertionIndex : lines.size();
+                if (index > 0 && lines.get(index - 1).isEmpty()) index--;
+                if (index > 0 && !endsWithLineEnding(lines.get(index - 1))) additions.add(0, newline);
+                lines.addAll(index, additions);
+            }
+        }
+        return String.join("", lines);
+    }
+
+    private static Map<String, String> parseConfigValues(String content) {
+        Map<String, String> values = new LinkedHashMap<>();
+        boolean inMysqld = false;
+        for (String line : content.split("\\r\\n|\\n|\\r", -1)) {
+            String section = configSection(line);
+            if (section != null) {
+                inMysqld = section.equalsIgnoreCase("mysqld");
+                continue;
+            }
+            String key = inMysqld ? configKey(line) : null;
+            int equals = line.indexOf('=');
+            int priorComment = configCommentStart(line, 0);
+            if (key == null || equals < 0 || (priorComment >= 0 && equals > priorComment)) continue;
+            int comment = configCommentStart(line, equals + 1);
+            String value = line.substring(equals + 1, comment < 0 ? line.length() : comment).trim();
+            if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                value = value.substring(1, value.length() - 1);
+            }
+            values.put(key, value);
+        }
+        return values;
+    }
+
+    private static Set<String> configKeys(String content) {
+        Set<String> keys = new HashSet<>();
+        boolean inMysqld = false;
+        for (String line : content.split("\\r\\n|\\n|\\r", -1)) {
+            String section = configSection(line);
+            if (section != null) {
+                inMysqld = section.equalsIgnoreCase("mysqld");
+            } else if (inMysqld) {
+                String key = configKey(line);
+                if (key != null) keys.add(key);
+            }
+        }
+        return keys;
+    }
+
+    private static String stripLineEnding(String line) {
+        if (line.endsWith("\r\n")) return line.substring(0, line.length() - 2);
+        return endsWithLineEnding(line) ? line.substring(0, line.length() - 1) : line;
+    }
+
+    private static boolean endsWithLineEnding(String value) {
+        return value.endsWith("\n") || value.endsWith("\r");
+    }
+
+    private static String configSection(String line) {
+        String trimmed = line.trim();
+        if (trimmed.startsWith("\uFEFF")) trimmed = trimmed.substring(1).trim();
+        if (!trimmed.startsWith("[")) return null;
+        int end = trimmed.indexOf(']');
+        if (end < 0) return null;
+        String rest = trimmed.substring(end + 1).trim();
+        if (!rest.isEmpty() && !rest.startsWith("#") && !rest.startsWith(";")) return null;
+        return trimmed.substring(1, end).trim();
+    }
+
+    private static String configKey(String line) {
+        String trimmed = line.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";")
+                || trimmed.startsWith("!")) return null;
+        int comment = configCommentStart(trimmed, 0);
+        if (comment >= 0) trimmed = trimmed.substring(0, comment).trim();
+        int equals = trimmed.indexOf('=');
+        String key = equals >= 0 ? trimmed.substring(0, equals).trim() : trimmed.split("\\s+", 2)[0];
+        return key.matches("[A-Za-z0-9_.-]+") ? key : null;
+    }
+
+    private static int configCommentStart(String line, int start) {
+        char quote = 0;
+        for (int i = start; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\' && quote != 0 && i + 1 < line.length()) {
+                i++;
+            } else if (quote == 0 && (c == '"' || c == '\'')) {
+                quote = c;
+            } else if (c == quote) {
+                quote = 0;
+            } else if (quote == 0 && (c == '#' || c == ';')
+                    && (i == start || Character.isWhitespace(line.charAt(i - 1)))) {
+                int comment = i;
+                while (comment > start && Character.isWhitespace(line.charAt(comment - 1))) comment--;
+                return comment;
+            }
+        }
+        return -1;
+    }
+
+    private static String formatConfigValue(String key, String value) {
+        if (CFG_DATADIR.equals(key) && !value.startsWith("./") && !new File(value).isAbsolute()) {
+            value = "./" + value;
+        }
+        if ((CFG_DATADIR.equals(key) || CFG_LOG_ERROR.equals(key) || CFG_PID_FILE.equals(key))
+                && !value.startsWith("\"") && !value.endsWith("\"")) {
+            value = "\"" + value + "\"";
+        }
+        return value;
+    }
+
+    /**
      * Reads the MariaDB configuration file and updates the profile fields.
      */
     public void loadSettingsFromConfig() {
@@ -1236,6 +1478,17 @@ public class MariadbProfile {
      */
     public void initializeInstance(ProgressListener listener)
             throws IOException, InterruptedException {
+        initializeInstance(listener, false);
+    }
+
+    /** Initializes the instance while retaining unrelated configuration file content. */
+    public void initializeInstancePreservingConfig(ProgressListener listener)
+            throws IOException, InterruptedException {
+        initializeInstance(listener, true);
+    }
+
+    private void initializeInstance(ProgressListener listener, boolean preserveConfig)
+            throws IOException, InterruptedException {
         Path baseDir = getBaseDir();
         Path dataPath = getDataPath();
         Path configPath = getConfigPath();
@@ -1250,7 +1503,11 @@ public class MariadbProfile {
         Files.createDirectories(dataPath);
 
         listener.onProgress("Writing configuration file...", 30);
-        writeConfigFile();
+        if (preserveConfig) {
+            updateConfigFileValues(new LinkedHashMap<>(configuration));
+        } else {
+            writeConfigFile();
+        }
 
         listener.onProgress("Running database initialization command...", 60);
         Path exePath = getInstallExecutablePath();
