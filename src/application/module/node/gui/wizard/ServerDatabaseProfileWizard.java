@@ -7,6 +7,7 @@ import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
+import application.utils.gui.RowTablePanel;
 import application.utils.io.PathUtils;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -336,7 +337,10 @@ public class ServerDatabaseProfileWizard extends JDialog {
         // The profile name + the unified connection editor.
         content.add(buildNameForm());
         content.add(Box.createVerticalStrut(8));
-        content.add(jdbcPanel);
+        jdbcPanel.setTablePresentationEnabled(true);
+        JComponent jdbcLayer = jdbcPanel.createLayer();
+        jdbcLayer.setAlignmentX(0f);
+        content.add(jdbcLayer);
         content.add(Box.createVerticalStrut(8));
 
         // Test connection (server engines only — a plain reachability check, no SQL).
@@ -378,8 +382,8 @@ public class ServerDatabaseProfileWizard extends JDialog {
         return title;
     }
 
-    private JPanel buildNameForm() {
-        JPanel form = new JPanel(new GridBagLayout());
+    private JComponent buildNameForm() {
+        RowTablePanel form = new RowTablePanel(new GridBagLayout(), 2, 0);
         form.setOpaque(false);
         ConfigurationUtils.styleInputComponent(nameField);
 
@@ -394,7 +398,9 @@ public class ServerDatabaseProfileWizard extends JDialog {
         c.gridx = 1;
         c.weightx = 1;
         form.add(nameField, c);
-        return form;
+        JComponent layer = form.createLayer();
+        layer.setAlignmentX(0f);
+        return layer;
     }
 
     private static JLabel formLabel(String text) {

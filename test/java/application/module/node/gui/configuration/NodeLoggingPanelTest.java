@@ -8,6 +8,7 @@ import application.utils.config.ModuleIds;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
+import application.utils.gui.SearchMatchPanel;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
 import org.junit.jupiter.api.DisplayName;
@@ -18,14 +19,20 @@ import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JLayer;
 import javax.swing.JList;
+import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.ListCellRenderer;
 import javax.swing.SwingUtilities;
 import javax.swing.border.TitledBorder;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.event.MouseEvent;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -130,6 +137,177 @@ class NodeLoggingPanelTest {
         assertTrue(dir.isEditable(), "the node.fileLog.dir editor is an editable combo");
         JComboBox<?> max = assertInstanceOf(JComboBox.class, editorForLabel(panel, "node.fileLog.max"), "max should be an editable combo (no plain text field)");
         assertTrue(max.isEditable(), "the node.fileLog.max editor is an editable combo");
+    }
+
+    @Test
+    void nodeRowsHaveHorizontalSeparatorsAfterFiltering() {
+        NodeLoggingPanel panel = newPanel();
+        onEdt(() -> {
+            JComponent editor = editorForLabel(panel, "node.fileLog.max");
+            JPanel grid = (JPanel) editor.getParent().getParent();
+            SearchMatchPanel search = (SearchMatchPanel) findTitled(panel, "Search");
+            assertNotNull(search);
+
+            assertRowSeparators(grid);
+            search.setSearchText("node.fileLog.");
+            assertTrue(grid.getComponentCount() > 2);
+            assertRowSeparators(grid);
+            search.setSearchText("node.fileLog.max");
+            assertEquals(2, grid.getComponentCount());
+            assertRowSeparators(grid);
+            search.setSearchText("no-such-logging-key");
+            assertEquals(0, grid.getComponentCount());
+            BufferedImage empty = paintGrid(grid);
+            assertEquals(0, empty.getRGB(0, 0), "an empty result has no table border");
+        });
+    }
+
+    @Test
+    void sharedLoggingRowsHaveSeparatorsAndHover() {
+        onEdt(() -> {
+            for (boolean twoState : new boolean[]{false, true}) {
+                ModuleLoggingProfilePanel panel = new ModuleLoggingProfilePanel(null, new TestProvider(), twoState);
+                JComponent editor = editorForLabel(panel, "test.level");
+                JPanel grid = (JPanel) editor.getParent().getParent();
+                JLayer<?> layer = (JLayer<?>) grid.getParent();
+                assertRowSeparators(grid);
+                layoutRecursively(grid);
+
+                Component first = grid.getComponent(0);
+                Component second = grid.getComponent(2);
+                int gapX = first.getWidth() + 1;
+                int firstY = first.getY() + first.getHeight() / 2;
+                int secondY = second.getY() + second.getHeight() / 2;
+                dispatchLayerMouseEvent(layer, new MouseEvent(first, MouseEvent.MOUSE_ENTERED,
+                        1, 0, 1, 1, 0, false));
+                BufferedImage hovered = paintGrid(grid);
+                assertEquals(GuiColors.getHoverRow().getRGB(), hovered.getRGB(gapX, firstY));
+                assertEquals(0, hovered.getRGB(gapX, secondY), "only the hovered row is highlighted");
+
+                dispatchLayerMouseEvent(layer, new MouseEvent(second, MouseEvent.MOUSE_MOVED,
+                        2, 0, 1, 1, 0, false));
+                hovered = paintGrid(grid);
+                assertEquals(0, hovered.getRGB(gapX, firstY));
+                assertEquals(GuiColors.getHoverRow().getRGB(), hovered.getRGB(gapX, secondY));
+
+                dispatchLayerMouseEvent(layer, new MouseEvent(second, MouseEvent.MOUSE_EXITED,
+                        3, 0, 1, 1, 0, false));
+                assertEquals(0, paintGrid(grid).getRGB(gapX, secondY), "leaving clears the highlight");
+
+                dispatchLayerMouseEvent(layer, new MouseEvent(editor, MouseEvent.MOUSE_MOVED,
+                        4, 0, 1, 1, 0, false));
+                int editorRow = java.util.Arrays.asList(grid.getComponents()).indexOf(editor.getParent()) / 2;
+                Component editorLabel = grid.getComponent(editorRow * 2);
+                int editorY = editorLabel.getY() + editorLabel.getHeight() / 2;
+                assertEquals(GuiColors.getHoverRow().getRGB(), paintGrid(grid).getRGB(gapX, editorY),
+                        "hover also works over an editor");
+
+                dispatchLayerMouseEvent(layer, new MouseEvent(editor, MouseEvent.MOUSE_EXITED,
+                        5, 0, 1, 1, 0, false));
+                SearchMatchPanel search = (SearchMatchPanel) findTitled(panel, "Search");
+                search.setSearchText("test.level");
+                assertEquals(2, grid.getComponentCount());
+                BufferedImage filtered = paintGrid(grid);
+                int filteredGapX = grid.getComponent(0).getWidth() + 1;
+                assertEquals(0, filtered.getRGB(filteredGapX, grid.getComponent(0).getY() + 1),
+                        "filtering clears a stale hover");
+                assertRowSeparators(grid);
+            }
+        });
+    }
+
+    @Test
+    void hoverFollowsScrollingAndCurrentTheme() {
+        NodeLoggingPanel panel = newPanel();
+        onEdt(() -> {
+            panel.setSize(800, 300);
+            layoutRecursively(panel);
+            layoutRecursively(panel);
+            JComponent editor = editorForLabel(panel, "node.fileLog.max");
+            JPanel grid = (JPanel) editor.getParent().getParent();
+            JLayer<?> layer = (JLayer<?>) grid.getParent();
+            javax.swing.JScrollPane scroll = (javax.swing.JScrollPane) findTitled(panel, "Logging Levels")
+                    .getComponent(0);
+            Component first = grid.getComponent(0);
+            Component second = grid.getComponent(2);
+            dispatchLayerMouseEvent(layer, new MouseEvent(first, MouseEvent.MOUSE_ENTERED,
+                    1, 0, 1, first.getHeight() / 2, 0, false));
+            int gapX = first.getWidth() + 1;
+            int secondY = second.getY() + second.getHeight() / 2;
+            scroll.getViewport().setViewPosition(new java.awt.Point(0, second.getY() - first.getY()));
+            assertTrue(scroll.getViewport().getViewPosition().y > 0);
+            assertEquals(GuiColors.getHoverRow().getRGB(), paintGrid(grid).getRGB(gapX, secondY),
+                    "the hover follows the stationary pointer while scrolling");
+
+            Color previous = javax.swing.UIManager.getColor("Table.selectionBackground");
+            try {
+                javax.swing.UIManager.put("Table.selectionBackground", Color.MAGENTA);
+                assertEquals(GuiColors.getHoverRow().getRGB(), paintGrid(grid).getRGB(gapX, secondY),
+                        "the hover uses the current theme");
+            } finally {
+                javax.swing.UIManager.put("Table.selectionBackground", previous);
+            }
+        });
+    }
+
+    @Test
+    void hoverReceivesMouseEventsFromRowChildren() {
+        onEdt(() -> {
+            ModuleLoggingProfilePanel panel = new ModuleLoggingProfilePanel(new TestProvider());
+            JComponent editor = editorForLabel(panel, "test.level");
+            JPanel grid = (JPanel) editor.getParent().getParent();
+            JLayer<?> layer = (JLayer<?>) grid.getParent();
+            paintGrid(grid);
+            layoutRecursively(grid);
+            Component label = grid.getComponent(0);
+            int gapX = label.getWidth() + 1;
+            int y = label.getY() + label.getHeight() / 2;
+            layer.addNotify();
+            try {
+                label.dispatchEvent(new MouseEvent(label, MouseEvent.MOUSE_ENTERED,
+                        1, 0, 1, 1, 0, false));
+                assertEquals(GuiColors.getHoverRow().getRGB(), paintGrid(grid).getRGB(gapX, y));
+                label.dispatchEvent(new MouseEvent(label, MouseEvent.MOUSE_EXITED,
+                        2, 0, 1, 1, 0, false));
+                assertEquals(0, paintGrid(grid).getRGB(gapX, y));
+            } finally {
+                layer.removeNotify();
+            }
+        });
+    }
+
+    private static <T extends Component> void dispatchLayerMouseEvent(JLayer<T> layer, MouseEvent event) {
+        layer.getUI().eventDispatched(event, layer);
+    }
+
+    private static void assertRowSeparators(JPanel grid) {
+        BufferedImage image = paintGrid(grid);
+        Color color = javax.swing.UIManager.getColor("Table.gridColor");
+        int expected = (color != null ? color : GuiColors.getSeparator()).getRGB();
+        assertEquals(0, image.getRGB(0, 0), "the first row has no top border");
+        assertEquals(0, image.getRGB(grid.getWidth() - 1, 0), "no top border at the right edge");
+        assertEquals(expected, image.getRGB(grid.getWidth() - 1, grid.getHeight() - 1),
+                "bottom border spans the whole row");
+        for (int i = 2; i < grid.getComponentCount(); i += 2) {
+            Component previous = grid.getComponent(i - 2);
+            Component next = grid.getComponent(i);
+            int y = (previous.getY() + previous.getHeight() + next.getY()) / 2;
+            assertEquals(expected, image.getRGB(0, y), "separator starts at the left edge");
+            assertEquals(expected, image.getRGB(grid.getWidth() - 1, y), "separator reaches the right edge");
+        }
+    }
+
+    private static BufferedImage paintGrid(JPanel grid) {
+        grid.setSize(800, Math.max(1, grid.getPreferredSize().height));
+        grid.doLayout();
+        BufferedImage image = new BufferedImage(grid.getWidth(), grid.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            grid.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
     }
 
     @Test

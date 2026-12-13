@@ -46,6 +46,70 @@ class NodeConfigurationStepTest {
     private final WizardContext context = new WizardContext();
 
     @Test
+    void configurationRowsHaveSectionAwareSeparatorsAndHover() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            NodeConfigurationStep step = new NodeConfigurationStep();
+            JTextField field = portField(step, "8125");
+            application.utils.gui.RowTablePanel rows = findByClass(step.getPanel(),
+                    application.utils.gui.RowTablePanel.class, panel -> true);
+            assertNotNull(rows);
+            rows.setOpaque(true);
+            rows.setBackground(java.awt.Color.WHITE);
+            rows.setSize(Math.max(700, rows.getPreferredSize().width), 500);
+            layoutRecursively(rows);
+            java.util.List<application.utils.gui.RowTablePanel.RowSeparator> separators =
+                    java.util.Arrays.stream(rows.getComponents())
+                            .filter(application.utils.gui.RowTablePanel.RowSeparator.class::isInstance)
+                            .map(application.utils.gui.RowTablePanel.RowSeparator.class::cast).toList();
+            assertEquals(4, separators.size());
+            assertTrue(separators.stream().allMatch(line -> line.getWidth() > 0 && line.getHeight() > 0),
+                    () -> "separator bounds: " + separators.stream().map(Component::getBounds).toList());
+            java.awt.Point apiPosition = javax.swing.SwingUtilities.convertPoint(field, 0, 0, rows);
+            assertTrue(separators.get(1).getY() >= apiPosition.y + field.getHeight());
+            java.awt.Color grid = javax.swing.UIManager.getColor("Table.gridColor");
+            assertEquals((grid == null ? application.utils.gui.GuiColors.getSeparator() : grid).getRGB(),
+                    paintRows(rows).getRGB(0, separators.get(1).getY() + separators.get(1).getHeight() / 2));
+            int firstTop = Math.min(rows.getComponent(1).getY(),
+                    Math.min(rows.getComponent(2).getY(), rows.getComponent(3).getY()));
+            assertEquals(java.awt.Color.WHITE.getRGB(), paintRows(rows).getRGB(rows.getWidth() - 1,
+                    Math.max(0, firstTop - 3)), "the first property row has no top border");
+            javax.swing.JLayer<?> layer = (javax.swing.JLayer<?>) rows.getParent();
+            layer.addNotify();
+            try {
+                field.dispatchEvent(new java.awt.event.MouseEvent(field, java.awt.event.MouseEvent.MOUSE_ENTERED,
+                        1, 0, 1, 1, 0, 0, 0, false, java.awt.event.MouseEvent.NOBUTTON));
+                java.awt.Point point = javax.swing.SwingUtilities.convertPoint(field, 0, 0, rows);
+                assertEquals(application.utils.gui.GuiColors.getHoverRow().getRGB(),
+                        paintRows(rows).getRGB(point.x - 1, point.y + field.getHeight() / 2),
+                        "field=" + point + "/" + field.getSize() + ", separators="
+                                + separators.stream().map(Component::getBounds).toList());
+                Component portsHeading = java.util.Arrays.stream(rows.getComponents())
+                        .filter(component -> component instanceof javax.swing.JEditorPane
+                                && ((javax.swing.JEditorPane) component).getText().contains("Ports"))
+                        .findFirst().orElseThrow();
+                assertTrue(portsHeading.getHeight() > 0, "section headings remain visible");
+                assertEquals(java.awt.Color.WHITE.getRGB(),
+                        paintRows(rows).getRGB(rows.getWidth() - 1,
+                                portsHeading.getY() + portsHeading.getHeight() / 2));
+            } finally {
+                layer.removeNotify();
+            }
+        });
+    }
+
+    private static java.awt.image.BufferedImage paintRows(JPanel rows) {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                rows.getWidth(), rows.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D graphics = image.createGraphics();
+        try {
+            rows.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
+    }
+
+    @Test
     @DisplayName("id / title / header icon")
     void identity() {
         NodeConfigurationStep step = new NodeConfigurationStep();

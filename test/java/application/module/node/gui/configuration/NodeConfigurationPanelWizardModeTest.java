@@ -46,9 +46,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * G0 regression test for the {@link NodeConfigurationPanel} "wizard mode"
- * (opened from the node setup wizard's advanced settings): the same 4-state
- * value model and "Show values" filter are available as in normal mode, while
- * wizard-specific profile actions remain hidden.
+ * (opened from the node setup wizard's advanced settings): values have only
+ * saved and unsaved states, while wizard-specific profile actions remain hidden.
  */
 @DisplayName("NodeConfigurationPanel wizard-mode tests")
 class NodeConfigurationPanelWizardModeTest {
@@ -91,15 +90,14 @@ class NodeConfigurationPanelWizardModeTest {
     }
 
     @Test
-    @DisplayName("wizard mode keeps all four value states and filter boxes")
-    void wizardModeFourState() throws Exception {
+    @DisplayName("wizard mode shows only saved and unsaved filters")
+    void wizardModeTwoState() throws Exception {
         NodeConfigurationPanel panel = buildPanel(true);
 
-        assertTrue(boxVisible(panel, "showUnsavedAppliedBox"),
-                "wizard mode exposes the 'unsaved applied' filter box");
+        assertFalse(boxVisible(panel, "showUnsavedAppliedBox"));
         assertTrue(boxVisible(panel, "showUnsavedBox"));
         assertTrue(boxVisible(panel, "showSavedBox"));
-        assertTrue(boxVisible(panel, "showAppliedBox"));
+        assertFalse(boxVisible(panel, "showAppliedBox"));
         // The wizard mode's top toolbar row carries ONLY the Copy
         // Configuration icon button (the node console tab's toolbar icon) —
         // the other profile actions do not apply while the node is created.
@@ -283,8 +281,8 @@ class NodeConfigurationPanelWizardModeTest {
     }
 
     @Test
-    @DisplayName("wizard Show values filter includes only UNSAVED_APPLIED rows when selected")
-    void wizardUnsavedAppliedFilter() throws Exception {
+    @DisplayName("wizard filters and colors compare only with the accepted virtual profile")
+    void wizardTwoStateFilter() throws Exception {
         Properties appliedBaseline = new Properties();
         appliedBaseline.setProperty(Props.API_PORT.getName(),
                 String.valueOf(Props.API_PORT.getDefaultValue()));
@@ -297,8 +295,6 @@ class NodeConfigurationPanelWizardModeTest {
                         (Map<String, JComponent>) readDeclaredField(panel, "propertyComponents");
                 JComboBox<?> apiPort = (JComboBox<?>) components.get(Props.API_PORT.getName());
                 JTextField editor = (JTextField) apiPort.getEditor().getEditorComponent();
-                editor.setText(String.valueOf(Props.API_PORT.getDefaultValue()));
-
                 Object apiRow = ((List<?>) readDeclaredField(panel, "allPropertyRows")).stream()
                         .filter(row -> {
                             try {
@@ -310,23 +306,63 @@ class NodeConfigurationPanelWizardModeTest {
                             }
                         })
                         .findFirst().orElseThrow();
-                assertEquals("UNSAVED_APPLIED", invokeRowStatus(panel, apiRow).toString());
-
-                for (String checkboxName : List.of("showUnsavedBox", "showSavedBox", "showAppliedBox")) {
-                    JCheckBox checkbox = (JCheckBox) readDeclaredField(panel, checkboxName);
-                    if (checkbox.isSelected()) {
-                        checkbox.doClick();
-                    }
-                }
-                JCheckBox unsavedApplied = (JCheckBox) readDeclaredField(panel, "showUnsavedAppliedBox");
-                assertTrue(unsavedApplied.isVisible());
-                assertTrue(unsavedApplied.isSelected());
-                assertTrue(((List<?>) readDeclaredField(panel, "searchMatches")).contains(apiRow),
-                        "the selected UNSAVED_APPLIED filter lists the matching row");
-
-                unsavedApplied.doClick();
+                assertEquals("SAVED", invokeRowStatus(panel, apiRow).toString());
+                assertEquals(GuiColors.getSaved(), editor.getForeground());
+                @SuppressWarnings("unchecked")
+                javax.swing.ListCellRenderer<Object> renderer =
+                        (javax.swing.ListCellRenderer<Object>) apiPort.getRenderer();
+                javax.swing.JList<Object> popup = new javax.swing.JList<>();
+                Component oldBaseline = renderer.getListCellRendererComponent(popup, "8125", 0, false, false);
+                assertEquals(GuiColors.getUnsaved(), oldBaseline.getForeground());
+                assertTrue(((JComponent) oldBaseline).getToolTipText().contains("Status: Unsaved"));
+                Component accepted = renderer.getListCellRendererComponent(popup, "8126", 1, false, false);
+                assertEquals(GuiColors.getSaved(), accepted.getForeground());
+                assertTrue(((JComponent) accepted).getToolTipText().contains("Status: Saved"));
+                editor.setText(String.valueOf(Props.API_PORT.getDefaultValue()));
+                assertEquals("UNSAVED", invokeRowStatus(panel, apiRow).toString(),
+                        "matching the old baseline is still unsaved");
+                JCheckBox unsaved = (JCheckBox) readDeclaredField(panel, "showUnsavedBox");
+                unsaved.doClick();
                 assertFalse(((List<?>) readDeclaredField(panel, "searchMatches")).contains(apiRow),
-                        "unselecting UNSAVED_APPLIED filters the row out");
+                        "unselecting Unsaved filters the edited row out");
+                unsaved.doClick();
+                JCheckBox saved = (JCheckBox) readDeclaredField(panel, "showSavedBox");
+                saved.doClick();
+                assertTrue(((List<?>) readDeclaredField(panel, "searchMatches")).contains(apiRow));
+                editor.setText("8126");
+                assertEquals("SAVED", invokeRowStatus(panel, apiRow).toString());
+                assertFalse(((List<?>) readDeclaredField(panel, "searchMatches")).contains(apiRow),
+                        "the accepted value is hidden by the Saved filter");
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    @Test
+    void wizardListItemsUseOnlySavedAndUnsavedStates() throws Exception {
+        NodeConfigurationPanel panel = buildPanel(true);
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> editors = (Map<String, Object>) readDeclaredField(panel, "listEditors");
+                Object listEditor = editors.get(Props.API_ALLOWED.getName());
+                assertNotNull(listEditor);
+                Method setItems = listEditor.getClass().getDeclaredMethod("setItems", List.class);
+                Method refresh = listEditor.getClass().getDeclaredMethod("refreshItemColors", List.class, List.class);
+                setItems.setAccessible(true);
+                refresh.setAccessible(true);
+                setItems.invoke(listEditor, List.of("saved", "old-applied"));
+                refresh.invoke(listEditor, List.of("saved"), List.of("saved", "old-applied"));
+                @SuppressWarnings("unchecked")
+                List<JComboBox<String>> fields =
+                        (List<JComboBox<String>>) readDeclaredField(listEditor, "itemFields");
+                JTextField saved = (JTextField) fields.get(0).getEditor().getEditorComponent();
+                JTextField unsaved = (JTextField) fields.get(1).getEditor().getEditorComponent();
+                assertEquals(GuiColors.getSaved(), saved.getForeground());
+                assertEquals("Status: Saved", saved.getToolTipText());
+                assertEquals(GuiColors.getUnsaved(), unsaved.getForeground());
+                assertEquals("Status: Unsaved", unsaved.getToolTipText());
             } catch (Exception e) {
                 throw new AssertionError(e);
             }

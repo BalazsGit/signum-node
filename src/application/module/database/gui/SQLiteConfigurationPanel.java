@@ -25,6 +25,7 @@ import application.utils.gui.LeftFlowLayout;
 import application.utils.gui.NewProfileChoiceDialog;
 import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
 import application.utils.gui.SearchValueHighlight;
@@ -104,8 +105,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private JButton saveAsBtn, resetSavedBtn;
     private JButton helpButton;
     private JLabel pathLabel;
-    private JPanel searchResultsPanel;
-    private JPanel settingsContentPanel;
+    private RowTablePanel searchResultsPanel;
+    private RowTablePanel settingsContentPanel;
     private SearchMatchPanel searchMatchPanel;
     private JTextField searchField;
     private CheckboxGroupPanel showValuesPanel;
@@ -304,17 +305,15 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         contentCardLayout = new CardLayout();
         contentContainer = new JPanel(contentCardLayout);
 
-        settingsContentPanel = new JPanel(new MigLayout(
+        settingsContentPanel = new RowTablePanel(new MigLayout(
                 ConfigurationUtils.PROPERTY_PANEL_LAYOUT,
-                ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
-        JScrollPane settingsScroll = new JScrollPane(settingsContentPanel);
-        settingsScroll.setBorder(BorderFactory.createEmptyBorder());
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS), 10, RowTablePanel.RowSeparator.class);
+        JScrollPane settingsScroll = createSettingsScrollPane(settingsContentPanel);
         contentContainer.add(settingsScroll, "SETTINGS");
 
-        searchResultsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5",
-                ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
-        JScrollPane searchScroll = new JScrollPane(searchResultsPanel);
-        searchScroll.setBorder(BorderFactory.createEmptyBorder());
+        searchResultsPanel = new RowTablePanel(new MigLayout("fillx, insets 10, gap 5",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS), 10, RowTablePanel.RowSeparator.class);
+        JScrollPane searchScroll = createSettingsScrollPane(searchResultsPanel);
         contentContainer.add(searchScroll, "SEARCH");
 
         profileEditor.add(contentContainer, BorderLayout.CENTER);
@@ -340,6 +339,15 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         add(sqliteTabs, BorderLayout.CENTER);
 
         updateProfileButtonsUI();
+    }
+
+    private JScrollPane createSettingsScrollPane(RowTablePanel rows) {
+        JPanel view = new JPanel(new BorderLayout());
+        view.add(rows.createLayer(), BorderLayout.CENTER);
+        JScrollPane scroll = new JScrollPane(view);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        rows.trackViewport(scroll.getViewport());
+        return scroll;
     }
 
     private void loadProfileInternal(String name) {
@@ -770,9 +778,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
                         + "Editing a file's name renames it on disk — with all its data — when you press Save.\n"
                         + "The trash icon deletes an existing file (two-step confirmation) or removes a not-yet-created one immediately.",
                 "Database File", JOptionPane.INFORMATION_MESSAGE);
-        // The row separator — the SAME trailing JSeparator the node configuration
-        // panel puts between its properties (the shared central constraint).
-        row.separator = new JSeparator();
+        row.separator = new RowTablePanel.RowSeparator();
         row.separatorConstraints = ConfigurationUtils.PROPERTY_SEPARATOR_CONSTRAINTS;
         settingsContentPanel.add(row.separator, row.separatorConstraints);
         row.label = label;
@@ -837,10 +843,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         // Uniform INPUT_ACTION_GAP from the input — the SAME gap the node
         // configuration panel uses for its help icons (see INPUT_ACTION_GAP).
         panel.add(help, "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP + ", wrap");
-        // The row separator — the SAME trailing JSeparator the node configuration
-        // panel puts between its properties (the shared central constraint), so
-        // the SQLite rows are visually divided exactly like the node rows.
-        row.separator = new JSeparator();
+        row.separator = new RowTablePanel.RowSeparator();
         row.separatorConstraints = ConfigurationUtils.PROPERTY_SEPARATOR_CONSTRAINTS;
         panel.add(row.separator, row.separatorConstraints);
 
@@ -2110,6 +2113,7 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private void addSectionHeader(JPanel panel, String title, boolean isFirst) {
         PropertyRow row = new PropertyRow(null, title, panel);
         JLabel label = new JLabel(title);
+        RowTablePanel.markSectionHeader(label);
         label.setFont(UIManager.getFont("Label.font").deriveFont(Font.BOLD, 14f));
         Color separatorColor = GuiColors.getSeparator();
         label.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, separatorColor));

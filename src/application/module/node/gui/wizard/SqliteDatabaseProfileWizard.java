@@ -8,6 +8,7 @@ import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
+import application.utils.gui.RowTablePanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.slf4j.Logger;
@@ -16,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -417,8 +419,8 @@ public class SqliteDatabaseProfileWizard extends JDialog {
         return title;
     }
 
-    private JPanel buildForm() {
-        JPanel form = new JPanel(new GridBagLayout());
+    private JComponent buildForm() {
+        RowTablePanel form = new RowTablePanel(new GridBagLayout(), 0);
         form.setOpaque(false);
         ConfigurationUtils.styleComboEditor(nameCombo);
         ConfigurationUtils.styleComboEditor(dbFileCombo);
@@ -431,7 +433,9 @@ public class SqliteDatabaseProfileWizard extends JDialog {
         c.gridx = 0;
         c.gridy = 0;
         c.weightx = 0;
-        form.add(formLabel("Profile name:"), c);
+        JLabel profileLabel = formLabel("Profile name:");
+        RowTablePanel.markRowStart(profileLabel);
+        form.add(profileLabel, c);
         c.gridx = 1;
         c.weightx = 1;
         form.add(nameCombo, c);
@@ -439,14 +443,16 @@ public class SqliteDatabaseProfileWizard extends JDialog {
         c.gridx = 0;
         c.gridy = 1;
         c.weightx = 0;
-        form.add(formLabel("Database file:"), c);
+        JLabel databaseLabel = formLabel("Database file:");
+        RowTablePanel.markRowStart(databaseLabel);
+        form.add(databaseLabel, c);
         c.gridx = 1;
         c.weightx = 1;
         form.add(dbFileCombo, c);
         c.gridx = 2;
         c.weightx = 0;
         form.add(makeDbSuffixLabel(), c);
-        return form;
+        return form.createLayer();
     }
 
     /**

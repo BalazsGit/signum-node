@@ -61,13 +61,13 @@ class NodeConfigurationPanelShrinkTest {
                 JScrollPane sp = (JScrollPane) tabs.getComponentAt(0);
                 JPanel cat = findCat(sp);
                 JComponent vw = (JComponent) sp.getViewport().getView();
-                vw.setSize(943, 500); vw.doLayout();
+                vw.setSize(943, 500); vw.doLayout(); cat.doLayout();
                 int wIn = inW(cat), wLab = labW(cat), wVp = 943;
                 JComboBox<?> port = findComp(cat, c -> c instanceof JComboBox<?> cb && cb.isEditable() && isPort(cb));
                 assertNotNull(port);
                 assertEquals(10 + 380 + GuiConstants.KEY_VALUE_GAP, port.getX(),
                         "the value starts after the fixed label column and shared gap");
-                vw.setSize(483, 500); vw.doLayout();
+                vw.setSize(483, 500); vw.doLayout(); cat.doLayout();
                 int nIn = inW(cat), nLab = labW(cat), nVp = 483;
                 assertEquals(10 + 380 + GuiConstants.KEY_VALUE_GAP, port.getX());
                 System.out.printf("VALID: WIDE in=%d lab=%d vp=%d -> NAR in=%d lab=%d vp=%d%n",
@@ -117,9 +117,9 @@ class NodeConfigurationPanelShrinkTest {
                 System.out.println("Validation: '" + vLabel.getText()
                         + "' prefW=" + vLabel.getPreferredSize().width);
                 JComponent vw2 = (JComponent) sp.getViewport().getView();
-                vw2.setSize(943, 500); vw2.doLayout();
+                vw2.setSize(943, 500); vw2.doLayout(); cat.doLayout();
                 int wIn = inW(cat), wLab = labW(cat), wVp = 943;
-                vw2.setSize(483, 500); vw2.doLayout();
+                vw2.setSize(483, 500); vw2.doLayout(); cat.doLayout();
                 int nIn = inW(cat), nLab = labW(cat), nVp = 483;
                 System.out.printf("INVALID: WIDE in=%d lab=%d vp=%d -> NAR in=%d lab=%d vp=%d%n",
                         wIn, wLab, wVp, nIn, nLab, nVp);
@@ -133,6 +133,7 @@ class NodeConfigurationPanelShrinkTest {
     }
     private static JPanel findCat(JScrollPane sp) {
         JComponent v = (JComponent) sp.getViewport().getView();
+        if (v instanceof JLayer<?> layer && layer.getView() instanceof JPanel panel) return panel;
         if (v instanceof JPanel pnl && pnl.getLayout() instanceof MigLayout) return pnl;
         for (Component c : v.getComponents()) {
             if (c instanceof JPanel pnl && pnl.getLayout() instanceof MigLayout) return pnl;

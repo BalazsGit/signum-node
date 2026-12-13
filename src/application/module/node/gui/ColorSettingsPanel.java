@@ -7,6 +7,7 @@ import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
+import application.utils.gui.RowTablePanel;
 import net.miginfocom.swing.MigLayout;
 
 import javax.swing.*;
@@ -46,7 +47,7 @@ public class ColorSettingsPanel extends JPanel {
     private final Map<String, JLabel> keyLabels = new HashMap<>();
     private final List<String> allColorKeys;
     private final List<ColorRow> allColorRows = new ArrayList<>();
-    private JPanel searchResultsPanel;
+    private RowTablePanel searchResultsPanel;
     private CardLayout contentCardLayout;
 
     /** Module-level tabbed pane: category tabs (Global, Node, GUI Elements, Database) */
@@ -194,11 +195,9 @@ public class ColorSettingsPanel extends JPanel {
 
         contentContainer.add(moduleTabbedPane, "TABS");
 
-        searchResultsPanel = new JPanel(new MigLayout("insets 10, gapx 15",
-                "[]" + GuiConstants.KEY_VALUE_GAP + "[][][]", ""));
-        JScrollPane searchScrollPane = new JScrollPane(searchResultsPanel);
-        searchScrollPane.setBorder(BorderFactory.createEmptyBorder());
-        searchScrollPane.getVerticalScrollBar().setUnitIncrement(16);
+        searchResultsPanel = new RowTablePanel(new MigLayout("insets 10, gapx 15",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[][][]", ""), 5, 10);
+        JScrollPane searchScrollPane = createColorScrollPane(searchResultsPanel);
         contentContainer.add(searchScrollPane, "SEARCH");
 
         add(contentContainer, BorderLayout.CENTER);
@@ -241,16 +240,14 @@ public class ColorSettingsPanel extends JPanel {
 
         if (allKeys.isEmpty()) return;
 
-        JPanel mainPanel = new JPanel(new MigLayout("insets 10, gapx 15",
-                "[]" + GuiConstants.KEY_VALUE_GAP + "[][][][]", ""));
+        RowTablePanel mainPanel = new RowTablePanel(new MigLayout("insets 10, gapx 15",
+                "[]" + GuiConstants.KEY_VALUE_GAP + "[][][][]", ""), 5, 10);
         for (String key : allKeys) {
             ColorRow row = addColorRowToPanel(key, mainPanel);
             allColorRows.add(row);
         }
 
-        JScrollPane scrollPane = new JScrollPane(mainPanel);
-        scrollPane.setBorder(BorderFactory.createEmptyBorder());
-        scrollPane.getVerticalScrollBar().setUnitIncrement(16);
+        JScrollPane scrollPane = createColorScrollPane(mainPanel);
 
         addModuleTab(moduleName, scrollPane, moduleHelpText);
     }
@@ -271,22 +268,30 @@ public class ColorSettingsPanel extends JPanel {
 
             if (keys.isEmpty()) continue;
 
-            JPanel mainPanel = new JPanel(new MigLayout("insets 10, gapx 15",
-                    "[]" + GuiConstants.KEY_VALUE_GAP + "[][][][]", ""));
+            RowTablePanel mainPanel = new RowTablePanel(new MigLayout("insets 10, gapx 15",
+                    "[]" + GuiConstants.KEY_VALUE_GAP + "[][][][]", ""), 5, 10);
             for (String key : keys) {
                 ColorRow row = addColorRowToPanel(key, mainPanel);
                 allColorRows.add(row);
             }
 
-            JScrollPane scrollPane = new JScrollPane(mainPanel);
-            scrollPane.setBorder(BorderFactory.createEmptyBorder());
-            scrollPane.getVerticalScrollBar().setUnitIncrement(16);
+            JScrollPane scrollPane = createColorScrollPane(mainPanel);
 
             innerPane.addTab(componentName, scrollPane);
             componentToTabIndex.put(moduleName + "|" + componentName, tabIndex++);
         }
 
         addModuleTab(moduleName, innerPane, moduleHelpText);
+    }
+
+    private JScrollPane createColorScrollPane(RowTablePanel rows) {
+        JPanel view = new JPanel(new BorderLayout());
+        view.add(rows.createLayer(), BorderLayout.CENTER);
+        JScrollPane scrollPane = new JScrollPane(view);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.getVerticalScrollBar().setUnitIncrement(16);
+        rows.trackViewport(scrollPane.getViewport());
+        return scrollPane;
     }
 
     /**

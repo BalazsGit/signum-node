@@ -57,6 +57,39 @@ class SqliteProfileConfigDialogTest {
     }
 
     @Test
+    void settingRowsHaveHoverAndNoTopBorder() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        runOnEdt(() -> {
+            JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, "table-test");
+            try {
+                JPanel rows = rowsOf(dialog);
+                assertTrue(rows instanceof application.utils.gui.RowTablePanel);
+                rows.setOpaque(true);
+                rows.setBackground(java.awt.Color.WHITE);
+                rows.doLayout();
+                JPanel first = (JPanel) rows.getComponent(0);
+                JPanel second = (JPanel) rows.getComponent(1);
+                first.doLayout();
+                second.doLayout();
+                int boundary = (first.getY() + first.getHeight() + second.getY()) / 2;
+                java.awt.image.BufferedImage normal = paintRows(rows);
+                java.awt.Color grid = javax.swing.UIManager.getColor("Table.gridColor");
+                assertEquals((grid == null ? application.utils.gui.GuiColors.getSeparator() : grid).getRGB(),
+                        normal.getRGB(1, boundary));
+                assertEquals(java.awt.Color.WHITE.getRGB(), normal.getRGB(1, first.getY()));
+
+                Component combo = first.getComponent(1);
+                combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_ENTERED,
+                        1, 0, 1, 1, 0, 0, 0, false, java.awt.event.MouseEvent.NOBUTTON));
+                assertEquals(application.utils.gui.GuiColors.getHoverRow().getRGB(),
+                        paintRows(rows).getRGB(1, first.getY() + first.getHeight() / 2));
+            } finally {
+                dialog.dispose();
+            }
+        });
+    }
+
+    @Test
     @DisplayName("The unsaved row label carries the trailing asterisk")
     void unsavedRowLabelCarriesAsterisk() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
@@ -66,7 +99,7 @@ class SqliteProfileConfigDialogTest {
                 // The content's CENTER is the settings-rows stack; the journal
                 // row's first component is its label. A fresh profile has no
                 // saved baseline, so every row is unsaved → " *" on the label.
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 // The rows stack: journal row(0), cache row(1). A fresh profile
                 // has no saved baseline, so every row is unsaved → " *" on the
                 // label.
@@ -95,7 +128,7 @@ class SqliteProfileConfigDialogTest {
                 JLabel name = (JLabel) header.getComponent(0);
                 JPanel iconRow = (JPanel) header.getComponent(2);
                 JButton firstButton = (JButton) iconRow.getComponent(0);
-                JPanel rows = (JPanel) content.getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JLabel journalLabel = (JLabel) ((JPanel) rows.getComponent(0)).getComponent(0);
                 // The BoxLayout aggregate-alignment trap: with any sibling at the
                 // default 0.5 alignment, an alignment-0 child is pushed to
@@ -119,8 +152,8 @@ class SqliteProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, "rows-test");
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
-                // The rows stack: journal row(0), cache row(1) — no separators.
+                JPanel rows = rowsOf(dialog);
+                // The rows stack: journal row(0), cache row(1).
                 assertEquals(2, rows.getComponentCount(),
                         "the two setting rows sit directly stacked");
                 JPanel journalRow = (JPanel) rows.getComponent(0);
@@ -218,7 +251,7 @@ class SqliteProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, "renderer-test");
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JComboBox<?> journalCombo = (JComboBox<?>) ((JPanel) rows.getComponent(0)).getComponent(1);
                 JComboBox<?> cacheCombo = (JComboBox<?>) ((JPanel) rows.getComponent(1)).getComponent(1);
                 assertNotNull(journalCombo.getRenderer(), "the journal combo carries a dropdown renderer");
@@ -348,7 +381,7 @@ class SqliteProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, TOOLTIP_PROFILE);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JLabel journalLabel = (JLabel) ((JPanel) rows.getComponent(0)).getComponent(0);
                 String tip = journalLabel.getToolTipText();
                 assertNotNull(tip, "the row label carries a tooltip");
@@ -376,7 +409,7 @@ class SqliteProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, TOOLTIP_PROFILE);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JComboBox<?> journalCombo = (JComboBox<?>) ((JPanel) rows.getComponent(0)).getComponent(1);
                 // The seeded value equals the init baseline (≠ the default): the Init line, no Default line.
                 String tip = journalCombo.getToolTipText();
@@ -412,7 +445,7 @@ class SqliteProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, TOOLTIP_PROFILE);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JComboBox<?> journalCombo = (JComboBox<?>) ((JPanel) rows.getComponent(0)).getComponent(1);
                 JComboBox<?> cacheCombo = (JComboBox<?>) ((JPanel) rows.getComponent(1)).getComponent(1);
                 String journalDefault = SQLiteProfile.DEFAULTS.get(SQLiteProfile.CFG_JOURNAL_MODE);
@@ -566,6 +599,22 @@ class SqliteProfileConfigDialogTest {
     }
 
     /** The dialog's scroll pane wrapping the content. */
+    private static JPanel rowsOf(JDialog dialog) {
+        return (JPanel) ((javax.swing.JLayer<?>) contentOf(dialog).getComponent(1)).getView();
+    }
+
+    private static java.awt.image.BufferedImage paintRows(JPanel rows) {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                rows.getWidth(), rows.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D graphics = image.createGraphics();
+        try {
+            rows.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
+    }
+
     private static JScrollPane scrollPaneOf(JDialog dialog) {
         return (JScrollPane) dialog.getContentPane().getComponent(0);
     }

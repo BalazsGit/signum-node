@@ -41,6 +41,7 @@ import application.utils.gui.FlatPlusButton;
 import application.utils.gui.FlatIconButton;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.ResponsiveToolbarScrollPane;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
 import application.utils.gui.SearchValueHighlight;
@@ -320,11 +321,9 @@ public class NodeConfigurationPanel extends JPanel {
      * icon button (the same icon / styling / tooltip as the node console tab's
      * toolbar — the wizard dialog's button row keeps Save / Cancel), the
      * category tabs shrink to the dialog width instead of demanding a
-     * horizontal scrollbar (see {@link #createScrollPane}), the same 4-state
-     * value model and filter apply, and "applied" (green) is colored
-     * only against the stable original values passed to the constructor (the
-     * "applied" baseline); wizard values already accepted into the virtual
-     * profile are the "saved" baseline for this editor.
+     * horizontal scrollbar (see {@link #createScrollPane}). Values have only
+     * saved and unsaved states against the accepted virtual profile, because
+     * no node is running yet.
      */
     private boolean wizardMode = false;
 
@@ -398,10 +397,9 @@ public class NodeConfigurationPanel extends JPanel {
      *
      * @param virtualProfile      the wizard's in-memory session profile (non-null:
      *                            this IS wizard mode)
-     * @param originalAppliedBaseline the original loaded values to use as the
-     *                                STABLE "applied" baseline of the 4-state
-     *                                coloring, or {@code null} to use the
-     *                                virtual profile's current (loaded) values
+     * @param originalAppliedBaseline optional baseline retained for callers
+     *                                that provide one; wizard presentation
+     *                                compares only against the virtual profile
      */
     public NodeConfigurationPanel(Runnable restartAction, String confFolder, Runnable backAction,
             Runnable switchAction, String profileName, NodeProfile virtualProfile,
@@ -435,8 +433,7 @@ public class NodeConfigurationPanel extends JPanel {
         if (virtualProfile != null) {
             // VIRTUAL (in-memory) load: the wizard's session profile holds the
             // accepted values so far (no file on disk to read). They are the
-            // editor's saved baseline; the stable original baseline remains
-            // separate and is used only for applied-state coloring.
+            // editor's saved baseline.
             Properties editorValues = copyProperties(virtualProfile.getProperties());
             this.editorProfile.setProperties(copyProperties(editorValues));
             this.savedProfile.setProperties(copyProperties(editorValues));
@@ -460,11 +457,8 @@ public class NodeConfigurationPanel extends JPanel {
         // PropertyService: its string form can drift from the file's form (and
         // it is empty until the node starts, falling back to the application
         // defaults), which used to color freshly loaded profile values "saved"
-        // instead of "applied". In wizard mode the "applied" baseline is the
-        // STABLE original values passed in (not the virtual profile re-read
-        // on each open). Wizard edits are compared to this stable baseline for
-        // color coding, while editorProfile separately tracks values accepted
-        // into the in-memory session profile.
+        // instead of "applied". Wizard presentation does not expose applied
+        // state, and uses the accepted in-memory profile as its saved baseline.
         this.appliedProfile.setProperties(copyProperties(
                 originalAppliedBaseline != null ? originalAppliedBaseline
                         : this.savedProfile.getProperties()));
@@ -708,8 +702,7 @@ public class NodeConfigurationPanel extends JPanel {
         showUnsavedBox = statusPanel.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         showUnsavedBox.setToolTipText(
                 wizardMode
-                        ? "Show / hide the values that match neither the accepted virtual profile nor the "
-                                + "original profile baseline."
+                        ? "Show / hide values that differ from the accepted virtual profile."
                         : "Show / hide the values that match neither the saved profile file nor the running "
                                 + "node. Combined with the search text when it is not empty.");
 
@@ -721,12 +714,12 @@ public class NodeConfigurationPanel extends JPanel {
                                 + "the original profile baseline."
                         : "Show / hide the values that differ from the saved profile file but match exactly "
                                 + "what the running node is using.");
+        showUnsavedAppliedBox.setVisible(!wizardMode);
 
         showSavedBox = statusPanel.addCheckbox("Saved", GuiColors.getSaved(), true);
         showSavedBox.setToolTipText(
                 wizardMode
-                        ? "Show / hide the values accepted in the virtual profile but different from the "
-                                + "original profile baseline."
+                        ? "Show / hide values accepted in the virtual profile."
                         : "Show / hide the values that are saved in the profile file but differ from the "
                                 + "running node.");
 
@@ -737,6 +730,7 @@ public class NodeConfigurationPanel extends JPanel {
                                 + "original profile baseline."
                         : "Show / hide the values that are saved in the profile file AND match exactly what "
                                 + "the running node is using.");
+        showAppliedBox.setVisible(!wizardMode);
 
         JButton colorHelpBtn = new HelpButton();
         colorHelpBtn.setToolTipText("Show values information");
@@ -3587,7 +3581,7 @@ public class NodeConfigurationPanel extends JPanel {
         return new ViewportWidthPanel(layout, true);
     }
 
-    private static final class ViewportWidthPanel extends JPanel implements Scrollable {
+    private static final class ViewportWidthPanel extends RowTablePanel implements Scrollable {
         /** When true (non-wizard mode), the panel's preferred width is capped
             to its minimum. This prevents the JViewport from stretching the view
             (and its input fields) when it stops tracking the viewport width and
@@ -3596,7 +3590,7 @@ public class NodeConfigurationPanel extends JPanel {
         private final boolean capPreferredToMin;
 
         private ViewportWidthPanel(LayoutManager layout, boolean capPreferredToMin) {
-            super(layout);
+            super(layout, 10, RowTablePanel.RowSeparator.class);
             this.capPreferredToMin = capPreferredToMin;
         }
 
@@ -3628,7 +3622,11 @@ public class NodeConfigurationPanel extends JPanel {
 
         @Override
         public boolean getScrollableTracksViewportWidth() {
-            return getParent() instanceof JViewport viewport
+            Container parent = getParent();
+            if (parent instanceof JLayer<?>) {
+                parent = parent.getParent();
+            }
+            return parent instanceof JViewport viewport
                     && viewport.getWidth() >= getMinimumSize().width;
         }
 
@@ -3642,8 +3640,14 @@ public class NodeConfigurationPanel extends JPanel {
         panel.add(new JLabel(), "pushy");
     }
 
+    private JSeparator createPropertySeparator() {
+        return new RowTablePanel.RowSeparator();
+    }
+
     private JScrollPane createScrollPane(JPanel panel) {
-        JScrollPane scrollPane = new JScrollPane(panel);
+        ViewportWidthPanel rows = (ViewportWidthPanel) panel;
+        JScrollPane scrollPane = new JScrollPane(rows.createLayer());
+        rows.trackViewport(scrollPane.getViewport());
         scrollPane.getVerticalScrollBar().setUnitIncrement(16);
         scrollPane.setBorder(BorderFactory.createEmptyBorder());
         if (wizardMode) {
@@ -3875,7 +3879,7 @@ public class NodeConfigurationPanel extends JPanel {
             installPortValidationListener(prop, inputComponent);
             updatePortValidation(prop);
         }
-        row.separator = new JSeparator();
+        row.separator = createPropertySeparator();
         row.separatorConstraints = ConfigurationUtils.PROPERTY_SEPARATOR_CONSTRAINTS;
         panel.add(row.separator, row.separatorConstraints);
 
@@ -4270,7 +4274,10 @@ public class NodeConfigurationPanel extends JPanel {
             }
             if (!current.isEmpty())
                 items.add(current);
-            for (String baseline : propertyDropdownBaselines(prop, current, saved, applied)) {
+            List<String> baselines = wizardMode
+                    ? (current.equals(saved) ? List.of() : List.of(saved))
+                    : propertyDropdownBaselines(prop, current, saved, applied);
+            for (String baseline : baselines) {
                 items.add(baseline);
             }
             // Include the session-initialized value (BOLD cue) and the built-in
@@ -4385,7 +4392,7 @@ public class NodeConfigurationPanel extends JPanel {
                         // Default / Init baseline lines when this entry equals
                         // those baselines, then the entry's own state.
                         return buildValueTooltip(prop.getName(), text, getSafeDefault(prop),
-                                propertyItemStatus(prop, text, currentValue.get(), saved, applied));
+                                presentationStatus(propertyItemStatus(prop, text, currentValue.get(), saved, applied)));
                     });
                 }
                 Component c = super.getListCellRendererComponent(
@@ -4403,8 +4410,8 @@ public class NodeConfigurationPanel extends JPanel {
                     // profile's first render (open time) is captured once per
                     // profile+key and never moves during the session.
                     sessionInit.capture(loadedProfileName, prop.getName(), saved);
-                    ValueStatus status = propertyItemStatus(
-                            prop, (String) value, currentValue.get(), saved, applied);
+                    ValueStatus status = presentationStatus(propertyItemStatus(
+                            prop, (String) value, currentValue.get(), saved, applied));
                     c.setForeground(status.color());
                     // The per-entry font style cue (the appearance profile
                     // combo's rule): BOLD for the initialized value,
@@ -4467,6 +4474,7 @@ public class NodeConfigurationPanel extends JPanel {
         // visible rows).
         JdbcConfigurationPanel jdbcPanel = new JdbcConfigurationPanel(confFolder, jdbcOnChange,
                 this::onJdbcLinkChanged);
+        jdbcPanel.setTwoStateMode(wizardMode);
 
         wrapper.add(useProfileCheck);
 
@@ -4603,7 +4611,7 @@ public class NodeConfigurationPanel extends JPanel {
         // (manual card's) engine.
         updateAutoDbCheckboxesState();
 
-        row.separator = new JSeparator();
+        row.separator = createPropertySeparator();
         row.separatorConstraints = ConfigurationUtils.PROPERTY_SEPARATOR_CONSTRAINTS;
         panel.add(row.separator, row.separatorConstraints);
         addPropertyRow(row);
@@ -4678,7 +4686,7 @@ public class NodeConfigurationPanel extends JPanel {
         row.helpConstraints = "gapleft " + ConfigurationUtils.INPUT_ACTION_GAP + ", wrap";
         panel.add(helpBtn, row.helpConstraints);
 
-        row.separator = new JSeparator();
+        row.separator = createPropertySeparator();
         row.separatorConstraints = ConfigurationUtils.PROPERTY_SEPARATOR_CONSTRAINTS;
         panel.add(row.separator, row.separatorConstraints);
 
@@ -4829,7 +4837,7 @@ public class NodeConfigurationPanel extends JPanel {
         // null (the search-results view and the row restore never see a
         // separate help column for list rows).
         editor.helpAction = () -> showHelp(prop, labelText);
-        row.separator = new JSeparator();
+        row.separator = createPropertySeparator();
         row.separatorConstraints = ConfigurationUtils.PROPERTY_SEPARATOR_CONSTRAINTS;
         panel.add(row.separator, row.separatorConstraints);
 
@@ -5080,6 +5088,16 @@ public class NodeConfigurationPanel extends JPanel {
         return ValueStatus.fromState(ProfileValueState.resolve(isCheckbox, value, saved, applied));
     }
 
+    private ValueStatus presentationStatus(ValueStatus status) {
+        if (!wizardMode) {
+            return status;
+        }
+        return switch (status) {
+            case SAVED, SAVED_APPLIED -> ValueStatus.SAVED;
+            case UNSAVED, UNSAVED_APPLIED -> ValueStatus.UNSAVED;
+        };
+    }
+
     private static ValueStatus propertyValueStatus(Prop<?> prop, String value, String saved, String applied) {
         if (!Props.NODE_DEBUG_TRACE_SEPARATOR.getName().equals(prop.getName())) {
             return valueStatus(false, value, saved, applied);
@@ -5217,6 +5235,9 @@ public class NodeConfigurationPanel extends JPanel {
                 applied.username(), applied.password());
         boolean eqSaved = curVals.equals(savedVals);
         boolean eqApplied = curVals.equals(appliedVals);
+        if (wizardMode) {
+            return eqSaved ? ValueStatus.SAVED : ValueStatus.UNSAVED;
+        }
         if (eqSaved && eqApplied) {
             return ValueStatus.SAVED_APPLIED;
         }
@@ -5255,7 +5276,7 @@ public class NodeConfigurationPanel extends JPanel {
             String cur = normalizeListValue(editor.getJoinedValue(), "\n");
             String saved = normalizeListValue(savedProfile.getProperty(key, defaultValue), ";");
             String applied = normalizeListValue(appliedProfile.getProperty(key, defaultValue), ";");
-            return valueStatus(false, cur, saved, applied);
+            return presentationStatus(valueStatus(false, cur, saved, applied));
         }
 
         JComponent target = comp;
@@ -5292,7 +5313,7 @@ public class NodeConfigurationPanel extends JPanel {
             savedValue = savedValue.trim();
             applied = applied.trim();
         }
-        return propertyValueStatus(row.prop, value, savedValue, applied);
+        return presentationStatus(propertyValueStatus(row.prop, value, savedValue, applied));
     }
 
     /** @return true when the row's value state is still selected by its search-panel checkbox */
@@ -5381,9 +5402,9 @@ public class NodeConfigurationPanel extends JPanel {
                         .map(row -> row.prop)
                         .findFirst()
                         .orElse(null);
-        ValueStatus status = prop == null
+        ValueStatus status = presentationStatus(prop == null
                 ? valueStatus(comp instanceof JCheckBox, value, savedValue, applied)
-                : propertyValueStatus(prop, value, savedValue, applied);
+                : propertyValueStatus(prop, value, savedValue, applied));
         Color color = status.color();
         String tooltip = buildValueTooltip(propName, value, defaultValue, status);
         // The state-aware select's dropdown follows the state: rebuild its
@@ -5571,35 +5592,37 @@ public class NodeConfigurationPanel extends JPanel {
         // per-item dropdown baselines (row i pairs with the i-th saved and
         // the i-th applied item) — a membership-only set would lose the
         // order the pairing needs.
-        editor.refreshItemColors(splitList(savedValue), splitList(applied));
+        editor.refreshItemColors(splitList(savedValue), wizardMode ? List.of() : splitList(applied));
     }
 
     private void showColorLegendHelp() {
-        String savedSource = wizardMode ? "accepted virtual profile" : "profile file";
-        String appliedSource = wizardMode ? "original profile baseline" : "baseline this node runs with";
-        String unsavedAppliedDescription = wizardMode
-                ? "These values differ from the accepted virtual profile but match the original profile baseline."
-                : "These values differ from the profile file but match exactly the applied baseline — the running "
-                        + "node already uses them, they are only missing from the saved file.";
-        String savedDescription = wizardMode
-                ? "These values are accepted in the virtual profile but differ from the original profile baseline."
-                : "These values are saved in the currently loaded profile on disk, but they differ from the applied "
-                        + "baseline — saved, but not yet applied (a restart or apply is needed to take effect).";
-        String savedAppliedDescription = wizardMode
-                ? "These values are accepted in the virtual profile and match the original profile baseline."
-                : "These values are saved in the profile file AND match exactly the applied baseline — this node "
-                        + "already runs with them.";
+        if (wizardMode) {
+            HelpDialog.showValues(this,
+                    "Choose which row states to show. Values are compared against the accepted virtual profile.",
+                    List.of(
+                            new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                    "Differs from the accepted virtual profile. The row label has a trailing <b>*</b>."),
+                            new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                    "Matches the accepted virtual profile.")));
+            return;
+        }
         HelpDialog.showValues(this,
                 "Choose which row states to show. Each value is compared against the "
-                        + savedSource + " and the " + appliedSource + ".",
+                        + "profile file and the baseline this node runs with.",
                 List.of(
                         new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
-                                "Differs from both the " + savedSource + " and the applied baseline. "
+                                "Differs from both the profile file and the applied baseline. "
                                         + "The row label has a trailing <b>*</b>."),
                         new HelpDialog.LegendItem(GuiColors.getUnsavedApplied(), "Unsaved Applied",
-                                unsavedAppliedDescription),
-                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved", savedDescription),
-                        new HelpDialog.LegendItem(GuiColors.getApplied(), "Saved Applied", savedAppliedDescription)));
+                                "These values differ from the profile file but match exactly the applied baseline — "
+                                        + "the running node already uses them, they are only missing from the saved file."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                "These values are saved in the currently loaded profile on disk, but they differ "
+                                        + "from the applied baseline — saved, but not yet applied "
+                                        + "(a restart or apply is needed to take effect)."),
+                        new HelpDialog.LegendItem(GuiColors.getApplied(), "Saved Applied",
+                                "These values are saved in the profile file AND match exactly the applied baseline — "
+                                        + "this node already runs with them.")));
     }
 
     private void showHelp(Prop<?> prop, String labelText) {
@@ -6771,18 +6794,18 @@ public class NodeConfigurationPanel extends JPanel {
         /** The 2×2 membership state of one item line against the saved / applied sets. */
         private ValueStatus statusOf(String line) {
             if (line.isEmpty()) {
-                return ValueStatus.SAVED_APPLIED;
+                return presentationStatus(ValueStatus.SAVED_APPLIED);
             }
             boolean inSaved = savedItems.contains(line);
             boolean inApplied = appliedItems.contains(line);
             if (inSaved && inApplied) {
-                return ValueStatus.SAVED_APPLIED;
+                return presentationStatus(ValueStatus.SAVED_APPLIED);
             }
             if (inSaved) {
                 return ValueStatus.SAVED;
             }
             if (inApplied) {
-                return ValueStatus.UNSAVED_APPLIED;
+                return presentationStatus(ValueStatus.UNSAVED_APPLIED);
             }
             return ValueStatus.UNSAVED;
         }

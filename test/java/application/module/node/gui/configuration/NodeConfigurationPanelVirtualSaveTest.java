@@ -124,7 +124,7 @@ class NodeConfigurationPanelVirtualSaveTest {
                     "the step 4 database URL is already accepted in the wizard's virtual profile");
             Object separatorRow = findPropertyRow(panelRef[0], Props.NODE_DEBUG_TRACE_SEPARATOR.getName());
             assertNotNull(separatorRow, "the debug trace separator row must be present");
-            assertEquals("SAVED_APPLIED", invokeRowStatus(panelRef[0], separatorRow).toString(),
+            assertEquals("SAVED", invokeRowStatus(panelRef[0], separatorRow).toString(),
                     "the visible \\t escape must match the actual tab baseline and stay out of the unsaved filter");
             Object apiPortRow = findPropertyRow(panelRef[0], Props.API_PORT.getName());
             assertNotNull(apiPortRow, "the API port row must be present");
@@ -203,6 +203,8 @@ class NodeConfigurationPanelVirtualSaveTest {
             Properties result = virtual.getProperties();
             assertEquals("8124", result.getProperty(Props.API_PORT.getName()),
                     "the edited API port is saved back to the wizard's virtual profile");
+            assertEquals("SAVED", invokeRowStatus(panelRef[0], apiPortRow).toString(),
+                    "the accepted port is saved even though no node is running");
             assertEquals("\t \t", result.getProperty(Props.NODE_DEBUG_TRACE_SEPARATOR.getName()),
                     "the visible tab escapes and space are decoded to real whitespace before saving");
             Object[] visibleSeparatorAfterSave = new Object[1];

@@ -12,6 +12,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
+import application.utils.gui.RowTablePanel;
 import application.utils.logging.LoggingModuleRegistry;
 import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
@@ -130,7 +131,7 @@ public final class LoggingProfileConfigDialog {
     private final JButton resetDefaultBtn = new JButton();
     private final JButton resetSavedBtn = new JButton();
     /** The rows container the level rows are rebuilt into. */
-    private JPanel rowsContainer;
+    private RowTablePanel rowsContainer;
 
     private LoggingProfileConfigDialog(String profileName) {
         this.profileName = profileName;
@@ -178,6 +179,7 @@ public final class LoggingProfileConfigDialog {
         scrollPane.setBorder(BorderFactory.createEmptyBorder());
         scrollPane.setOpaque(false);
         scrollPane.getViewport().setOpaque(false);
+        d.rowsContainer.trackViewport(scrollPane.getViewport());
         dialog.add(scrollPane);
         // The window opens a bit wider than the content's natural width.
         dialog.setMinimumSize(new Dimension(DIALOG_MIN_WIDTH, 0));
@@ -290,10 +292,10 @@ public final class LoggingProfileConfigDialog {
     }
     /** The rows container the level rows are rebuilt into (sorted key order). */
     private JComponent buildRows() {
-        rowsContainer = new JPanel();
+        rowsContainer = new RowTablePanel(null, 1, 0);
         rowsContainer.setLayout(new javax.swing.BoxLayout(rowsContainer, javax.swing.BoxLayout.Y_AXIS));
         rowsContainer.setOpaque(false);
-        return rowsContainer;
+        return rowsContainer.createLayer();
     }
 
     /**

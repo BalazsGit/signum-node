@@ -84,6 +84,39 @@ class JdbcConfigurationPanelTest {
         return new JdbcConfigurationPanel("./conf", onChange, (panel, state) -> changes.add(state));
     }
 
+    @Test
+    void twoStateModeUsesSavedColorsAndTooltipsForFieldsAndDropdowns() throws Exception {
+        onEdt(() -> {
+            JdbcConfigurationPanel panel = buildPanel(linkChanges);
+            panel.loadManual(MARIADB_URL, "user", "password");
+            JdbcConfigurationPanel.JdbcState saved = panel.getState();
+            panel.setBaselines(saved, saved);
+            panel.setTwoStateMode(true);
+            panel.refreshColors();
+            JTextField host = (JTextField) panel.getHostField();
+            assertEquals(GuiColors.getSaved(), host.getForeground());
+            assertEquals("Status: Saved", host.getToolTipText());
+
+            @SuppressWarnings("unchecked")
+            JComboBox<DatabaseConfigurationPanel.DatabaseEngine> engines =
+                    (JComboBox<DatabaseConfigurationPanel.DatabaseEngine>) panel.getEngineComboComponent();
+            javax.swing.JList<DatabaseConfigurationPanel.DatabaseEngine> list = new javax.swing.JList<>();
+            Component cell = engines.getRenderer().getListCellRendererComponent(
+                    list, DatabaseConfigurationPanel.DatabaseEngine.MARIADB, 0, false, false);
+            assertEquals(GuiColors.getSaved(), cell.getForeground());
+            assertEquals("Status: Saved", ((JComponent) cell).getToolTipText());
+
+            host.setText("other.example");
+            panel.refreshColors();
+            assertEquals(GuiColors.getUnsaved(), host.getForeground());
+            assertEquals("Status: Unsaved", host.getToolTipText());
+            host.setText("db.example");
+            panel.refreshColors();
+            assertEquals(GuiColors.getSaved(), host.getForeground());
+            return null;
+        });
+    }
+
     @BeforeEach
     void setUp() throws IOException {
         fixtureCreated = false;

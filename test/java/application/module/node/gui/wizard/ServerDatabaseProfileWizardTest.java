@@ -3,6 +3,8 @@ package application.module.node.gui.wizard;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.utils.io.PathUtils;
+import application.utils.gui.GuiColors;
+import application.utils.gui.RowTablePanel;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.DisplayName;
@@ -176,6 +178,47 @@ class ServerDatabaseProfileWizardTest {
         } finally {
             SwingUtilities.invokeAndWait(holder[0]::dispose);
         }
+    }
+
+    @Test
+    void connectionRowsUseTableHoverWithHiddenFields() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            ServerDatabaseProfileWizard wizard = new ServerDatabaseProfileWizard(null, DatabaseEngine.MARIADB);
+            try {
+                RowTablePanel nameRows = (RowTablePanel) wizard.getNameField().getParent();
+                assertTrue(nameRows.getParent() instanceof javax.swing.JLayer<?>);
+                RowTablePanel connection = wizard.getJdbcPanel();
+                assertTrue(connection.getParent() instanceof javax.swing.JLayer<?>);
+                connection.setOpaque(true);
+                connection.setBackground(java.awt.Color.WHITE);
+                connection.doLayout();
+                java.awt.Component label = connection.getComponent(0);
+                java.awt.Component input = connection.getComponent(1);
+                int firstTop = Math.min(label.getY(), input.getY());
+                java.awt.image.BufferedImage normal = paint(connection);
+                assertEquals(java.awt.Color.WHITE.getRGB(), normal.getRGB(1, Math.max(0, firstTop - 3)));
+                input.dispatchEvent(new java.awt.event.MouseEvent(input,
+                        java.awt.event.MouseEvent.MOUSE_ENTERED, 1, 0, 1, 1, 0, 0, 0, false,
+                        java.awt.event.MouseEvent.NOBUTTON));
+                assertEquals(GuiColors.getHoverRow().getRGB(),
+                        paint(connection).getRGB(input.getX() - 1, input.getY() + input.getHeight() / 2),
+                        "connection=" + connection.getBounds() + ", input=" + input.getBounds());
+            } finally {
+                wizard.dispose();
+            }
+        });
+    }
+
+    private static java.awt.image.BufferedImage paint(RowTablePanel table) {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                table.getWidth(), table.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D graphics = image.createGraphics();
+        try {
+            table.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
     }
 
     /** The profile directory of the given (engine, name) — the same base loadProfile resolves. */

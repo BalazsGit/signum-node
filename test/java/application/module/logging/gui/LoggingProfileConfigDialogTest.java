@@ -60,6 +60,38 @@ class LoggingProfileConfigDialogTest {
         IconFontSwing.register(FontAwesome.getIconFont());
     }
 
+    @Test
+    void rowsHaveSeparatorsHoverAndNoTopBorder() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        seedProfile();
+        runOnEdt(() -> {
+            JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
+            try {
+                JPanel rows = rowsOf(dialog);
+                assertTrue(rows instanceof application.utils.gui.RowTablePanel);
+                rows.setOpaque(true);
+                rows.setBackground(java.awt.Color.WHITE);
+                rows.doLayout();
+                JPanel first = (JPanel) rows.getComponent(0);
+                JPanel second = (JPanel) rows.getComponent(1);
+                first.doLayout();
+                second.doLayout();
+                int boundary = (first.getY() + first.getHeight() + second.getY()) / 2;
+                java.awt.Color grid = javax.swing.UIManager.getColor("Table.gridColor");
+                assertEquals((grid == null ? GuiColors.getSeparator() : grid).getRGB(),
+                        paintRows(rows).getRGB(1, boundary));
+                assertEquals(java.awt.Color.WHITE.getRGB(), paintRows(rows).getRGB(1, first.getY()));
+                Component combo = first.getComponent(1);
+                combo.dispatchEvent(new java.awt.event.MouseEvent(combo, java.awt.event.MouseEvent.MOUSE_ENTERED,
+                        1, 0, 1, 1, 0, 0, 0, false, java.awt.event.MouseEvent.NOBUTTON));
+                assertEquals(GuiColors.getHoverRow().getRGB(),
+                        paintRows(rows).getRGB(1, first.getY() + first.getHeight() / 2));
+            } finally {
+                dialog.dispose();
+            }
+        });
+    }
+
     @AfterEach
     void deleteTestProfile() {
         try {
@@ -79,7 +111,7 @@ class LoggingProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JLabel nodeLevelLabel = (JLabel) findRowByLabelPrefix(rows, "node.level").getComponent(0);
                 assertFalse(nodeLevelLabel.getText().endsWith(" *"),
                         "node.level matches the saved baseline → no asterisk, was: " + nodeLevelLabel.getText());
@@ -103,7 +135,7 @@ class LoggingProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 // node.level=DEBUG: saved + initialized (captured at first open) → saved color + BOLD (not the default).
                 JComboBox<String> nodeLevelCombo = (JComboBox<String>) findRowByLabelPrefix(rows, "node.level").getComponent(1);
                 JComponent nodeLevelEditor = editorOf(nodeLevelCombo);
@@ -205,7 +237,7 @@ class LoggingProfileConfigDialogTest {
             JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
             try {
                 dialog.pack();
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 assertTrue(rows.getComponentCount() >= 2, "the seeded rows are present");
                 JComboBox<?> firstCombo = null;
                 for (int i = 0; i < rows.getComponentCount(); i++) {
@@ -242,7 +274,7 @@ class LoggingProfileConfigDialogTest {
                 JPanel header = (JPanel) contentOf(dialog).getComponent(0);
                 JButton resetDefaults = (JButton) ((JPanel) header.getComponent(2)).getComponent(0);
                 resetDefaults.doClick();
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 int l0Size = new NodeLoggingProvider().getProfile().getDefaults().size();
                 assertEquals(l0Size, rows.getComponentCount(),
                         "the rows are rebuilt from the built-in L0 levels, not wiped");
@@ -307,7 +339,7 @@ class LoggingProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 // node.level: saved DEBUG (≠ the INFO default) — both baselines listed, the row is saved.
                 JLabel nodeLevelLabel = (JLabel) findRowByLabelPrefix(rows, "node.level").getComponent(0);
                 String tip = nodeLevelLabel.getToolTipText();
@@ -344,7 +376,7 @@ class LoggingProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 // node.level: the seeded DEBUG equals the init baseline (≠ the default) — the Init line, no Default line.
                 JComboBox<String> nodeLevelCombo = (JComboBox<String>) findRowByLabelPrefix(rows, "node.level").getComponent(1);
                 String tip = nodeLevelCombo.getToolTipText();
@@ -385,7 +417,7 @@ class LoggingProfileConfigDialogTest {
         runOnEdt(() -> {
             JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, PROFILE_NAME);
             try {
-                JPanel rows = (JPanel) contentOf(dialog).getComponent(1);
+                JPanel rows = rowsOf(dialog);
                 JComboBox<String> nodeLevelCombo = (JComboBox<String>) findRowByLabelPrefix(rows, "node.level").getComponent(1);
                 JComboBox<String> fileLogLevelCombo = (JComboBox<String>) findRowByLabelPrefix(rows, "node.fileLog.level").getComponent(1);
 
@@ -476,6 +508,22 @@ class LoggingProfileConfigDialogTest {
     }
 
     // ── HELPERS ────────────────────────────────────────────────────────
+
+    private static JPanel rowsOf(JDialog dialog) {
+        return (JPanel) ((javax.swing.JLayer<?>) contentOf(dialog).getComponent(1)).getView();
+    }
+
+    private static java.awt.image.BufferedImage paintRows(JPanel rows) {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                rows.getWidth(), rows.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D graphics = image.createGraphics();
+        try {
+            rows.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
+    }
 
     /** Seeds the test profile: one saved + initialized non-default row and one saved + default row. */
     private static void seedProfile() {

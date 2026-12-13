@@ -8,6 +8,7 @@ import application.utils.config.PropertiesProfileLoader;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.NewProfileNameDialog;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.TableUtils;
 import org.mockito.MockedStatic;
 import org.junit.jupiter.api.AfterEach;
@@ -22,13 +23,18 @@ import javax.swing.JTable;
 import javax.swing.JComboBox;
 import javax.swing.ComboBoxEditor;
 import javax.swing.JList;
+import javax.swing.JLayer;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JTextField;
 import javax.swing.UIManager;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import java.awt.Color;
+import java.awt.Component;
+import java.awt.Container;
 import java.awt.Graphics2D;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,6 +67,124 @@ class SQLiteConfigurationPanelTest {
 
     private Path createdProfile;
     private Path temporaryConfRoot;
+
+    @Test
+    void sqliteRowsUseSharedTableHoverInSectionsAndSearch() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IconFontSwing.register(FontAwesome.getIconFont());
+            SQLiteConfigurationPanel panel = new SQLiteConfigurationPanel();
+            panel.loadProfile("table-test-" + System.nanoTime(), new GlobalSettings());
+            List<DatabaseConfigurationPanel.PropertyRow> rows = panel.getAllPropertyRows();
+            DatabaseConfigurationPanel.PropertyRow journal = rowByKey(rows, SQLiteProfile.CFG_JOURNAL_MODE);
+            DatabaseConfigurationPanel.PropertyRow file = rowByKey(rows, SQLiteProfile.CFG_URL);
+            DatabaseConfigurationPanel.PropertyRow header = rowByLabel(rows, "Database Storage Configuration");
+            JTextField search = (JTextField) getField(panel, "searchField");
+            Container original = file.label.getParent();
+
+            assertSqliteTableRow(journal);
+            assertSqliteTableRow(file);
+            assertHeaderIsNotHovered(header, file);
+            assertSqliteScrollSizing(journal.label);
+            search.setText("cache");
+            DatabaseConfigurationPanel.PropertyRow cache = rowByKey(rows, SQLiteProfile.CFG_CACHE_SIZE);
+            assertSqliteTableRow(cache);
+            assertSqliteScrollSizing(cache.label);
+            search.setText("database file");
+            assertSqliteTableRow(file);
+            search.setText("");
+            assertSame(original, file.label.getParent());
+            assertSqliteTableRow(file);
+            assertHeaderIsNotHovered(header, file);
+        });
+    }
+
+    private static void assertSqliteTableRow(DatabaseConfigurationPanel.PropertyRow row) {
+        RowTablePanel table = (RowTablePanel) row.label.getParent();
+        table.setSize(1000, table.getPreferredSize().height);
+        table.doLayout();
+        int top = Math.min(row.label.getY(), row.input.getY());
+        if (row.help != null) {
+            top = Math.min(top, row.help.getY());
+        }
+        int x = row.input.getX() - 1;
+        int y = row.input.getY() + row.input.getHeight() / 2;
+        int lineY = row.separator.getY() + row.separator.getHeight() / 2;
+        Color color = UIManager.getColor("Table.gridColor");
+        int gridColor = (color != null ? color : GuiColors.getSeparator()).getRGB();
+        BufferedImage normal = paintTable(table);
+        assertEquals(gridColor, normal.getRGB(10, lineY));
+        assertEquals(gridColor, normal.getRGB(table.getWidth() - 11, lineY));
+        assertEquals(table.getBackground().getRGB(), normal.getRGB(10, Math.max(0, top - 3)),
+                "no border is painted above the first row in a section or search result");
+
+        JLayer<?> layer = (JLayer<?>) table.getParent();
+        layer.addNotify();
+        try {
+            row.input.dispatchEvent(new MouseEvent(row.input, MouseEvent.MOUSE_ENTERED,
+                    1, 0, 1, row.input.getHeight() / 2, 0, false));
+            assertEquals(GuiColors.getHoverRow().getRGB(), paintTable(table).getRGB(x, y));
+            row.input.dispatchEvent(new MouseEvent(row.input, MouseEvent.MOUSE_EXITED,
+                    2, 0, 1, row.input.getHeight() / 2, 0, false));
+            assertEquals(normal.getRGB(x, y), paintTable(table).getRGB(x, y));
+        } finally {
+            layer.removeNotify();
+        }
+    }
+
+    private static void assertHeaderIsNotHovered(DatabaseConfigurationPanel.PropertyRow header,
+            DatabaseConfigurationPanel.PropertyRow row) {
+        RowTablePanel table = (RowTablePanel) header.label.getParent();
+        table.setSize(1000, table.getPreferredSize().height);
+        table.doLayout();
+        int x = row.input.getX() - 1;
+        int y = row.input.getY() + row.input.getHeight() / 2;
+        int before = paintTable(table).getRGB(x, y);
+        JLayer<?> layer = (JLayer<?>) table.getParent();
+        layer.addNotify();
+        try {
+            header.label.dispatchEvent(new MouseEvent(header.label, MouseEvent.MOUSE_ENTERED,
+                    1, 0, 1, header.label.getHeight() / 2, 0, false));
+            assertEquals(before, paintTable(table).getRGB(x, y), "section headings are not property rows");
+            header.label.dispatchEvent(new MouseEvent(header.label, MouseEvent.MOUSE_EXITED,
+                    2, 0, 1, 1, 0, false));
+        } finally {
+            layer.removeNotify();
+        }
+    }
+
+    private static void assertSqliteScrollSizing(Component component) {
+        JScrollPane scroll = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, component);
+        assertNotNull(scroll);
+        scroll.setSize(1200, 300);
+        layoutRecursively(scroll);
+        layoutRecursively(scroll);
+        assertEquals(scroll.getViewport().getWidth(), component.getParent().getWidth());
+        scroll.setSize(250, 300);
+        layoutRecursively(scroll);
+        layoutRecursively(scroll);
+        assertTrue(scroll.getHorizontalScrollBar().isVisible(),
+                "narrow views must keep the row controls reachable");
+    }
+
+    private static void layoutRecursively(Container container) {
+        container.doLayout();
+        for (Component component : container.getComponents()) {
+            if (component instanceof Container nested) {
+                layoutRecursively(nested);
+            }
+        }
+    }
+
+    private static BufferedImage paintTable(RowTablePanel table) {
+        BufferedImage image = new BufferedImage(table.getWidth(), table.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            table.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
+    }
 
     @Test
     void settingsAndSearchKeepTheSameKeyValueGapWhenResized() throws Exception {

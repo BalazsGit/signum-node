@@ -10,6 +10,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
+import application.utils.gui.RowTablePanel;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -120,6 +121,7 @@ public final class SqliteProfileConfigDialog {
     /** The two setting rows, shown / hidden by the Show values filter. */
     private final JPanel journalRow = new JPanel(new GridBagLayout());
     private final JPanel cacheRow = new JPanel(new GridBagLayout());
+    private final RowTablePanel rows = new RowTablePanel(null, 1, 0);
     /** The setting rows' labels — the unsaved asterisk is appended to their text. */
     private JLabel journalRowLabel;
     private JLabel cacheRowLabel;
@@ -243,6 +245,7 @@ public final class SqliteProfileConfigDialog {
         scrollPane.setBorder(BorderFactory.createEmptyBorder());
         scrollPane.setOpaque(false);
         scrollPane.getViewport().setOpaque(false);
+        d.rows.trackViewport(scrollPane.getViewport());
         dialog.add(scrollPane);
         // The window opens a bit wider than the content's natural width.
         dialog.setMinimumSize(new Dimension(DIALOG_MIN_WIDTH, 0));
@@ -355,7 +358,6 @@ public final class SqliteProfileConfigDialog {
     }
     /** The two setting rows as individually toggleable row panels. */
     private JComponent buildRows() {
-        JPanel rows = new JPanel();
         rows.setLayout(new javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS));
         rows.setOpaque(false);
         // Pin both setting rows to the shared left edge (the BoxLayout aggregate
@@ -371,7 +373,7 @@ public final class SqliteProfileConfigDialog {
         pinLabelWidth(journalRowLabel, cacheRowLabel);
         rows.add(journalRow);
         rows.add(cacheRow);
-        return rows;
+        return rows.createLayer();
     }
 
     /** Pins every row label to one shared width — the widest asterisked text. */

@@ -21,6 +21,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.HelpButton;
 import application.utils.gui.IconFontCache;
+import application.utils.gui.RowTablePanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 
 import javax.swing.BorderFactory;
@@ -127,7 +128,8 @@ public class NodeConfigurationStep implements WizardStep {
     private final JPanel dbUrlInputPanel = new JPanel(new BorderLayout());
     private Color dbUrlNormalForeground;
     private boolean programmaticDbUrlChange = false;
-    private final JPanel configurationRows = new JPanel(new GridBagLayout());
+    private final RowTablePanel configurationRows =
+            new RowTablePanel(new GridBagLayout(), 0, RowTablePanel.RowSeparator.class);
     private final Map<String, JComponent> additionalSettingFields = new HashMap<>();
     private final Map<String, JPanel> portInputPanels = new HashMap<>();
     private final Map<String, JLabel> portValidationLabels = new HashMap<>();
@@ -139,14 +141,6 @@ public class NodeConfigurationStep implements WizardStep {
     private NodeConfigurationPanel advancedPanel; // (re)built on every open
     private JDialog advancedDialog;
 
-    /**
-     * The wizard's original values (the virtual in-memory profile as first
-     * created), held stable across reopens of the advanced editor — the
-     * "applied" baseline of its 3-state coloring (a saved value stays yellow
-     * until it is set back to this original baseline). Captured once, on the
-     * first open.
-     */
-    private Properties originalAppliedBaseline = null;
     /** The wizard-managed values pushed into the virtual in-memory profile at the last sync. */
     private final Map<String, String> lastPushedManaged = new HashMap<>();
 
@@ -206,7 +200,10 @@ public class NodeConfigurationStep implements WizardStep {
         dbUrlInputPanel.add(dbUrlField, BorderLayout.CENTER);
         dbUrlInputPanel.add(dbUrlValidationLabel, BorderLayout.SOUTH);
         content.add(Box.createVerticalStrut(8));
-        content.add(configurationRows);
+        JComponent rowsLayer = configurationRows.createLayer();
+        rowsLayer.setAlignmentX(0f);
+        configurationRows.trackAncestorViewport();
+        content.add(rowsLayer);
 
         // Top-anchored: the dialog stretches the step's root panel to the full
         // available height — NORTH keeps the content at its preferred height
@@ -374,6 +371,7 @@ public class NodeConfigurationStep implements WizardStep {
             advanced.gridwidth = 3;
             advanced.anchor = GridBagConstraints.WEST;
             advanced.insets = new Insets(12, 0, 2, 0);
+            RowTablePanel.markSectionHeader(advancedBtn);
             configurationRows.add(advancedBtn, advanced);
             configurationRows.revalidate();
             configurationRows.repaint();
@@ -385,6 +383,7 @@ public class NodeConfigurationStep implements WizardStep {
 
     private int addSectionHeading(String title, int row) {
         JEditorPane heading = WizardTexts.responsiveHeading(title);
+        RowTablePanel.markSectionHeader(heading);
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = 0;
         c.gridy = row;
@@ -411,6 +410,7 @@ public class NodeConfigurationStep implements WizardStep {
         c.gridx = 1;
         c.weightx = 1;
         c.fill = GridBagConstraints.HORIZONTAL;
+        c.anchor = GridBagConstraints.NORTHWEST;
         c.insets = new Insets(2, 0, 2, 0);
         configurationRows.add(input, c);
 
@@ -436,7 +436,17 @@ public class NodeConfigurationStep implements WizardStep {
                 (alignedInput.getPreferredSize().height - help.getPreferredSize().height) / 2);
         c.insets = new Insets(2 + verticalOffset, ConfigurationUtils.INPUT_ACTION_GAP, 2, 0);
         configurationRows.add(help, c);
-        return row + 1;
+        GridBagConstraints separator = new GridBagConstraints();
+        separator.gridx = 0;
+        separator.gridy = row + 1;
+        separator.gridwidth = 3;
+        separator.weightx = 1;
+        separator.fill = GridBagConstraints.HORIZONTAL;
+        RowTablePanel.RowSeparator line = new RowTablePanel.RowSeparator();
+        line.setPreferredSize(new Dimension(0, 2));
+        line.setMinimumSize(new Dimension(0, 2));
+        configurationRows.add(line, separator);
+        return row + 2;
     }
 
     private static boolean isSensitiveProperty(String key) {
@@ -612,13 +622,6 @@ public class NodeConfigurationStep implements WizardStep {
         }
         try {
             syncStepFourValuesToVirtualProfile(ctx);
-            // Capture the wizard's original values (the virtual profile as first
-            // created) once — the stable "applied" baseline of the advanced
-            // editor's 3-state coloring.
-            if (originalAppliedBaseline == null) {
-                originalAppliedBaseline = new Properties();
-                originalAppliedBaseline.putAll(ctx.getVirtualProfile().getProperties());
-            }
             if (advancedDialog != null) {
                 advancedDialog.dispose();
             }
@@ -627,7 +630,7 @@ public class NodeConfigurationStep implements WizardStep {
                         // no-op: the node is not started until the wizard finishes
                     },
                     Signum.CONF_FOLDER, null, null, name,
-                    ctx.getVirtualProfile(), originalAppliedBaseline);
+                    ctx.getVirtualProfile());
             buildAdvancedDialog();
             advancedDialog.setVisible(true); // modal: blocks until Save / Cancel
             // The dialog is closed: the virtual (in-memory) session profile is
@@ -997,10 +1000,6 @@ public class NodeConfigurationStep implements WizardStep {
         // profile file is created only by the wizard's finish step).
         syncStepFourValuesToVirtualProfile(context);
         NodeProfile virtualProfile = context.getVirtualProfile();
-        if (originalAppliedBaseline == null && virtualProfile != null) {
-            originalAppliedBaseline = new Properties();
-            originalAppliedBaseline.putAll(virtualProfile.getProperties());
-        }
         refreshAdditionalSettings(virtualProfile == null ? new Properties() : virtualProfile.getProperties());
     }
 

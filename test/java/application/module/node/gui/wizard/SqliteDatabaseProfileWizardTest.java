@@ -3,6 +3,8 @@ package application.module.node.gui.wizard;
 import application.module.database.profile.SQLiteProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.profile.ProfileCreateDefaults;
+import application.utils.gui.GuiColors;
+import application.utils.gui.RowTablePanel;
 import application.utils.io.PathUtils;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -266,6 +268,51 @@ class SqliteDatabaseProfileWizardTest {
         } finally {
             SwingUtilities.invokeAndWait(holder[0]::dispose);
         }
+    }
+
+    @Test
+    void formUsesTableRowsAndHover() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            SqliteDatabaseProfileWizard wizard = new SqliteDatabaseProfileWizard(null);
+            try {
+                RowTablePanel form = (RowTablePanel) wizard.getNameCombo().getParent();
+                assertTrue(form.getParent() instanceof javax.swing.JLayer<?>);
+                form.setOpaque(true);
+                form.setBackground(java.awt.Color.WHITE);
+                form.doLayout();
+                java.awt.Component firstLabel = form.getComponent(0);
+                java.awt.Component firstInput = form.getComponent(1);
+                java.awt.Component secondLabel = form.getComponent(2);
+                int bottom = Math.max(firstLabel.getY() + firstLabel.getHeight(),
+                        firstInput.getY() + firstInput.getHeight());
+                int top = Math.min(secondLabel.getY(), wizard.getDbFileCombo().getY());
+                java.awt.Color grid = javax.swing.UIManager.getColor("Table.gridColor");
+                assertEquals((grid == null ? GuiColors.getSeparator() : grid).getRGB(),
+                        paint(form).getRGB(1, (bottom + top) / 2));
+                assertEquals(java.awt.Color.WHITE.getRGB(), paint(form).getRGB(1,
+                        Math.max(0, Math.min(firstLabel.getY(), firstInput.getY()) - 3)));
+                firstInput.dispatchEvent(new java.awt.event.MouseEvent(firstInput,
+                        java.awt.event.MouseEvent.MOUSE_ENTERED, 1, 0, 1, 1, 0, 0, 0, false,
+                        java.awt.event.MouseEvent.NOBUTTON));
+                assertEquals(GuiColors.getHoverRow().getRGB(),
+                        paint(form).getRGB(firstInput.getX() - 1, firstInput.getY() + firstInput.getHeight() / 2),
+                        "form=" + form.getBounds() + ", input=" + firstInput.getBounds());
+            } finally {
+                wizard.dispose();
+            }
+        });
+    }
+
+    private static java.awt.image.BufferedImage paint(RowTablePanel table) {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                table.getWidth(), table.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D graphics = image.createGraphics();
+        try {
+            table.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+        return image;
     }
 
     @Test

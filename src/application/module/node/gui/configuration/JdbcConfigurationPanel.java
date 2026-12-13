@@ -14,6 +14,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiUtils;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
+import application.utils.gui.RowTablePanel;
 import net.miginfocom.swing.MigLayout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,7 +71,7 @@ import java.util.regex.Matcher;
  * effective state via {@link #getState()} / the individual getters.
  * </p>
  */
-public class JdbcConfigurationPanel extends JPanel {
+public class JdbcConfigurationPanel extends RowTablePanel {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(JdbcConfigurationPanel.class);
 
@@ -151,6 +152,7 @@ public class JdbcConfigurationPanel extends JPanel {
 
     // --- State ---
     private boolean linked = false;
+    private boolean twoStateMode;
     private int programmaticDepth = 0;
     private String originalUrl = "";
     private String originalUsername = "";
@@ -223,7 +225,8 @@ public class JdbcConfigurationPanel extends JPanel {
     public JdbcConfigurationPanel(String confFolder, Runnable onChange, LinkChangeListener onLinkChange,
             Map<String, String> fieldHelp) {
         super(new MigLayout("insets 0, fillx, gap 0 2, hidemode 3",
-                "[]" + GuiConstants.KEY_VALUE_GAP + (fieldHelp.isEmpty() ? "[grow]" : "[grow, fill]"), ""));
+                "[]" + GuiConstants.KEY_VALUE_GAP + (fieldHelp.isEmpty() ? "[grow]" : "[grow, fill]"), ""), 0);
+        setTablePresentationEnabled(false);
         this.confFolder = confFolder;
         this.onChange = onChange;
         this.onLinkChange = onLinkChange;
@@ -310,7 +313,9 @@ public class JdbcConfigurationPanel extends JPanel {
         addRow(userLabel, userSlot);
         addRow(passLabel, passField);
         // Keep the text and optional scrollbar at their full preferred height.
-        add(scrollablePreview(label(rowLabel("JDBC URL")), previewField), "span 2, w 0::, h pref!, growx, wrap");
+        JPanel previewRow = scrollablePreview(label(rowLabel("JDBC URL")), previewField);
+        markRowStart(previewRow);
+        add(previewRow, "span 2, w 0::, h pref!, growx, wrap");
 
         installListeners();
         installStateRenderers();
@@ -335,6 +340,7 @@ public class JdbcConfigurationPanel extends JPanel {
     }
 
     private void addRow(JLabel label, JComponent field, String helpKey) {
+        markRowStart(label);
         // The 2 px row gap goes on each row's TOP (not a layout-level default
         // gap, which MigLayout would also count 2 px of before the first row
         // into the preferred height — dead space under the preview; guarded
@@ -1654,6 +1660,11 @@ public class JdbcConfigurationPanel extends JPanel {
         this.appliedState = applied != null ? applied : new JdbcState("", "", "", "");
     }
 
+    /** Uses saved and unsaved states when no node is running. */
+    public void setTwoStateMode(boolean twoStateMode) {
+        this.twoStateMode = twoStateMode;
+    }
+
     /**
      * Recolors every row against the baselines. Each row is compared by the
      * value it actually represents — the Profile row by its link, the URL
@@ -1676,7 +1687,7 @@ public class JdbcConfigurationPanel extends JPanel {
         paint(engineCombo, engineLabel,
                 statusOfValue(getEngine() == null ? "" : getEngine().toString(),
                         engineOfUrl(appliedState.url()), engineOfUrl(savedState.url())));
-        paint(pathCombo, pathLabel, linked ? ValueState.APPLIED
+        paint(pathCombo, pathLabel, linked && !twoStateMode ? ValueState.APPLIED
                 : statusOfValue(SqliteDatabasePaths.normalize(pathSelection()),
                         dirOfUrl(appliedState.url()), dirOfUrl(savedState.url())));
         // SQLite: the file select is the row's value; server engines: the
@@ -1724,12 +1735,15 @@ public class JdbcConfigurationPanel extends JPanel {
      * SAVED when it equals the saved value but differs from the applied
      * value, otherwise APPLIED.
      */
-    private static ValueState statusOfValue(String current, String applied, String saved) {
+    private ValueState statusOfValue(String current, String applied, String saved) {
         String c = current == null ? "" : current;
         String s = saved == null ? "" : saved;
         String a = applied == null ? "" : applied;
         if (!c.equals(s)) {
             return ValueState.UNSAVED;
+        }
+        if (twoStateMode) {
+            return ValueState.SAVED;
         }
         if (!c.equals(a)) {
             return ValueState.SAVED;
@@ -1771,6 +1785,9 @@ public class JdbcConfigurationPanel extends JPanel {
         if (!link.equals(savedState.link())) {
             return ValueState.UNSAVED;
         }
+        if (twoStateMode) {
+            return ValueState.SAVED;
+        }
         if (!link.equals(appliedState.link())) {
             return ValueState.SAVED;
         }
@@ -1780,6 +1797,9 @@ public class JdbcConfigurationPanel extends JPanel {
     private void paint(JComponent input, JLabel label, ValueState state) {
         if (input == null) {
             return;
+        }
+        if (twoStateMode && state == ValueState.APPLIED) {
+            state = ValueState.SAVED;
         }
         Color color;
         switch (state) {
@@ -1889,7 +1909,9 @@ public class JdbcConfigurationPanel extends JPanel {
                     // only the background follows the selection state, so the
                     // user always sees which entry the node runs with and which
                     // one is recorded on disk.
-                    if (applied != null && v.equals(applied)) {
+                    if (twoStateMode) {
+                        comp.setForeground(state == ValueState.SAVED ? GuiColors.getSaved() : GuiColors.getUnsaved());
+                    } else if (applied != null && v.equals(applied)) {
                         comp.setForeground(GuiColors.getApplied());
                     } else if (saved != null && v.equals(saved)) {
                         comp.setForeground(GuiColors.getSaved());

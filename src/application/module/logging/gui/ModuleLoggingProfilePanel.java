@@ -23,6 +23,7 @@ import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.ProfileCopyDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchNavigator;
 import application.utils.gui.SearchMatchPanel;
@@ -260,7 +261,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private final Set<String> hostExtraKeys = new HashSet<>();
 
     /** The editor row grid; held so rows can be re-rendered for search / dynamic add-key. */
-    private JPanel editorGrid;
+    private RowTablePanel editorGrid;
     /** The add-key row's key input (created ONCE, persistent across re-renders — typed text must survive). */
     private JTextField keyInput;
     /** The add-key row's value cell: holds the text input and the level combo (one visible at a time). */
@@ -1041,8 +1042,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
 
         // The grid is re-rendered by renderEditorRows(); the initial render happens here.
-        editorGrid = new JPanel(new AlignedColumnsLayout(4));
+        editorGrid = new RowTablePanel(new AlignedColumnsLayout(4), 2, 0);
         editorGrid.setOpaque(false);
+        editorGrid.setBorder(BorderFactory.createEmptyBorder(3, 0, 3, 0));
         buildAddKeyControls();
         renderEditorRows();
 
@@ -1075,7 +1077,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         // accounting for the titled frame's own interior inset.
         JPanel gridWrap = new JPanel(new MigLayout("insets 0 5 0 5, fillx", "[grow]", "[]8[]"));
         gridWrap.setOpaque(false);
-        gridWrap.add(editorGrid, "growx, top, wrap");
+        gridWrap.add(editorGrid.createLayer(), "growx, top, wrap");
         gridWrap.add(buildAddKeyRowCell(), "growx, top");
         JScrollPane scroll = new JScrollPane(gridWrap);
         // An explicit EMPTY border (not null): the L&F walk of every theme
@@ -1092,6 +1094,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         scroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
         scroll.getVerticalScrollBar().setUnitIncrement(16);
+        editorGrid.trackViewport(scroll.getViewport());
         wrap.add(scroll, BorderLayout.CENTER);
         return wrap;
     }
