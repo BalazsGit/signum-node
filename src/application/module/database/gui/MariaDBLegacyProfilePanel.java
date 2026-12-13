@@ -363,6 +363,11 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
     public void setDownloadDatabaseBtn(JButton button) {
         this.downloadDatabaseBtn = button;
+        if (button != null) {
+            // Keep the readiness notification live for injected buttons too
+            // (the wizard's primary button mirrors this state).
+            button.addPropertyChangeListener("enabled", e -> notifyStateChange());
+        }
     }
 
     /**
@@ -380,19 +385,50 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     }
 
     /**
-     * Optional callback fired (on the EDT) after the panel's UI is refreshed
-     * from the profile data (notably after a download/install completes, when the
-     * installed state flips). The wizard's database-installation step uses it to
-     * re-evaluate the primary button label ("Download & Install" → "Next").
+     * Reports whether the download-and-install action is currently possible
+     * for the selected version.
+     * <p>
+     * The panel flips its download button enabled only when the version list
+     * has been fetched and the selected version has a portable download for
+     * the current OS; this method exposes that same readiness so the wizard's
+     * primary "Download &amp; Install" button can mirror it (staying disabled
+     * while the versions are still being fetched or no download fits the
+     * current OS/architecture).
+     * </p>
+     *
+     * @return {@code true} when {@link #triggerDownload()} would start a download
+     */
+    public boolean isDownloadReady() {
+        return downloadDatabaseBtn != null && downloadDatabaseBtn.isEnabled();
+    }
+
+    /**
+     * Optional callback fired (on the EDT) when the panel's state relevant to
+     * the wizard may have changed: after a profile-data refresh (notably after
+     * a download/install completes, when the installed state flips) and when
+     * the download readiness flips (version list fetched, a download available
+     * for the current OS). The wizard's database-installation step uses it to
+     * re-evaluate the primary button ("Download &amp; Install" ↔ "Next",
+     * disabled ↔ enabled).
      */
     private Runnable stateChangeCallback = null;
 
     /**
-     * @param callback invoked (on the EDT) whenever {@link #updateUIFromData()}
-     *                 finishes refreshing the UI (may be null to clear)
+     * @param callback invoked (on the EDT) whenever the panel's wizard-relevant
+     *                 state may have changed (may be null to clear)
      */
     public void setStateChangeCallback(Runnable callback) {
         this.stateChangeCallback = callback;
+    }
+
+    /**
+     * Fires the registered state-change callback (on the EDT) when one is set —
+     * used on profile-data refreshes and on download-readiness flips.
+     */
+    private void notifyStateChange() {
+        if (stateChangeCallback != null) {
+            SwingUtilities.invokeLater(stateChangeCallback);
+        }
     }
 
     /**
@@ -1006,6 +1042,11 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 .setToolTipText("Download and install selected portable database version into the current profile.");
         downloadDatabaseBtn.addActionListener(e -> downloadAndInstallDatabase());
         ConfigurationUtils.fixComponentSize(downloadDatabaseBtn);
+        // The wizard's primary "Download & Install" button mirrors this button's
+        // readiness — notify the wizard whenever the enabled state flips, so
+        // the primary button re-enables as soon as the version list is fetched
+        // and a download for the current OS becomes available.
+        downloadDatabaseBtn.addPropertyChangeListener("enabled", e -> notifyStateChange());
 
         removeDatabaseBtn = new JButton("Remove & Uninstall");
         removeDatabaseBtn.setToolTipText(
@@ -2180,9 +2221,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // Notify the wizard (database-installation step) that the installed state
         // may have changed, so it can re-evaluate the primary button label
         // ("Download & Install" → "Next" once the engine is installed).
-        if (stateChangeCallback != null) {
-            SwingUtilities.invokeLater(stateChangeCallback);
-        }
+        notifyStateChange();
     }
 
     /** Refreshes a shared initialization profile without discarding edited configuration values. */
@@ -4247,7 +4286,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                     });
             if (!initializationRefreshing) {
                 applyInitializationFilter();
-                if (stateChangeCallback != null) SwingUtilities.invokeLater(stateChangeCallback);
+                notifyStateChange();
             }
             return;
         }
@@ -4260,9 +4299,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         if (row != null && row.label != null) {
             row.label.setText(state.isModified() ? row.labelText + " *" : row.labelText);
         }
-        if (mode == Mode.INITIALIZE_ONLY && configurationKeysTracked.contains(propKey)
-                && stateChangeCallback != null) {
-            SwingUtilities.invokeLater(stateChangeCallback);
+        if (mode == Mode.INITIALIZE_ONLY && configurationKeysTracked.contains(propKey)) {
+            notifyStateChange();
         }
     }
 

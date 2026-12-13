@@ -248,6 +248,12 @@ public class SetupWizardDialog extends JDialog {
         String custom = step.getPrimaryButtonLabel(navigation.getContext());
         nextButton.setText(custom != null && !custom.isBlank() ? custom
                 : (navigation.isLastStep() ? "Finish" : "Next"));
+        // A step with a custom primary action may hold the button disabled until
+        // the action is actually possible (e.g. the database-installation step
+        // while the version list is still being fetched). The state-change
+        // refresh re-evaluates this and re-enables the button when ready.
+        nextButton.setEnabled(custom == null || custom.isBlank()
+                || step.isPrimaryActionEnabled(navigation.getContext()));
         setTitle(fullTitle(navigation.getContext()));
     }
 

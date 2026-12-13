@@ -323,6 +323,30 @@ public class DatabaseInstallationStep implements WizardStep {
     }
 
     /**
+     * The primary "Download &amp; Install" action is actionable only once the
+     * embedded installer has finished fetching the version list and the
+     * selected version has a portable download for the current OS (the panel's
+     * download button is the SSOT for that readiness). While the versions are
+     * still loading the wizard's primary button stays disabled; the panel's
+     * state-change callback (fired on the readiness flip) refreshes the dialog,
+     * which re-evaluates this method and re-enables the button.
+     */
+    @Override
+    public boolean isPrimaryActionEnabled(WizardContext context) {
+        if (getPrimaryButtonLabel(context) == null) {
+            return true; // no custom action — normal navigation stays available
+        }
+        if (embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel
+                && Objects.equals(builtForProfileName, context.getName())) {
+            return mariaDBPanel.isDownloadReady();
+        }
+        // Defensive fallback: the label is declared but the panel is not the
+        // expected installer for this profile — keep the action reachable (the
+        // normal fall-through behavior of performPrimaryAction).
+        return true;
+    }
+
+    /**
      * Primary action while the engine is not yet installed: start the download
      * and stay on this step (the install runs in the embedded panel). Once the
      * engine is installed — or the embedded panel has no download trigger — the

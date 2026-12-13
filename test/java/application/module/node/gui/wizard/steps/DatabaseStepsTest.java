@@ -1,21 +1,28 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
+import application.module.database.gui.MariaDBLegacyProfilePanel;
+import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.configuration.JdbcConfigurationPanel;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.profile.ProfileCreateDefaults;
 import application.module.node.profile.SqliteDatabasePaths;
+import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JPanel;
 import javax.swing.JRadioButton;
+import javax.swing.SwingUtilities;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 @DisplayName("Database wizard steps (installation + connection)")
 class DatabaseStepsTest {
@@ -239,6 +248,43 @@ class DatabaseStepsTest {
         assertNull(step.validate(ctx));
         step.onExit(ctx);
         assertFalse(ctx.isDbInstallSkipped());
+    }
+
+    @Test
+    @DisplayName("installation step: the 'Download & Install' primary action is gated on the installer's download readiness")
+    void installationStepPrimaryActionGatedOnReadiness(@TempDir Path databaseDir) throws Exception {
+        // A freshly built installer is fetching the version list — its download
+        // button (the SSOT for readiness) is disabled, so the wizard's primary
+        // action must be gated until the fetch finishes and a download is
+        // available for the selected version.
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                WizardContext ctx = new WizardContext();
+                ctx.setName("readiness-step");
+                ctx.setEngine(DatabaseEngine.MARIADB);
+                DatabaseInstallationStep step = new DatabaseInstallationStep(false,
+                        (engine, name) -> MariaDBLegacyProfilePanel.downloadContent(name), engine -> true);
+                step.onEnter(ctx);
+                MariaDBLegacyProfilePanel panel = findByType(step.getPanel(), MariaDBLegacyProfilePanel.class);
+                assertNotNull(step.getPrimaryButtonLabel(ctx), "the download action is declared");
+                assertFalse(step.isPrimaryActionEnabled(ctx),
+                        "while the version list is still loading the primary action must be gated");
+
+                // The panel reports a download as available (the version list was
+                // fetched and fits the current OS) → the action opens.
+                JButton download = new JButton("Download & Install");
+                panel.setDownloadDatabaseBtn(download);
+                download.setEnabled(true);
+                assertTrue(step.isPrimaryActionEnabled(ctx),
+                        "a ready installer must open the primary action");
+
+                download.setEnabled(false);
+                assertFalse(step.isPrimaryActionEnabled(ctx),
+                        "a lost readiness must re-gate the primary action");
+            }
+        });
     }
 
     // ── connection step ────────────────────────────────────────────────

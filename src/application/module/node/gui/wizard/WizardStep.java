@@ -149,4 +149,22 @@ public interface WizardStep {
     default boolean performPrimaryAction(java.awt.Window parent, WizardContext context) {
         return false;
     }
+
+    /**
+     * Whether the wizard's primary button is currently actionable for this step.
+     * <p>
+     * Consulted by the dialog when {@link #getPrimaryButtonLabel} returns a
+     * step-specific label: a step whose action is not yet possible (e.g. the
+     * database-installation step while the version list is still being
+     * fetched) returns {@code false}, and the dialog disables the primary
+     * button until the step's state changes (the change-listener refresh
+     * re-evaluates this and re-enables the button).
+     * </p>
+     *
+     * @param context the shared wizard context
+     * @return {@code true} (default) when the primary action may be performed
+     */
+    default boolean isPrimaryActionEnabled(WizardContext context) {
+        return true;
+    }
 }
