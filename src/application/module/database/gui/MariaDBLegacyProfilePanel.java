@@ -31,6 +31,7 @@ import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.SearchMatchPanel;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -854,9 +855,17 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         step1ContentPanel.setOpaque(false);
         populateStep1Content(step1ContentPanel);
 
-        this.step2ContentPanel = new JPanel(new MigLayout(
+        MigLayout step2Layout = new MigLayout(
                 mode == Mode.INITIALIZE_ONLY ? "fillx, insets 0, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5",
-                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""));
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, "");
+        if (mode == Mode.INITIALIZE_ONLY) {
+            RowTablePanel table = new RowTablePanel(step2Layout, 0, RowTablePanel.RowSeparator.class);
+            table.setName("initialization.properties");
+            table.trackAncestorViewport();
+            this.step2ContentPanel = table;
+        } else {
+            this.step2ContentPanel = new JPanel(step2Layout);
+        }
         this.step2ContentPanel.setOpaque(false);
         populateStep2Content(this.step2ContentPanel);
 
@@ -878,7 +887,10 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             if (mode == Mode.FULL) {
                 addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
             }
-            dbSettingsPanel.add(this.step2ContentPanel, "span, growx, wrap, hidemode 3");
+            JComponent step2Content = mode == Mode.INITIALIZE_ONLY
+                    ? ((RowTablePanel) this.step2ContentPanel).createLayer()
+                    : this.step2ContentPanel;
+            dbSettingsPanel.add(step2Content, "span, growx, wrap, hidemode 3");
         }
         if (mode == Mode.FULL) {
             addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
@@ -1145,6 +1157,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private void addInitializationControls(JPanel panel) {
         JPanel controls = new JPanel(new MigLayout("fillx, insets 0, wrap", "[grow]", ""));
         controls.setOpaque(false);
+        RowTablePanel.markSectionHeader(controls);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
         actions.setOpaque(false);
         JButton resetDefault = new JButton();
@@ -1192,7 +1205,6 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             initializationSearch.setMinimumSize(new Dimension(40, initializationSearch.getMinimumSize().height));
             initializationSearchPanel.setSearchTextListener(text -> applyInitializationFilter());
         }
-        initializationSearchPanel.setMinimumSize(new Dimension(80, initializationSearchPanel.getMinimumSize().height));
         CheckboxGroupPanel statuses = new CheckboxGroupPanel("Show values");
         if (initializationShowUnsaved == null) {
             initializationShowUnsaved = statuses.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
@@ -1216,21 +1228,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                         new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
                                 "The editor value matches the entry in my.ini."))));
         statuses.add(valuesHelp);
-        // Same arrangement as the Configuration panel: Show values left, Search filling the rest.
-        JPanel filters = new JPanel(new GridBagLayout());
-        filters.setOpaque(false);
-        GridBagConstraints filterConstraints = new GridBagConstraints();
-        filterConstraints.anchor = GridBagConstraints.WEST;
-        filters.add(statuses, filterConstraints);
-        filterConstraints.gridx = 1;
-        filterConstraints.fill = GridBagConstraints.HORIZONTAL;
-        filterConstraints.insets = new Insets(0, 4, 0, 0);
-        filters.add(initializationSearchPanel, filterConstraints);
-        filterConstraints.gridx = 2;
-        filterConstraints.weightx = 1;
-        filterConstraints.insets = new Insets(0, 0, 0, 0);
-        filters.add(Box.createHorizontalGlue(), filterConstraints);
-        ConfigurationUtils.unifyTitledBoxHeights(statuses, initializationSearchPanel);
+        JPanel filters = ConfigurationUtils.compactSearchFilterRow(statuses, initializationSearchPanel);
         controls.add(filters, "growx");
         panel.add(controls, "span, growx, wrap");
     }
@@ -1309,7 +1307,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             if (!visible.contains(p))
                 allAvailableParams.add(p);
         }
-        JComboBox<String> paramCombo = new JComboBox<>(new FilteredComboBoxModel<>(allAvailableParams));
+        FilteredComboBoxModel<String> paramModel = new FilteredComboBoxModel<>(allAvailableParams);
+        JComboBox<String> paramCombo = new JComboBox<>(paramModel);
         if (mode == Mode.INITIALIZE_ONLY) paramCombo.setName("initialization.addName");
         paramCombo.setEditable(true);
         paramCombo.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
@@ -1322,13 +1321,45 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         javax.swing.ComboBoxEditor comboBoxEditor = paramCombo.getEditor();
         Component editorComponent = comboBoxEditor.getEditorComponent();
         if (editorComponent instanceof JTextField editorField) {
+            paramCombo.addActionListener(e -> {
+                Object selected = paramCombo.getSelectedItem();
+                if (selected != null && !editorField.getText().equals(selected.toString())) {
+                    editorField.setText(selected.toString());
+                    if (paramCombo.isPopupVisible()) {
+                        paramCombo.hidePopup();
+                    }
+                }
+            });
+            java.util.function.Consumer<String> filterParameters = text -> {
+                String filter = text.trim();
+                paramModel.setItems(allAvailableParams.stream()
+                        .filter(parameter -> !parameter.equalsIgnoreCase(filter)).toList());
+                paramModel.setFilter(filter);
+            };
+            java.util.function.Predicate<String> isExactParameter = text -> allAvailableParams.stream()
+                    .anyMatch(parameter -> parameter.equalsIgnoreCase(text.trim()));
+            paramCombo.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+                @Override public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                    if (isExactParameter.test(editorField.getText())) {
+                        filterParameters.accept(editorField.getText());
+                        paramModel.resetFilter();
+                        paramCombo.setMaximumRowCount(Math.min(10, Math.max(1, paramModel.getSize())));
+                    }
+                }
+                @Override public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) { }
+                @Override public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) { }
+            });
             editorField.addMouseListener(new MouseAdapter() {
                 @Override
                 public void mousePressed(MouseEvent e) {
-                    FilteredComboBoxModel<String> model = (FilteredComboBoxModel<String>) paramCombo.getModel();
-                    model.setFilter(editorField.getText());
-                    if (model.getSize() > 0) {
+                    filterParameters.accept(editorField.getText());
+                    if (isExactParameter.test(editorField.getText())) {
+                        paramModel.resetFilter();
+                    }
+                    if (paramModel.getSize() > 0) {
                         paramCombo.showPopup();
+                    } else if (paramCombo.isPopupVisible()) {
+                        paramCombo.hidePopup();
                     }
                 }
             });
@@ -1345,21 +1376,18 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                             return;
                         }
 
-                        FilteredComboBoxModel<String> model = (FilteredComboBoxModel<String>) paramCombo.getModel();
                         String filterText = currentText.trim();
 
                         // Keep the typed text aligned with the combo selection so the
                         // edited item remains the active filter criterion.
                         paramCombo.setSelectedItem(filterText);
-                        model.setSelectedItem(filterText);
+                        paramModel.setSelectedItem(filterText);
+                        filterParameters.accept(filterText);
 
-                        // Re-enable the real filtering path now that the editor text flow is confirmed.
-                        model.setFilter(filterText);
-
-                        int maxRows = Math.min(10, Math.max(1, model.getSize()));
+                        int maxRows = Math.min(10, Math.max(1, paramModel.getSize()));
                         paramCombo.setMaximumRowCount(maxRows);
 
-                        if (!filterText.isEmpty() && model.getSize() > 0) {
+                        if (!filterText.isEmpty() && !isExactParameter.test(filterText) && paramModel.getSize() > 0) {
                             paramCombo.showPopup();
                         } else if (paramCombo.isPopupVisible()) {
                             paramCombo.hidePopup();
@@ -1387,10 +1415,17 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         ConfigurationUtils.fixComponentSize(paramValueField);
         quickAddPanel.add(paramValueField, mode == Mode.INITIALIZE_ONLY ? "w 40::, growx" : "growx");
 
-        JButton addParamBtn = new JButton("Add");
-        if (mode == Mode.INITIALIZE_ONLY) addParamBtn.setName("initialization.add");
-        ConfigurationUtils.fixComponentSize(addParamBtn);
+        JButton addParamBtn = new JButton(mode == Mode.INITIALIZE_ONLY ? "" : "Add");
+        if (mode == Mode.INITIALIZE_ONLY) {
+            addParamBtn.setName("initialization.add");
+            ConfigurationUtils.styleNewProfileButton(addParamBtn);
+        } else {
+            ConfigurationUtils.fixComponentSize(addParamBtn);
+        }
         addParamBtn.setToolTipText("Add selected parameter to the custom configuration area.");
+        if (mode == Mode.INITIALIZE_ONLY) {
+            addParamBtn.getAccessibleContext().setAccessibleName("Add parameter");
+        }
         addParamBtn.addActionListener(e -> {
             String key = (String) paramCombo.getSelectedItem();
             String value = paramValueField.getText();
@@ -4096,8 +4131,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         // Removal/Refresh icons only visible after Step 2 completion (Requirement 1)
         // and only for appropriate properties. Datadir becomes non-editable after
         // initialization (Requirement 2).
-        boolean isRemovable = step2Completed && isMyIni
-                && !MariadbProfile.CFG_PORT.equals(propertyKey) && !MariadbProfile.CFG_DATADIR.equals(propertyKey);
+        boolean isRemovable = !MariadbProfile.CFG_PORT.equals(propertyKey)
+                && !MariadbProfile.CFG_DATADIR.equals(propertyKey)
+                && (mode == Mode.INITIALIZE_ONLY || step2Completed && isMyIni);
 
         boolean isFieldEditable = !MariadbProfile.CFG_DATADIR.equals(propertyKey) || !step2Completed;
         boolean isRefreshable = step2Completed && isMyIni && isFieldEditable;
@@ -4138,19 +4174,35 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 JButton deleteBtn = new JButton(
                         IconFontSwing.buildIcon(FontAwesome.TRASH, GuiConstants.getHelpIconSize(),
                                 GuiColors.getContrastRed()));
+                if (mode == Mode.INITIALIZE_ONLY) {
+                    deleteBtn.setName("initialization.remove." + propertyKey);
+                }
                 deleteBtn.setContentAreaFilled(false);
                 deleteBtn.setBorderPainted(false);
                 deleteBtn.setFocusPainted(false);
                 deleteBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-                deleteBtn.setToolTipText("Remove this property from configuration and my.ini immediately");
+                deleteBtn.setToolTipText(mode == Mode.INITIALIZE_ONLY
+                        ? "Remove this parameter from the profile and my.ini"
+                        : "Remove this property from configuration and my.ini immediately");
                 deleteBtn.addActionListener(e -> {
                     try {
+                        if (mode == Mode.INITIALIZE_ONLY) {
+                            currentProfile.removeConfigFileValue(propertyKey);
+                            currentProfile.removeProperty(propertyKey);
+                            initializationSaved.remove(propertyKey);
+                            initializationInitial.remove(propertyKey);
+                            updateUIFromData();
+                            return;
+                        }
                         currentProfile.removeProperty(propertyKey);
                         currentProfile.writeConfigFile();
                         refreshStep2DynamicContent();
                         updateUIFromData();
                     } catch (IOException ex) {
                         logger.error("Failed to delete property '{}': {}", propertyKey, ex.getMessage());
+                        JOptionPane.showMessageDialog(this,
+                                "Failed to remove parameter from my.ini: " + ex.getMessage(), "Error",
+                                JOptionPane.ERROR_MESSAGE);
                     }
                 });
                 actionPanel.add(deleteBtn);
@@ -4170,7 +4222,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         row.helpConstraints = "wrap";
         panel.add(helpBtn, row.helpConstraints);
 
-        row.separator = new JSeparator();
+        row.separator = mode == Mode.INITIALIZE_ONLY && panel == step2ContentPanel
+                ? new RowTablePanel.RowSeparator() : new JSeparator();
         row.separatorConstraints = "span, growx, wrap, gaptop 2, gapbottom 2";
         panel.add(row.separator, row.separatorConstraints);
         allPropertyRows.add(row);
@@ -4298,6 +4351,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         PropertyRow row = allPropertyRows.stream().filter(r -> propKey.equals(r.propertyKey)).findFirst().orElse(null);
         if (row != null && row.label != null) {
             row.label.setText(state.isModified() ? row.labelText + " *" : row.labelText);
+            row.label.setForeground(state.getColor());
         }
         if (mode == Mode.INITIALIZE_ONLY && configurationKeysTracked.contains(propKey)) {
             notifyStateChange();

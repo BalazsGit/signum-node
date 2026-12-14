@@ -157,6 +157,17 @@ public class MariaDBToolbar extends JPanel {
                 restartButton.setEnabled(true);
                 restartButton.setToolTipText("Restart the MariaDB instance");
             }
+            case PORT_IN_USE, UNVERIFIED -> {
+                stopSpinner();
+                startButton.setIcon(DatabaseActionIcon.START.icon(iconSize));
+                String reason = state == MariaDBServerTasks.State.PORT_IN_USE
+                        ? "Another MariaDB data directory is using this port"
+                        : "The server identity could not be verified; check the port and administrator credentials";
+                for (JButton button : new JButton[]{startButton, stopButton, restartButton}) {
+                    button.setEnabled(false);
+                    button.setToolTipText(reason);
+                }
+            }
             case STARTING -> {
                 startSpinnerOn(startButton);
                 allBusyButtons(iconSize, "Starting the MariaDB instance...");

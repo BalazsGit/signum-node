@@ -1,5 +1,4 @@
 package application.module.database.profile;
-import application.utils.config.ModuleIds;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -12,7 +11,6 @@ import application.module.database.gui.DatabaseConfigurationPanel;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.database.utils.DatabaseConfigurationUtils.ProgressListener;
 import application.utils.io.PathUtils;
-import application.utils.logging.ProfileLogger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +18,8 @@ import org.slf4j.LoggerFactory;
 import java.io.*;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -35,55 +35,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 public class MariadbProfile {
-    /** Legacy SLF4J logger — used only for class-level diagnostics during bootstrap.
-     *  Once the ProfileLogger is initialized, use {@link #getSlf4jLogger()} instead. */
     private static final Logger LOG = LoggerFactory.getLogger(MariadbProfile.class);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
-
-    // ── Centralized Logger Integration ─────────────────────────────────
-    private volatile ProfileLogger logger;
-
-    /**
-     * Returns the ProfileLogger for this database profile, lazily creating it on first access.
-     * The logger is auto-configured to forward events to SystemLogger.
-     *
-     * @return the ProfileLogger instance (never null)
-     */
-    public ProfileLogger getLogger() {
-        if (logger == null) {
-            synchronized (this) {
-                if (logger == null) {
-                    // Register the database profile logger in the shared registry under the
-                    // collision-safe "database.<profile>" scope. Database logs do not pass
-                    // through the SystemLoggerJulHandler, so forwarding to the SystemLogger
-                    // must stay enabled (unlike node loggers, which the handler already forwards).
-                    logger = application.utils.logging.NodeLoggerRegistry.getOrCreate(ModuleIds.DATABASE, profileName);
-                    logger.setForwardToSystem(true);
-                }
-            }
-        }
-        return logger;
-    }
-
-    /**
-     * Returns an SLF4J Logger adapter backed by this profile's ProfileLogger.
-     * Use this instead of LoggerFactory.getLogger() in components that belong to this profile.
-     *
-     * @return the SLF4J Logger adapter (never null)
-     */
-    public Logger getSlf4jLogger() {
-        return new DatabaseProfileAdapter(getLogger());
-    }
-
-    /**
-     * Closes the ProfileLogger when this profile is shut down.
-     * Should be called during profile cleanup.
-     */
-    public void closeLogger() {
-        if (logger != null) {
-            logger.close();
-        }
-    }
 
     public static class DatabaseInfo {
         public String id;
@@ -313,10 +266,7 @@ public class MariadbProfile {
             return;
         }
         Files.createDirectories(profileRootPath);
-        Path profileJson = profileRootPath.resolve("profile.json");
-        try (BufferedWriter writer = Files.newBufferedWriter(profileJson, StandardCharsets.UTF_8)) {
-            writer.write(GSON.toJson(json));
-        }
+        writeFilePreservingAttributes(profileRootPath.resolve("profile.json"), GSON.toJson(json));
     }
 
     public void ensureProfileJsonExists() {
@@ -752,12 +702,29 @@ public class MariadbProfile {
         saveToProfileJson(updates);
     }
 
+    /** Replaces a recorded user's direct grants without changing its identity or password. */
+    public void updateUserGrants(String username, String host, List<UserGrant> grants) throws IOException {
+        UserInfo user = createdUsers.stream()
+                .filter(info -> username.equals(info.username) && host.equalsIgnoreCase(info.host))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("Account is not recorded in the profile."));
+        List<UserGrant> previous = user.grants;
+        user.grants = new ArrayList<>(grants);
+        try {
+            saveToProfileJson(Map.of("createdUsers", createdUsers));
+        } catch (IOException | RuntimeException ex) {
+            user.grants = previous;
+            throw ex;
+        }
+    }
+
     public void stopInstance(ProgressListener listener) throws Exception {
-        if (!isInstanceRunning()) {
+        InstanceStatus status = inspectInstance();
+        if (status == InstanceStatus.STOPPED) {
             if (listener != null)
                 listener.onProgress("MariaDB is already stopped.", 100);
             return;
         }
+        requireOwnInstance(status);
 
         if (listener != null)
             listener.onProgress("Stopping MariaDB instance...", 20);
@@ -787,7 +754,7 @@ public class MariadbProfile {
         // Wait loop for shutdown confirmation
         for (int i = 0; i < 20; i++) {
             Thread.sleep(1000);
-            if (!isInstanceRunning()) {
+            if (inspectInstance() == InstanceStatus.STOPPED) {
                 if (listener != null)
                     listener.onProgress("MariaDB instance stopped.", 100);
                 return;
@@ -797,25 +764,46 @@ public class MariadbProfile {
     }
 
     public void restartInstance(ProgressListener listener) throws Exception {
-        stopInstance((msg, p) -> {
-            if (listener != null)
-                listener.onProgress(msg, p / 2);
-        });
-        ensureInstanceRunning((msg, p) -> {
-            if (listener != null)
-                listener.onProgress(msg, 50 + (p / 2));
-        });
+        stopInstance(scaledProgress(listener, 0));
+        ensureInstanceRunning(scaledProgress(listener, 50));
+    }
+
+    private ProgressListener scaledProgress(ProgressListener listener, int offset) {
+        return new ProgressListener() {
+            @Override
+            public void onProgress(String message, int percent) {
+                if (listener != null) listener.onProgress(message, offset + percent / 2);
+            }
+
+            @Override
+            public void onLog(String line) {
+                if (listener != null) listener.onLog(line);
+            }
+
+            @Override
+            public void onDaemonLog(String line) {
+                if (listener != null) listener.onDaemonLog(line);
+            }
+        };
     }
 
     public void removeUser(String id) throws IOException {
         Optional<UserInfo> userToRemove = createdUsers.stream().filter(u -> u.id.equals(id)).findFirst();
         if (userToRemove.isPresent()) {
-            // TODO: Also execute DROP USER in MariaDB
-            createdUsers.removeIf(u -> u.id.equals(id));
-            Map<String, Object> updates = new HashMap<>();
-        updates.put("createdUsers", this.createdUsers);
-        saveToProfileJson(updates);
-        LOG.info("User ID '{}' removed from profile '{}'.", id, profileName);
+            int index = createdUsers.indexOf(userToRemove.get());
+            boolean previousStep3 = step3Completed;
+            boolean previousReady = isReady;
+            createdUsers.remove(index);
+            if (createdUsers.isEmpty()) setStep3Completed(false);
+            try {
+                saveToProfileJson(Map.of("createdUsers", createdUsers));
+            } catch (IOException | RuntimeException ex) {
+                createdUsers.add(index, userToRemove.get());
+                step3Completed = previousStep3;
+                isReady = previousReady;
+                throw ex;
+            }
+            LOG.info("User ID '{}' removed from profile '{}'.", id, profileName);
         }
     }
 
@@ -852,22 +840,11 @@ public class MariadbProfile {
         saveToProfileJson(updates);
     }
 
-    // Helper to map permission string to SQL
+    // Helper to map permission string to SQL — the SSOT lives in
+    // MariadbProvisioningService (the wizard's provisioning path); this legacy
+    // setup path delegates to it so both generate identical GRANT clauses.
     private String mapPermissionsToSql(String permissions) {
-        if (permissions == null || permissions.trim().isEmpty()) {
-            return "USAGE"; // Default to no privileges
-        }
-        if (permissions.equalsIgnoreCase("ALL")) {
-            return "ALL PRIVILEGES";
-        }
-
-        // Handle comma-separated list of privileges
-        // Split, trim, convert to uppercase, and join with ", "
-        // This allows for flexible combinations like "SELECT, INSERT, UPDATE"
-        return Arrays.stream(permissions.split(","))
-                .map(String::trim)
-                .map(String::toUpperCase)
-                .collect(Collectors.joining(", "));
+        return MariadbProvisioningService.permissionsToSql(permissions);
     }
 
     // --- Utility methods ---
@@ -1216,8 +1193,34 @@ public class MariadbProfile {
                         + " contains an unquoted comment marker; quote the value before saving.");
             }
         }
+        writeConfigFileValues(updates);
+    }
+
+    /**
+     * Removes a single mysqld setting while retaining the rest of the configuration file.
+     */
+    public void removeConfigFileValue(String key) throws IOException {
+        if (key == null || !key.matches("[A-Za-z0-9_.-]+")) {
+            throw new IOException("Invalid MariaDB configuration parameter: " + key);
+        }
+        Path path = getConfigPath();
+        if (path == null || path.getParent() == null) throw new IOException("Configuration path is unavailable");
+        if (!Files.exists(path)) return;
+        writeConfigFileValues(Collections.singletonMap(key, null));
+    }
+
+    private void writeConfigFileValues(Map<String, String> updates) throws IOException {
+        Path path = getConfigPath();
+        if (path == null || path.getParent() == null) throw new IOException("Configuration path is unavailable");
         String original = Files.exists(path) ? Files.readString(path, StandardCharsets.UTF_8) : "";
         String updated = updateConfigContent(original, updates);
+        writeFilePreservingAttributes(path, updated);
+        configFilePath = path.toAbsolutePath().toString();
+        keysInFile.clear();
+        keysInFile.addAll(configKeys(updated));
+    }
+
+    private static void writeFilePreservingAttributes(Path path, String content) throws IOException {
         Path target = Files.isSymbolicLink(path) ? path.toRealPath() : path;
         Files.createDirectories(target.getParent());
         PosixFileAttributeView existingView = Files.exists(target)
@@ -1227,9 +1230,9 @@ public class MariadbProfile {
                 ? Files.getFileAttributeView(target, AclFileAttributeView.class) : null;
         List<AclEntry> existingAcl = existingAclView != null ? existingAclView.getAcl() : null;
         UserPrincipal existingOwner = existingAclView != null ? existingAclView.getOwner() : null;
-        Path temporary = Files.createTempFile(target.getParent(), ".mariadb-config-", ".tmp");
+        Path temporary = Files.createTempFile(target.getParent(), ".mariadb-write-", ".tmp");
         try {
-            Files.writeString(temporary, updated, StandardCharsets.UTF_8);
+            Files.writeString(temporary, content, StandardCharsets.UTF_8);
             if (existingAttributes != null) {
                 PosixFileAttributeView temporaryView = Files.getFileAttributeView(temporary, PosixFileAttributeView.class);
                 if (temporaryView == null) throw new IOException("Cannot preserve configuration file permissions");
@@ -1258,9 +1261,6 @@ public class MariadbProfile {
         } finally {
             Files.deleteIfExists(temporary);
         }
-        configFilePath = path.toAbsolutePath().toString();
-        keysInFile.clear();
-        keysInFile.addAll(configKeys(updated));
     }
 
     private static String updateConfigContent(String original, Map<String, String> updates) {
@@ -1285,6 +1285,10 @@ public class MariadbProfile {
             String key = configKey(body);
             if (key == null || !updates.containsKey(key)) continue;
             found.add(key);
+            if (updates.get(key) == null) {
+                lines.remove(i--);
+                continue;
+            }
             int equals = body.indexOf('=');
             int existingComment = configCommentStart(body, 0);
             if (existingComment >= 0 && equals > existingComment) equals = -1;
@@ -1305,7 +1309,7 @@ public class MariadbProfile {
         }
         List<String> additions = new ArrayList<>();
         for (Map.Entry<String, String> entry : updates.entrySet()) {
-            if (!found.contains(entry.getKey())) {
+            if (!found.contains(entry.getKey()) && entry.getValue() != null) {
                 additions.add(entry.getKey() + "=" + formatConfigValue(entry.getKey(), entry.getValue()) + newline);
             }
         }
@@ -1540,15 +1544,70 @@ public class MariadbProfile {
         saveToProfileJson(updates);
     }
 
+    public enum InstanceStatus {
+        STOPPED, RUNNING, PORT_IN_USE, UNVERIFIED
+    }
+
     /**
-     * Checks if MariaDB is responding on the configured port.
+     * Checks both the configured port and the server's data directory. An open
+     * port alone cannot identify which profile owns the server.
      */
+    public InstanceStatus inspectInstance() throws IOException {
+        int port;
+        try {
+            port = Integer.parseInt(getPort());
+            if (port < 1 || port > 65535) throw new NumberFormatException("out of range");
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid MariaDB port: " + getPort(), e);
+        }
+        String url = "jdbc:mariadb://127.0.0.1:" + port + "/?connectTimeout=500&socketTimeout=2000";
+        try (Connection connection = DriverManager.getConnection(url, getAdminUsername(), getAdminPassword());
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT @@datadir")) {
+            Path base = getBaseDir();
+            Path data = getDataPath();
+            if (base == null || data == null) return InstanceStatus.UNVERIFIED;
+            String configuredData = readConfigFileValues().get(CFG_DATADIR);
+            if (configuredData != null && !configuredData.isBlank()) data = base.resolve(configuredData);
+            if (!result.next() || result.getString(1) == null) return InstanceStatus.UNVERIFIED;
+            Path serverData = Path.of(result.getString(1)).toAbsolutePath().normalize();
+            Path expectedData = data.toAbsolutePath().normalize();
+            boolean same = serverData.equals(expectedData)
+                    || (Files.exists(serverData) && Files.exists(expectedData)
+                        && Files.isSameFile(serverData, expectedData));
+            return same ? InstanceStatus.RUNNING : InstanceStatus.PORT_IN_USE;
+        } catch (SQLException e) {
+            try (java.net.Socket socket = new java.net.Socket()) {
+                socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 500);
+            } catch (java.net.ConnectException refused) {
+                return InstanceStatus.STOPPED;
+            } catch (IOException probeError) {
+                LOG.warn("Cannot probe MariaDB port {} for profile '{}': {}", port, profileName, probeError.getMessage());
+                return InstanceStatus.UNVERIFIED;
+            }
+            LOG.warn("Cannot verify MariaDB on port {} for profile '{}': {}", port, profileName, e.getMessage());
+            return InstanceStatus.UNVERIFIED;
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new IOException("Invalid MariaDB data directory in profile configuration.", e);
+        }
+    }
+
     public boolean isInstanceRunning() {
-        try (java.net.Socket socket = new java.net.Socket()) {
-            socket.connect(new java.net.InetSocketAddress("127.0.0.1", Integer.parseInt(getPort())), 500);
-            return true;
-        } catch (Exception e) {
+        try {
+            return inspectInstance() == InstanceStatus.RUNNING;
+        } catch (IOException e) {
+            LOG.warn("Cannot check MariaDB profile '{}': {}", profileName, e.getMessage());
             return false;
+        }
+    }
+
+    private void requireOwnInstance(InstanceStatus status) throws IOException {
+        if (status == InstanceStatus.PORT_IN_USE) {
+            throw new IOException("Port " + getPort() + " is used by a different MariaDB data directory.");
+        }
+        if (status == InstanceStatus.UNVERIFIED) {
+            throw new IOException("Cannot verify the MariaDB instance on port " + getPort()
+                    + ". Check the profile configuration and administrator credentials.");
         }
     }
 
@@ -1556,11 +1615,13 @@ public class MariadbProfile {
      * Ensures the database is running, starting it if necessary.
      */
     public void ensureInstanceRunning(ProgressListener listener) throws Exception {
-        if (isInstanceRunning()) {
+        InstanceStatus status = inspectInstance();
+        if (status == InstanceStatus.RUNNING) {
             if (listener != null)
                 listener.onProgress("MariaDB is already running.", 20);
             return;
         }
+        requireOwnInstance(status);
 
         if (listener != null)
             listener.onProgress("Starting MariaDB instance...", 10);
@@ -1584,37 +1645,95 @@ public class MariadbProfile {
         // Kimenet olvasása háttérszálon, hogy ne akadjon meg a folyamat és lássuk a
         // logokat a GUI-ban
         Path logFile = getDataPath().resolve("mariadb_daemon.log");
-        new Thread(() -> {
+        Thread forwarder = new Thread(() -> {
+            BufferedWriter writer = null;
             try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-                    BufferedWriter writer = Files.newBufferedWriter(logFile, StandardCharsets.UTF_8,
-                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)) {
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                try {
+                    writer = Files.newBufferedWriter(logFile, StandardCharsets.UTF_8,
+                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    reportDaemonLogFailure(listener, logFile, e);
+                }
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    if (listener != null)
-                        listener.onLog(line);
-                    writer.write(line);
-                    writer.newLine();
-                    writer.flush();
+                    if (writer != null) {
+                        try {
+                            writer.write(line);
+                            writer.newLine();
+                            writer.flush();
+                        } catch (IOException e) {
+                            reportDaemonLogFailure(listener, logFile, e);
+                            try {
+                                writer.close();
+                            } catch (IOException closeError) {
+                                LOG.warn("Cannot close MariaDB daemon log {}: {}", logFile, closeError.getMessage());
+                            }
+                            writer = null;
+                        }
+                    }
+                    if (listener != null) {
+                        if (writer == null) listener.onLog(line);
+                        else listener.onDaemonLog(line);
+                    }
                 }
             } catch (IOException e) {
-                // A folyamat leállt vagy a stream lezárult
+                LOG.warn("Cannot read MariaDB daemon output for profile '{}': {}", profileName, e.getMessage());
+                if (listener != null) listener.onLog("Cannot read MariaDB daemon output: " + e.getMessage());
+            } finally {
+                if (writer != null) {
+                    try {
+                        writer.close();
+                    } catch (IOException e) {
+                        LOG.warn("Cannot close MariaDB daemon log {}: {}", logFile, e.getMessage());
+                    }
+                }
             }
-        }, "MariaDB-Log-Forwarder-" + profileName).start();
+        }, "MariaDB-Log-Forwarder-" + profileName);
+        forwarder.setDaemon(true);
+        forwarder.start();
 
         // Wait loop for startup confirmation
         for (int i = 0; i < 15; i++) {
             Thread.sleep(1000);
-            if (isInstanceRunning()) {
+            if (!process.isAlive()) {
+                throw new IOException("MariaDB exited during startup (exit code " + process.exitValue()
+                        + "). Check mariadb_daemon.log.");
+            }
+
+            InstanceStatus runningStatus = inspectInstance();
+            if (runningStatus == InstanceStatus.RUNNING) {
                 if (listener != null)
                     listener.onProgress("MariaDB instance started.", 40);
                 return;
             }
+            if (runningStatus == InstanceStatus.PORT_IN_USE) {
+                requireOwnInstance(runningStatus);
+            }
         }
-        throw new IOException("MariaDB failed to start within timeout. Check mariadb_daemon.log");
+        throw new IOException("MariaDB could not be verified within the startup timeout. "
+                + "Check the administrator credentials and mariadb_daemon.log.");
+    }
+
+    private void reportDaemonLogFailure(ProgressListener listener, Path logFile, IOException error) {
+        LOG.warn("Cannot write MariaDB daemon log {}: {}", logFile, error.getMessage());
+        if (listener != null) {
+            listener.onLog("Cannot write MariaDB daemon log; displaying live output only: " + error.getMessage());
+        }
     }
 
     public void runClientCommand(String cmd, ProgressListener listener) {
+        try {
+            InstanceStatus status = inspectInstance();
+            requireOwnInstance(status);
+            if (status != InstanceStatus.RUNNING) {
+                throw new IOException("The MariaDB instance is not running.");
+            }
+        } catch (IOException e) {
+            LOG.warn("Cannot execute MariaDB command for profile '{}': {}", profileName, e.getMessage());
+            if (listener != null) listener.onLog("Command failed: " + e.getMessage());
+            return;
+        }
         Path binPath = getBinPath();
         if (binPath == null)
             return;

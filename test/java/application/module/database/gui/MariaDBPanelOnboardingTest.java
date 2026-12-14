@@ -47,7 +47,7 @@ class MariaDBPanelOnboardingTest {
     private static boolean settingsExisted;
 
     @TempDir
-    Path root;
+    static Path root;
 
     private MariaDBPanel panel;
 

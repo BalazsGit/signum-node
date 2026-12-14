@@ -30,6 +30,8 @@ import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import java.awt.BorderLayout;
 import java.awt.Component;
+import java.awt.event.HierarchyEvent;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -103,6 +105,10 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
 
     /** Profile root for discovery / creation (SSOT: {@code database/MariaDB}). */
     private final Path profilesRoot;
+    private long refreshGeneration;
+    private boolean initialSelectionPending = true;
+    private boolean reconcilingProfiles;
+    private boolean disposed;
 
     // ── DatabaseEnginePanel state (the retired host's contract) ─────────────
     private Runnable onDirtyStatusChanged;
@@ -149,6 +155,9 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
         GuiFontManager.applyDefaultFont(profileTabbedPane);
         // Persist the selected profile (D7) on every tab switch.
         profileTabbedPane.addChangeListener(e -> {
+            if (reconcilingProfiles) {
+                return;
+            }
             int idx = profileTabbedPane.getSelectedIndex();
             if (idx < 0) {
                 return; // the pane is transiently empty (the last tab is being removed)
@@ -161,6 +170,12 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
                     LOGGER.debug("Could not persist selected profile '{}': {}", name, ex.getMessage());
                 }
             }
+            refreshProfiles();
+        });
+        addHierarchyListener(e -> {
+            if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && isShowing()) {
+                refreshProfiles();
+            }
         });
         applyProfileTabStripAppearance();
         add(profileTabbedPane, BorderLayout.CENTER);
@@ -169,7 +184,7 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
 
         AppearanceModule.registerAppearanceListener(appearanceListener);
 
-        startAsyncProfileLoading();
+        refreshProfiles();
 
         LOGGER.info("MariaDBPanel created, starting async profile loading");
     }
@@ -178,58 +193,93 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
     // Async profile discovery + lazy loading (NodePanel pattern)
     // ====================================================================
 
-    /**
-     * Starts the async profile loading process in a background thread.
-     * Profiles are discovered (the profile root's subdirectories), placeholder
-     * tabs are created, the persisted tab order (D7) is applied, and the boot
-     * tab (last applied profile, else last selected, else first) is selected.
-     */
-    private void startAsyncProfileLoading() {
-        Thread loaderThread = new Thread(() -> {
+    /** Reconciles profile tabs with disk without replacing unchanged panels. */
+    void refreshProfiles() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::refreshProfiles);
+            return;
+        }
+        if (disposed) {
+            return;
+        }
+        long generation = ++refreshGeneration;
+        application.utils.gui.GuiExecutors.prepare().execute(() -> {
             try {
-                // Ensure the profile root exists (the creation flows resolve against it).
-                if (!Files.exists(profilesRoot)) {
-                    Files.createDirectories(profilesRoot);
-                }
-
-                // Discover profiles from the filesystem (SSOT: the engine's profile root).
-                List<String> profiles = discoverProfiles();
-
-                if (profiles.isEmpty()) {
-                    SwingUtilities.invokeLater(() -> showOnboarding());
-                    return;
-                }
-
-                for (String profileName : profiles) {
-                    SwingUtilities.invokeLater(() -> createPlaceholderTab(profileName));
-                }
-
-                final List<String> discovered = profiles;
+                Files.createDirectories(profilesRoot);
+                List<String> profiles = scanProfiles();
                 SwingUtilities.invokeLater(() -> {
+                    if (!disposed && generation == refreshGeneration) {
+                        reconcileProfiles(profiles);
+                    }
+                });
+            } catch (IOException e) {
+                LOGGER.warn("Could not refresh MariaDB profiles in {}", profilesRoot, e);
+            }
+        });
+    }
+
+    private void reconcileProfiles(List<String> discovered) {
+        reconcilingProfiles = true;
+        try {
+            for (int i = profileTabbedPane.getTabCount() - 1; i >= 0; i--) {
+                String name = profileTabbedPane.getTitleAt(i);
+                if (!discovered.contains(name)) {
+                    MariaDBProfilePanel panel = loadedProfilePanels.remove(name);
+                    if (panel != null) {
+                        panel.dispose();
+                    }
+                    placeholderReplaced.remove(name);
+                    profileTabbedPane.removeTabAt(i);
+                    rebuildProfileIndexMap();
+                }
+            }
+            for (String name : discovered) {
+                if (!profileNameToTabIndex.containsKey(name)) {
+                    createPlaceholderTab(name);
+                }
+            }
+            if (discovered.isEmpty()) {
+                showOnboarding();
+            } else {
+                if (onboardingPanel != null) {
+                    onboardingPanel.setVisible(false);
+                }
+                if (((BorderLayout) getLayout()).getLayoutComponent(BorderLayout.CENTER) != profileTabbedPane) {
+                    add(profileTabbedPane, BorderLayout.CENTER);
+                }
+                profileTabbedPane.setVisible(true);
+                if (initialSelectionPending) {
                     applyTabOrder(discovered);
                     selectBootTab(discovered);
-                });
-
-                LOGGER.info("Async profile loading completed: {} profiles loaded", profiles.size());
-            } catch (Exception e) {
-                LOGGER.error("Error during async profile loading", e);
+                }
             }
-        }, "MariaDBProfileLoader");
-        loaderThread.setDaemon(true);
-        loaderThread.start();
+            initialSelectionPending = false;
+        } finally {
+            reconcilingProfiles = false;
+        }
+        checkAndReplacePlaceholder();
+        revalidate();
+        repaint();
     }
 
     /** The discovered profile names (sorted subdirectory names of the profile root). */
     private List<String> discoverProfiles() {
+        try {
+            return scanProfiles();
+        } catch (IOException e) {
+            LOGGER.warn("Could not discover profiles in {}", profilesRoot, e);
+            return List.of();
+        }
+    }
+
+    private List<String> scanProfiles() throws IOException {
         List<String> names = new ArrayList<>();
         try (var stream = Files.newDirectoryStream(profilesRoot)) {
             for (Path path : stream) {
-                if (Files.isDirectory(path)) {
+                if (Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class).isDirectory()) {
                     names.add(path.getFileName().toString());
                 }
             }
-        } catch (Exception e) {
-            LOGGER.warn("Could not discover profiles in {}: {}", profilesRoot, e.getMessage());
         }
         names.sort(String::compareTo);
         return names;
@@ -264,6 +314,9 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
      * background thread; the swap happens on the EDT — NodePanel pattern).
      */
     private void checkAndReplacePlaceholder() {
+        if (reconcilingProfiles || disposed) {
+            return;
+        }
         int selectedIndex = profileTabbedPane.getSelectedIndex();
         if (selectedIndex < 0) {
             return;
@@ -271,8 +324,13 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
 
         String profileName = profileTabbedPane.getTitleAt(selectedIndex);
         if (Boolean.TRUE.equals(placeholderReplaced.get(profileName))) {
-            return; // Already loaded
+            MariaDBProfilePanel panel = loadedProfilePanels.get(profileName);
+            if (panel != null) {
+                application.utils.gui.GuiExecutors.prepare().execute(() -> panel.getTasks().refresh());
+            }
+            return;
         }
+        Component expectedPlaceholder = profileTabbedPane.getComponentAt(selectedIndex);
 
         LOGGER.info("Lazy-loading MariaDB profile panel for: {}", profileName);
 
@@ -288,14 +346,18 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
             }
 
             SwingUtilities.invokeLater(() -> {
-                if (Boolean.TRUE.equals(placeholderReplaced.get(profileName))) {
+                if (disposed || Boolean.TRUE.equals(placeholderReplaced.get(profileName))) {
+                    actualPanel.dispose();
                     return; // Already loaded in the meantime
                 }
                 Integer index = profileNameToTabIndex.get(profileName);
-                if (index == null || index < 0 || index >= profileTabbedPane.getTabCount()) {
+                if (index == null || index < 0 || index >= profileTabbedPane.getTabCount()
+                        || profileTabbedPane.getComponentAt(index) != expectedPlaceholder) {
+                    actualPanel.dispose();
                     return; // Tab was removed in the meantime
                 }
                 loadedProfilePanels.put(profileName, actualPanel);
+                actualPanel.getTabs().addChangeListener(e -> refreshProfiles());
 
                 Component oldComponent = profileTabbedPane.getComponentAt(index);
                 if (oldComponent instanceof NodePlaceholderPanel) {
@@ -541,6 +603,7 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
         }
         if (onboardingPanel != null && onboardingPanel.isVisible()) {
             onboardingPanel.setVisible(false);
+            add(profileTabbedPane, BorderLayout.CENTER);
             profileTabbedPane.setVisible(true);
         }
         createPlaceholderTab(profileName);
@@ -601,6 +664,7 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
         if (profileTabbedPane.getTabCount() == 0) {
             showOnboarding();
         }
+        refreshProfiles();
     }
 
     /**
@@ -680,15 +744,17 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
     /**
      * The new-profile creation flow (the trailing "+" and the onboarding CTA):
      * opens the guided {@link MariaDBProfileWizard} (redesign plan P4 — name,
-     * installation, connection, summary); the created profile's
-     * {@code ./database/MariaDB/&lt;name&gt;/profile.json} is written only on
-     * Finish (a cancel leaves nothing on disk) and the {@code onFinished}
-     * wiring adds the new profile tab.
+     * installation, connection, summary). Refresh after every close, including
+     * cancellation, because installation can already have created a profile.
      */
     private void openNewProfile() {
         java.awt.Window parent = SwingUtilities.windowForComponent(this);
         java.awt.Frame frame = (parent instanceof java.awt.Frame f) ? f : null;
-        new MariaDBProfileWizard(frame, this::addProfileTab).setVisible(true);
+        try {
+            new MariaDBProfileWizard(frame, this::addProfileTab).setVisible(true);
+        } finally {
+            refreshProfiles();
+        }
     }
 
     /**
@@ -991,6 +1057,7 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
      * </p>
      */
     public void dispose() {
+        disposed = true;
         AppearanceModule.removeAppearanceListener(appearanceListener);
         for (MariaDBProfilePanel panel : loadedProfilePanels.values()) {
             panel.dispose();

@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.SwingUtilities;
+import java.io.IOException;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -63,7 +64,7 @@ public final class MariaDBServerTasks {
      * </p>
      */
     public enum State {
-        STOPPED, READY, STARTING, STOPPING, RESTARTING, RUNNING, FAILED
+        STOPPED, READY, STARTING, STOPPING, RESTARTING, RUNNING, PORT_IN_USE, UNVERIFIED, FAILED
     }
 
     /**
@@ -87,6 +88,11 @@ public final class MariaDBServerTasks {
         /** Log line emitted by the in-flight task (console sink). */
         default void onLog(String line) {
         }
+
+        /** Output captured from the server daemon itself. */
+        default void onDaemonLog(String line) {
+            onLog(line);
+        }
     }
 
     /**
@@ -106,6 +112,8 @@ public final class MariaDBServerTasks {
     private final AtomicBoolean busy = new AtomicBoolean(false);
     private volatile State state = State.STOPPED;
     private volatile String lastError;
+    private long stateGeneration;
+    private long refreshGeneration;
 
     /**
      * @param profile the MariaDB profile whose instance this bridge drives (never null)
@@ -147,16 +155,24 @@ public final class MariaDBServerTasks {
     }
 
     /**
-     * Derives the resting state from reality — a port probe
-     * ({@link MariadbProfile#isInstanceRunning()}) plus the install state
+     * Derives the resting state from the profile's server identity and install state
      * ({@link MariadbProfile#isReady()}). Call this on boot and after any
      * external change; it is a no-op while a task is in flight.
      */
     public void refresh() {
-        if (busy.get()) {
-            return;
+        long observedGeneration;
+        long requestGeneration;
+        synchronized (this) {
+            if (busy.get()) return;
+            observedGeneration = stateGeneration;
+            requestGeneration = ++refreshGeneration;
         }
-        setState(deriveRestingState());
+        State refreshed = deriveRestingState();
+        synchronized (this) {
+            if (!busy.get() && stateGeneration == observedGeneration && refreshGeneration == requestGeneration) {
+                setState(refreshed);
+            }
+        }
     }
 
     /**
@@ -186,22 +202,33 @@ public final class MariaDBServerTasks {
 
     /** The resting state the instance settles into (RUNNING excluded). */
     private State deriveRestingState() {
-        if (profile.isInstanceRunning()) {
-            return State.RUNNING;
+        try {
+            MariadbProfile.InstanceStatus status = profile.inspectInstance();
+            return switch (status) {
+                case RUNNING -> State.RUNNING;
+                case PORT_IN_USE -> State.PORT_IN_USE;
+                case UNVERIFIED -> State.UNVERIFIED;
+                case STOPPED -> profile.isReady() ? State.READY : State.STOPPED;
+            };
+        } catch (IOException e) {
+            lastError = e.getMessage();
+            LOGGER.warn("Cannot inspect MariaDB profile '{}': {}", profile.getProfileName(), lastError);
+            return State.UNVERIFIED;
         }
-        return profile.isReady() ? State.READY : State.STOPPED;
     }
 
     private void run(State busyState,
                      ServerAction action,
                      Supplier<State> successState) {
-        if (!busy.compareAndSet(false, true)) {
-            LOGGER.info("Ignoring {} — a server task is already running for profile '{}'",
-                    busyState, profile.getProfileName());
-            return;
+        synchronized (this) {
+            if (!busy.compareAndSet(false, true)) {
+                LOGGER.info("Ignoring {} — a server task is already running for profile '{}'",
+                        busyState, profile.getProfileName());
+                return;
+            }
+            lastError = null;
+            setState(busyState);
         }
-        lastError = null;
-        setState(busyState);
         // Deliberately NOT a SwingWorker: since Java 9 every SwingWorker in
         // the JVM shares ONE pool thread, so a long-running worker elsewhere
         // (e.g. the legacy monolith's version-API fetch) would queue — and
@@ -221,20 +248,27 @@ public final class MariaDBServerTasks {
                     public void onLog(String line) {
                         broadcastLog(line);
                     }
+
+                    @Override
+                    public void onDaemonLog(String line) {
+                        broadcastDaemonLog(line);
+                    }
                 });
                 next = successState.get();
             } catch (Exception e) {
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                lastError = cause.getMessage();
+                lastError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                 LOGGER.error("MariaDB {} failed for profile '{}': {}",
-                        busyState, profile.getProfileName(), cause.getMessage());
+                        busyState, profile.getProfileName(), lastError);
+                broadcastLog("MariaDB operation failed: " + lastError);
                 next = State.FAILED;
-            } finally {
-                busy.set(false);
             }
             // Commit the DATA state on this worker thread: getState() /
             // getLastError() / isBusy() are correct without EDT availability.
-            state = next;
+            synchronized (this) {
+                state = next;
+                stateGeneration++;
+                busy.set(false);
+            }
             final State finalNext = next;
             // P1 listener contract: the outcome broadcast is delivered on the
             // EDT (invokeLater when called off-EDT).
@@ -287,12 +321,23 @@ public final class MariaDBServerTasks {
         }
     }
 
+    private void broadcastDaemonLog(String line) {
+        for (Listener listener : listeners) {
+            try {
+                listener.onDaemonLog(line);
+            } catch (Exception e) {
+                LOGGER.warn("Daemon log listener failed: {}", e.getMessage());
+            }
+        }
+    }
+
     private void setState(State next) {
         State previous = state;
         if (previous == next) {
             return;
         }
         state = next;
+        stateGeneration++;
         for (Listener listener : listeners) {
             try {
                 listener.onStateChanged(previous, next);

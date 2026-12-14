@@ -5,12 +5,15 @@ import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.utils.io.PathUtils;
+import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.GuiColors;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.SearchMatchPanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
@@ -23,20 +26,375 @@ import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.JDialog;
+import javax.swing.JList;
+import javax.swing.plaf.basic.ComboPopup;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Frame;
+import java.awt.Rectangle;
 import java.awt.Window;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.MouseEvent;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MariaDBInitializationPanelTest {
+    @Test
+    void initializationHoverFollowsThePropertyRowIncludingAfterFiltering(@TempDir Path root) throws Exception {
+        JDialog[] dialog = new JDialog[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                    paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                            .thenReturn(root);
+                    IconFontSwing.register(FontAwesome.getIconFont());
+                    MariadbProfile profile = MariadbProfile.forInstallation("hover-test");
+                    profile.setStep1Completed(true);
+                    profile.addVisibleProperty("bind-address", "127.0.0.1");
+                    MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                    dialog[0] = new JDialog((Frame) null);
+                    dialog[0].setContentPane(panel);
+                    dialog[0].setSize(760, 600);
+                    dialog[0].setVisible(true);
+                    RowTablePanel table = named(panel, "initialization.properties", RowTablePanel.class);
+                    var port = panel.getAllPropertyRows().stream()
+                            .filter(row -> "port".equals(row.propertyKey)).findFirst().orElseThrow();
+                    var data = panel.getAllPropertyRows().stream()
+                            .filter(row -> "datadir".equals(row.propertyKey)).findFirst().orElseThrow();
+                    var extra = panel.getAllPropertyRows().stream()
+                            .filter(row -> "bind-address".equals(row.propertyKey)).findFirst().orElseThrow();
+                    hover(port.input);
+                    assertTrue(hoverPixels(table, port.label) > 5);
+                    assertEquals(0, hoverPixels(table, data.label));
+                    hover(data.input);
+                    assertEquals(0, hoverPixels(table, port.label));
+                    assertTrue(hoverPixels(table, data.label) > 5);
+                    hover(extra.extra);
+                    assertEquals(0, hoverPixels(table, data.label));
+                    assertTrue(hoverPixels(table, extra.label) > 5);
+                    named(panel, "initialization.search", JTextField.class).setText("datadir");
+                    dialog[0].validate();
+                    hover(data.input);
+                    assertTrue(hoverPixels(table, data.label) > 5);
+                }
+            });
+        } finally {
+            if (dialog[0] != null) SwingUtilities.invokeAndWait(dialog[0]::dispose);
+        }
+    }
+
+    private static void hover(Component component) {
+        component.dispatchEvent(new MouseEvent(component, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(),
+                0, 3, 3, 0, false));
+    }
+
+    private static int hoverPixels(RowTablePanel table, Component label) {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(
+                table.getWidth(), table.getHeight(), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D graphics = image.createGraphics();
+        try {
+            table.paint(graphics);
+            int matches = 0;
+            int y = label.getY() + label.getHeight() / 2;
+            for (int x = 0; x < table.getWidth(); x++) {
+                if (image.getRGB(x, y) == GuiColors.getHoverRow().getRGB()) matches++;
+            }
+            return matches;
+        } finally {
+            graphics.dispose();
+        }
+    }
+
+    @Test
+    void parameterSelectionClosesThePopupAndSuggestionsFollowAddAndRemove(@TempDir Path root) throws Exception {
+        JDialog[] dialog = new JDialog[1];
+        MariaDBLegacyProfilePanel[] panel = new MariaDBLegacyProfilePanel[1];
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        CountDownLatch focused = new CountDownLatch(1);
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                    previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                    assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                    paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                            .thenReturn(root);
+                    IconFontSwing.register(FontAwesome.getIconFont());
+                    MariadbProfile profile = MariadbProfile.forInstallation("test");
+                    profile.setStep1Completed(true);
+                    panel[0] = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                    JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
+                    JTextField editor = (JTextField) combo.getEditor().getEditorComponent();
+                    editor.addFocusListener(new FocusAdapter() {
+                        @Override public void focusGained(FocusEvent event) { focused.countDown(); }
+                    });
+                    dialog[0] = new JDialog((Frame) null);
+                    dialog[0].setContentPane(panel[0]);
+                    dialog[0].setSize(760, 600);
+                    dialog[0].setVisible(true);
+                    editor.requestFocusInWindow();
+                    if (editor.isFocusOwner()) focused.countDown();
+                }
+            });
+            assertTrue(focused.await(5, TimeUnit.SECONDS), "parameter editor must receive focus");
+            SwingUtilities.invokeAndWait(() -> {
+                JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
+                ((JTextField) combo.getEditor().getEditorComponent()).setText("max_all");
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
+                int index = comboItemIndex(combo, "max_allowed_packet");
+                assertTrue(index >= 0, "partial input must still offer the matching parameter");
+                assertTrue(combo.isPopupVisible());
+                ComboPopup popup = (ComboPopup) combo.getUI().getAccessibleChild(combo, 0);
+                JList<?> list = popup.getList();
+                list.setSelectedIndex(index);
+                Rectangle cell = list.getCellBounds(index, index);
+                list.dispatchEvent(new MouseEvent(list, MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(),
+                        0, cell.x + cell.width / 2, cell.y + cell.height / 2, 1, false, MouseEvent.BUTTON1));
+                assertEquals("max_allowed_packet", combo.getSelectedItem());
+                assertEquals("max_allowed_packet", ((JTextField) combo.getEditor().getEditorComponent()).getText());
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
+                JTextField editor = (JTextField) combo.getEditor().getEditorComponent();
+                assertEquals("max_allowed_packet", editor.getText());
+                assertEquals("max_allowed_packet", combo.getSelectedItem());
+                assertEquals(-1, comboItemIndex(combo, "max_allowed_packet"));
+                assertFalse(combo.isPopupVisible());
+                combo.showPopup();
+                assertTrue(combo.isPopupVisible());
+                assertEquals(-1, comboItemIndex(combo, "max_allowed_packet"));
+                assertTrue(comboItemIndex(combo, "max_connections") >= 0);
+                assertEquals("max_allowed_packet", editor.getText());
+                combo.hidePopup();
+                editor.setText("max_all");
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
+                assertTrue(comboItemIndex(combo, "max_allowed_packet") >= 0);
+                assertTrue(combo.isPopupVisible());
+                combo.setSelectedIndex(comboItemIndex(combo, "max_allowed_packet"));
+                assertFalse(combo.isPopupVisible(), "selecting a suggestion must immediately close the popup");
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                named(panel[0], "initialization.addValue", JTextField.class).setText("1024");
+                named(panel[0], "initialization.add", JButton.class).doClick();
+                assertEquals("1024", field(panel[0], "max_allowed_packet").getText());
+                JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
+                assertEquals(-1, comboItemIndex(combo, "max_allowed_packet"),
+                        "an added parameter must not be suggested again");
+                named(panel[0], "initialization.remove.max_allowed_packet", JButton.class).doClick();
+                combo = named(panel[0], "initialization.addName", JComboBox.class);
+                assertTrue(comboItemIndex(combo, "max_allowed_packet") >= 0,
+                        "a removed parameter must become available again");
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (dialog[0] != null) dialog[0].dispose();
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    private static int comboItemIndex(JComboBox<?> combo, String value) {
+        for (int i = 0; i < combo.getItemCount(); i++) {
+            if (value.equals(combo.getItemAt(i))) return i;
+        }
+        return -1;
+    }
+
+    @Test
+    void removingSavedParameterMakesItAvailableAgain(@TempDir Path root) throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(root);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                MariadbProfile profile = MariadbProfile.forInstallation("test");
+                profile.setStep1Completed(true);
+                profile.addVisibleProperty("max_connections", "200");
+                profile.writeConfigFile();
+                MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                JComboBox<?> combo = named(panel, "initialization.addName", JComboBox.class);
+                assertEquals(-1, comboItemIndex(combo, "max_connections"));
+
+                named(panel, "initialization.remove.max_connections", JButton.class).doClick();
+                combo = named(panel, "initialization.addName", JComboBox.class);
+                assertTrue(comboItemIndex(combo, "max_connections") >= 0);
+                assertFalse(Files.readString(profile.getConfigPath()).contains("max_connections="));
+
+                addParameter(panel, "max_connections", "300");
+                combo = named(panel, "initialization.addName", JComboBox.class);
+                assertEquals(-1, comboItemIndex(combo, "max_connections"));
+                assertEquals("300", field(panel, "max_connections").getText());
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void removingParameterPreservesFileValuesAndPendingEdits(boolean savedParameter) throws Exception {
+        Path root = Path.of("build", "mariadb-panel-test", UUID.randomUUID().toString()).toAbsolutePath();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                    paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                            .thenReturn(root);
+                    IconFontSwing.register(FontAwesome.getIconFont());
+                    MariadbProfile profile = MariadbProfile.forInstallation("test");
+                    profile.setStep1Completed(true);
+                    Path config = profile.getConfigPath();
+                    Files.createDirectories(config.getParent());
+                    String original = "[mysqld]\nport=4506\ndatadir=\"./existing-data\"\n"
+                            + "keep_setting=old\n" + (savedParameter ? "extra_setting=old\n" : "")
+                            + "[client]\nport=9999\n";
+                    Files.writeString(config, original);
+                    MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+
+                    assertEquals("4506", field(panel, "port").getText());
+                    assertEquals("./existing-data", field(panel, "datadir").getText());
+                    if (!savedParameter) addParameter(panel, "extra_setting", "new");
+                    field(panel, "port").setText("5506");
+                    field(panel, "datadir").setText("./pending-data");
+                    field(panel, "keep_setting").setText("pending");
+                    named(panel, "initialization.search", JTextField.class).setText("extra_setting");
+
+                    named(panel, "initialization.remove.extra_setting", JButton.class).doClick();
+
+                    assertNull(panel.getPropertyComponents().get("extra_setting"));
+                    assertEquals("5506", field(panel, "port").getText());
+                    assertEquals("./pending-data", field(panel, "datadir").getText());
+                    assertEquals("pending", field(panel, "keep_setting").getText());
+                    assertTrue(panel.hasUnsavedInitializationValues());
+                    assertEquals(original.replace("extra_setting=old\n", ""), Files.readString(config));
+                    named(panel, "initialization.search", JTextField.class).setText("");
+                    named(panel, "initialization.resetSaved", JButton.class).doClick();
+                    assertEquals("4506", field(panel, "port").getText());
+                    assertEquals("./existing-data", field(panel, "datadir").getText());
+                    assertEquals("old", field(panel, "keep_setting").getText());
+                    assertFalse(panel.hasUnsavedInitializationValues());
+                    field(panel, "port").setText("5506");
+                    field(panel, "datadir").setText("./pending-data");
+                    field(panel, "keep_setting").setText("pending");
+                    assertTrue(panel.saveInitializationValues());
+                    MariaDBLegacyProfilePanel reopened =
+                            MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                    assertEquals("5506", field(reopened, "port").getText());
+                    assertEquals("./pending-data", field(reopened, "datadir").getText());
+                    assertEquals("pending", field(reopened, "keep_setting").getText());
+                    assertNull(reopened.getPropertyComponents().get("extra_setting"));
+                    assertFalse(reopened.hasUnsavedInitializationValues());
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+        } finally {
+            if (Files.exists(root)) {
+                try (var paths = Files.walk(root)) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+                }
+            }
+        }
+    }
+
+    @Test
+    void removingNewParameterWithoutConfigPreservesDefaultValues() throws Exception {
+        Path root = Path.of("build", "mariadb-panel-test", UUID.randomUUID().toString()).toAbsolutePath();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                    paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                            .thenReturn(root);
+                    IconFontSwing.register(FontAwesome.getIconFont());
+                    MariadbProfile profile = MariadbProfile.forInstallation("test");
+                    profile.setStep1Completed(true);
+                    MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                    addParameter(panel, "extra_setting", "new");
+                    named(panel, "initialization.remove.extra_setting", JButton.class).doClick();
+                    assertEquals(MariadbProfile.DEFAULT_PORT, field(panel, "port").getText());
+                    assertEquals(MariadbProfile.DEFAULT_DATA_DIR_RELATIVE, field(panel, "datadir").getText());
+                    assertFalse(Files.exists(profile.getConfigPath()));
+                }
+            });
+        } finally {
+            if (Files.exists(root)) {
+                try (var paths = Files.walk(root)) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+                }
+            }
+        }
+    }
+
+    @Test
+    void initializationUsesPlusButtonAndRemovesExtraParametersFromMyIni() throws Exception {
+        Path root = Path.of("build", "mariadb-panel-test", UUID.randomUUID().toString()).toAbsolutePath();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                    paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                            .thenReturn(root);
+                    IconFontSwing.register(FontAwesome.getIconFont());
+                    MariadbProfile profile = MariadbProfile.forInstallation("test");
+                    profile.setStep1Completed(true);
+                    profile.addVisibleProperty("extra_setting", "remove-me");
+                    profile.addVisibleProperty("keep_setting", "keep-me");
+                    profile.writeConfigFile();
+                    Files.writeString(profile.getConfigPath(), "[client]\nport=3307\n",
+                            StandardOpenOption.APPEND);
+                    MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+
+                    JButton add = named(panel, "initialization.add", JButton.class);
+                    assertNotNull(add.getIcon());
+                    assertEquals("", add.getText());
+                    JButton standardPlus = new JButton();
+                    ConfigurationUtils.styleNewProfileButton(standardPlus);
+                    assertEquals(standardPlus.isContentAreaFilled(), add.isContentAreaFilled());
+                    assertNotNull(add.getRolloverIcon());
+                    assertArrayEquals(iconPixels(standardPlus), iconPixels(add));
+                    JButton remove = named(panel, "initialization.remove.extra_setting", JButton.class);
+                    assertNotNull(remove);
+                    assertNotNull(findButton(panel, "Information about extra_setting", true));
+
+                    remove.doClick();
+
+                    assertFalse(profile.getVisibleProperties().contains("extra_setting"));
+                    assertNull(panel.getPropertyComponents().get("extra_setting"));
+                    String config = Files.readString(profile.getConfigPath());
+                    assertFalse(config.contains("extra_setting="));
+                    assertTrue(config.contains("keep_setting=keep-me"));
+                    assertTrue(config.contains("[client]\nport=3307"));
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+        } finally {
+            if (Files.exists(root)) {
+                try (var paths = Files.walk(root)) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+                }
+            }
+        }
+    }
+
     @Test
     void filteredSaveAndResetPreserveHiddenEditsAndNewParameters() throws Exception {
         Path root = Path.of("build", "mariadb-panel-test", UUID.randomUUID().toString()).toAbsolutePath();
@@ -430,6 +788,19 @@ class MariaDBInitializationPanelTest {
                 }
             }
         }
+    }
+
+    private static int[] iconPixels(JButton button) {
+        var icon = button.getIcon();
+        var image = new java.awt.image.BufferedImage(icon.getIconWidth(), icon.getIconHeight(),
+                java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        var graphics = image.createGraphics();
+        try {
+            icon.paintIcon(button, graphics, 0, 0);
+        } finally {
+            graphics.dispose();
+        }
+        return image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
     }
 
     private static boolean saveWithErrorDialog(MariaDBLegacyProfilePanel panel) {

@@ -76,6 +76,13 @@ class MariaDBToolbarStateTest {
             assertFalse(toolbar.getStopButton().isEnabled());
             assertTrue(toolbar.getRestartButton().isEnabled());
 
+            for (State unknown : new State[]{State.PORT_IN_USE, State.UNVERIFIED}) {
+                toolbar.updateButtonStates(unknown);
+                assertFalse(toolbar.getStartButton().isEnabled());
+                assertFalse(toolbar.getStopButton().isEnabled());
+                assertFalse(toolbar.getRestartButton().isEnabled());
+            }
+
             // Busy states → all disabled.
             for (State busy : new State[]{State.STARTING, State.STOPPING, State.RESTARTING}) {
                 toolbar.updateButtonStates(busy);

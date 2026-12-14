@@ -200,7 +200,11 @@ public class MariaDBInfoBar extends JPanel {
             MariaDBStateIcon.Res res = MariaDBStateIcon.resolve(state);
             stateLabel.setText(buildHtmlText("State", res.label()));
             stateLabel.setIcon(res.icon());
-            stateLabel.setToolTipText(res.label());
+            stateLabel.setToolTipText(switch (state) {
+                case PORT_IN_USE -> "The port is occupied by a different MariaDB data directory.";
+                case UNVERIFIED -> "Cannot verify the server identity. Check the port and administrator credentials.";
+                default -> res.label();
+            });
             refreshData();
         });
     }
@@ -254,7 +258,7 @@ public class MariaDBInfoBar extends JPanel {
     /** Builds red, highlighted conflict text for a chip value. */
     private String buildConflictText(String key, String value) {
         String red = Integer.toHexString(GuiColors.getContrastRed().getRGB() & 0xFFFFFF);
-        return "<html><b>" + escapeHtml(key) + ":</b> <font color=\"#\" + red + \"\">"
+        return "<html><b>" + escapeHtml(key) + ":</b> <font color=\"#" + red + "\">"
                 + "<b>" + escapeHtml(value) + " !</b></font></html>";
     }
 

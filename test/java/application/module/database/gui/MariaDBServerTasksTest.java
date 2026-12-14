@@ -38,9 +38,10 @@ class MariaDBServerTasksTest {
 
     private static final long TIMEOUT_MS = 10_000L;
 
-    private static MariadbProfile profile(String name) {
+    private static MariadbProfile profile(String name) throws IOException {
         MariadbProfile profile = mock(MariadbProfile.class);
         when(profile.getProfileName()).thenReturn(name);
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.STOPPED);
         return profile;
     }
 
@@ -62,14 +63,14 @@ class MariaDBServerTasksTest {
     }
 
     @Test
-    void refreshDerivesStoppedWhenNotInstalled() {
+    void refreshDerivesStoppedWhenNotInstalled() throws Exception {
         MariaDBServerTasks tasks = new MariaDBServerTasks(profile("golden-refresh"));
         tasks.refresh();
         assertEquals(State.STOPPED, tasks.getState());
     }
 
     @Test
-    void refreshDerivesReadyWhenInstalled() {
+    void refreshDerivesReadyWhenInstalled() throws Exception {
         MariadbProfile profile = profile("golden-ready");
         when(profile.isReady()).thenReturn(true);
         MariaDBServerTasks tasks = new MariaDBServerTasks(profile);
@@ -78,11 +79,58 @@ class MariaDBServerTasksTest {
     }
 
     @Test
-    void refreshDerivesRunningWhenInstanceResponds() {
+    void refreshDerivesRunningWhenInstanceResponds() throws Exception {
         MariadbProfile profile = profile("golden-running");
-        when(profile.isInstanceRunning()).thenReturn(true);
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.RUNNING);
         MariaDBServerTasks tasks = new MariaDBServerTasks(profile);
         tasks.refresh();
+        assertEquals(State.RUNNING, tasks.getState());
+    }
+
+    @Test
+    void refreshReportsPortConflictWithoutStartingTheServer() throws Exception {
+        MariadbProfile profile = profile("conflict");
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.PORT_IN_USE);
+        MariaDBServerTasks tasks = new MariaDBServerTasks(profile);
+        tasks.refresh();
+        assertEquals(State.PORT_IN_USE, tasks.getState());
+        org.mockito.Mockito.verify(profile, org.mockito.Mockito.never()).ensureInstanceRunning(any());
+    }
+
+    @Test
+    void refreshReportsUnverifiableServerOrInspectionFailure() throws Exception {
+        MariadbProfile profile = profile("unknown");
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.UNVERIFIED)
+                .thenThrow(new IOException("configuration unavailable"));
+        MariaDBServerTasks tasks = new MariaDBServerTasks(profile);
+        tasks.refresh();
+        assertEquals(State.UNVERIFIED, tasks.getState());
+        tasks.refresh();
+        assertEquals(State.UNVERIFIED, tasks.getState());
+        assertEquals("configuration unavailable", tasks.getLastError());
+    }
+
+    @Test
+    void slowRefreshDoesNotOverwriteANewerStart() throws Exception {
+        MariadbProfile profile = profile("slow-refresh");
+        CountDownLatch inspecting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(profile.inspectInstance()).thenAnswer(invocation -> {
+            inspecting.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return MariadbProfile.InstanceStatus.PORT_IN_USE;
+        });
+        MariaDBServerTasks tasks = new MariaDBServerTasks(profile);
+        Thread refresher = new Thread(tasks::refresh);
+        refresher.start();
+        try {
+            assertTrue(inspecting.await(5, TimeUnit.SECONDS));
+            tasks.start();
+            assertTrue(awaitState(tasks, State.RUNNING, TIMEOUT_MS));
+        } finally {
+            release.countDown();
+            refresher.join(5000);
+        }
         assertEquals(State.RUNNING, tasks.getState());
     }
 
@@ -135,7 +183,8 @@ class MariaDBServerTasksTest {
         // Emulate the real side effect: the instance is running until the
         // (successful) stop, then the port probe must fail.
         java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
-        when(profile.isInstanceRunning()).thenAnswer(invocation -> running.get());
+        when(profile.inspectInstance()).thenAnswer(invocation -> running.get()
+                ? MariadbProfile.InstanceStatus.RUNNING : MariadbProfile.InstanceStatus.STOPPED);
         when(profile.isReady()).thenReturn(true);
         doAnswer(invocation -> {
             running.set(false);

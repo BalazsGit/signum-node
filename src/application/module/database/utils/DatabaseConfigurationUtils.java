@@ -56,6 +56,11 @@ public class DatabaseConfigurationUtils {
 
         default void onLog(String line) {
         }
+
+        /** Server daemon output, distinguished from lifecycle command output. */
+        default void onDaemonLog(String line) {
+            onLog(line);
+        }
     }
 
     /**

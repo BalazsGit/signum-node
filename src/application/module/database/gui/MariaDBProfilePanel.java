@@ -33,9 +33,7 @@ import java.util.function.Supplier;
  *   <li><b>Configuration tab</b> — the legacy monolith's content (steps 1-3:
  *       download/install/initialize, databases, users + property rows) in
  *       headerless mode; dedicated section panels (Connection / Properties /
- *       Server / Databases &amp; Users) replace it in P3,</li>
- *   <li><b>Logging tab</b> — {@link DatabaseLoggingPanel}: the thin database
- *       adapter over the generic logging-profile core.</li>
+ *       Server / Databases &amp; Users) replace it in P3.</li>
  * </ul>
  * <p>
  * The facade keeps the container ({@link MariaDBPanel}) contract — every
@@ -48,10 +46,10 @@ public class MariaDBProfilePanel extends JPanel {
     private final String profileName;
     private final MariaDBLegacyProfilePanel configuration;
     private final MariaDBInfoBar infoBar;
+    private final MariaDBServerTasks.Listener infoBarStateListener;
     private final MariaDBToolbar toolbar;
     private final MariaDBServerTasks tasks;
     private final MariaDBConsolePanel console;
-    private final DatabaseLoggingPanel logging;
     private final JTabbedPane tabs;
 
     /** Tab-icon refresher (NodePanel pattern) — see {@link #setTabIconRefresher(Runnable)}. */
@@ -76,18 +74,19 @@ public class MariaDBProfilePanel extends JPanel {
         // P1 control surface + non-modal lifecycle bridge.
         this.tasks = new MariaDBServerTasks(profile);
         this.infoBar = new MariaDBInfoBar(profile);
+        this.infoBarStateListener = (previous, current) -> infoBar.updateState(current);
+        this.tasks.addListener(infoBarStateListener);
+        this.infoBar.updateState(tasks.getState());
         this.toolbar = new MariaDBToolbar();
         this.toolbar.attach(tasks);
 
-        // Tabs (plan §3.3 order: Console, Configuration, Logging).
+        // The console includes the MariaDB server's own output.
         this.console = new MariaDBConsolePanel(profile);
         this.console.attach(tasks);
-        this.logging = new DatabaseLoggingPanel(mariadbProfileName);
 
         this.tabs = new JTabbedPane();
         this.tabs.addTab("Console", console);
         this.tabs.addTab("Configuration", new JScrollPane(configuration));
-        this.tabs.addTab("Logging", logging);
 
         JPanel north = new JPanel(new BorderLayout());
         north.add(infoBar, BorderLayout.NORTH);
@@ -126,12 +125,7 @@ public class MariaDBProfilePanel extends JPanel {
         return console;
     }
 
-    /** The logging tab. */
-    public DatabaseLoggingPanel getLogging() {
-        return logging;
-    }
-
-    /** The tab strip (Console / Configuration / Logging). */
+    /** The tab strip (Console / Configuration). */
     public JTabbedPane getTabs() {
         return tabs;
     }
@@ -289,9 +283,13 @@ public class MariaDBProfilePanel extends JPanel {
         this.tabIconRefresher = refresher;
         detachTabIconListener();
         if (refresher != null) {
-            this.tabIconListener = (previous, current) -> tabIconRefresher.run();
+            this.tabIconListener = (previous, current) -> javax.swing.SwingUtilities.invokeLater(() -> {
+                if (tabIconRefresher != null) tabIconRefresher.run();
+            });
             tasks.addListener(tabIconListener);
-            refresher.run();
+            javax.swing.SwingUtilities.invokeLater(() -> {
+                if (tabIconRefresher == refresher) refresher.run();
+            });
         }
     }
 
@@ -313,6 +311,7 @@ public class MariaDBProfilePanel extends JPanel {
         toolbar.dispose();
         console.dispose();
         infoBar.dispose();
+        tasks.removeListener(infoBarStateListener);
         detachTabIconListener();
     }
 }

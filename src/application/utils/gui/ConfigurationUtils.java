@@ -630,6 +630,25 @@ public class ConfigurationUtils {
         }
     }
 
+    /** Places the status filter and search box together without stretching the search field. */
+    public static JPanel compactSearchFilterRow(JComponent statuses, SearchMatchPanel search) {
+        JPanel filters = new JPanel(new GridBagLayout());
+        filters.setOpaque(false);
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.anchor = GridBagConstraints.WEST;
+        filters.add(statuses, constraints);
+        constraints.gridx = 1;
+        constraints.fill = GridBagConstraints.HORIZONTAL;
+        constraints.insets = new Insets(0, 4, 0, 0);
+        filters.add(search, constraints);
+        constraints.gridx = 2;
+        constraints.weightx = 1;
+        constraints.insets = new Insets(0, 0, 0, 0);
+        filters.add(Box.createHorizontalGlue(), constraints);
+        unifyTitledBoxHeights(statuses, search);
+        return filters;
+    }
+
     /**
      * Unifies the preferred HEIGHT of a group of compact titled boxes
      * ({@link TitledBorder} panels — e.g. the "Show values" checkbox group

@@ -2,7 +2,11 @@ package application.module.database.gui;
 
 import application.module.database.profile.MariadbProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
+import application.utils.gui.CustomDrawingComponent;
+import application.utils.gui.CustomDrawings;
 import application.utils.gui.GuiColors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -23,7 +27,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * MariaDB console tab (redesign plan §3.3, P2) — the first-class replacement
@@ -37,7 +40,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *       polling; the bridge is non-modal so every line reaches this sink);</li>
  *   <li><b>daemon log tail</b> — the last N lines of the server's
  *       {@code mariadb_daemon.log} (see {@link MariadbProfile#getDataPath()}),
- *       loaded on demand via {@link #loadLogTail(int)};</li>
+ *       followed automatically, with an optional manual tail reload;</li>
  *   <li><b>command input</b> — {@link #sendCommand(String)} runs a client
  *       command through the {@code MariadbProfile} SSOT
  *       ({@code runClientCommand}) on a background thread, echoing the command
@@ -52,6 +55,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public class MariaDBConsolePanel extends JPanel {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(MariaDBConsolePanel.class);
     /** The daemon log file name relative to the profile data path. */
     public static final String DAEMON_LOG_NAME = "mariadb_daemon.log";
 
@@ -59,9 +63,11 @@ public class MariaDBConsolePanel extends JPanel {
     private final int maxLines;
     private final JTextPane output;
     private final JTextField commandField;
-    private final List<MariaDBServerTasks.Listener> attachedListeners = new CopyOnWriteArrayList<>();
+    private MariaDBServerTasks attachedTasks;
+    private MariaDBServerTasks.Listener attachedListener;
+    private MariaDBLogFollower logFollower;
     private int lineCount = 0;
-    private boolean disposed = false;
+    private volatile boolean disposed = false;
 
     /**
      * Creates the console for the given profile with the default sink limit
@@ -97,7 +103,9 @@ public class MariaDBConsolePanel extends JPanel {
 
         JPanel inputRow = new JPanel(new BorderLayout(5, 0));
         inputRow.setBorder(BorderFactory.createEmptyBorder(5, 5, 5, 5));
-        inputRow.add(new JLabel("&#8680;"), BorderLayout.WEST);
+        CustomDrawingComponent prompt = new CustomDrawingComponent(CustomDrawings.Chevron.Standard.RIGHT, 1.0f);
+        prompt.setToolTipText("Command prompt");
+        inputRow.add(prompt, BorderLayout.WEST);
 
         commandField = new JTextField();
         commandField.putClientProperty("JTextField.placeholderText", "Enter MariaDB client command...");
@@ -113,7 +121,11 @@ public class MariaDBConsolePanel extends JPanel {
 
         JButton tailButton = new JButton("Load log tail");
         tailButton.setToolTipText("Append the last 200 lines of " + DAEMON_LOG_NAME + " from the profile data path");
-        tailButton.addActionListener(e -> loadLogTail(200));
+        tailButton.addActionListener(e -> {
+            Thread worker = new Thread(() -> loadLogTail(200), "MariaDB-manual-log-tail");
+            worker.setDaemon(true);
+            worker.start();
+        });
         buttons.add(tailButton);
         inputRow.add(buttons, BorderLayout.EAST);
 
@@ -139,10 +151,8 @@ public class MariaDBConsolePanel extends JPanel {
         if (disposed || tasks == null) {
             return;
         }
-        for (MariaDBServerTasks.Listener l : attachedListeners) {
-            tasks.removeListener(l);
-        }
-        attachedListeners.clear();
+        if (attachedTasks == tasks) return;
+        if (attachedTasks != null) attachedTasks.removeListener(attachedListener);
         MariaDBServerTasks.Listener listener = new MariaDBServerTasks.Listener() {
             @Override
             public void onStateChanged(MariaDBServerTasks.State previous, MariaDBServerTasks.State current) {
@@ -158,9 +168,19 @@ public class MariaDBConsolePanel extends JPanel {
             public void onLog(String line) {
                 appendLine(line);
             }
+
+            @Override
+            public void onDaemonLog(String line) {
+                // The profile log follower provides these lines, including late attachment.
+            }
         };
-        attachedListeners.add(listener);
+        attachedTasks = tasks;
+        attachedListener = listener;
         tasks.addListener(listener);
+        if (logFollower == null) {
+            logFollower = new MariaDBLogFollower(profile, this::appendLine);
+            logFollower.start();
+        }
     }
 
     /**
@@ -217,14 +237,14 @@ public class MariaDBConsolePanel extends JPanel {
                     }
                     kept.append(lines[i]);
                 }
-                output.setText(kept.toString());
+                output.setText(kept + "\n");
                 lineCount = maxLines;
             }
             if (atEnd) {
                 output.setCaretPosition(output.getDocument().getLength());
             }
         } catch (BadLocationException | RuntimeException e) {
-            // the console sink must never crash the UI
+            LOGGER.warn("Cannot append MariaDB console output: {}", e.getMessage());
         }
     }
 
@@ -271,25 +291,21 @@ public class MariaDBConsolePanel extends JPanel {
      * @return the number of lines appended (0 when the log file does not exist)
      */
     public int loadLogTail(int lines) {
-        Path logFile = profile.getDataPath().resolve(DAEMON_LOG_NAME);
-        if (!Files.isRegularFile(logFile)) {
+        Path dataPath = profile.getDataPath();
+        if (dataPath == null) {
+            appendError("[tail] The profile data path is unavailable.");
+            return 0;
+        }
+        Path logFile = dataPath.resolve(DAEMON_LOG_NAME);
+        if (Files.notExists(logFile)) {
             appendLine("[tail] " + DAEMON_LOG_NAME + " not found in " + profile.getDataPath());
             return 0;
         }
         try {
-            List<String> all = Files.readAllLines(logFile);
-            int from = Math.max(0, all.size() - lines);
-            StringBuilder sb = new StringBuilder();
-            for (int i = from; i < all.size(); i++) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(all.get(i));
-            }
-            String text = sb.toString();
-            appendLine("[tail] last " + (all.size() - from) + " lines of " + DAEMON_LOG_NAME);
-            appendRaw(text);
-            return all.size() - from;
+            List<String> tail = MariaDBLogFollower.tail(logFile, lines);
+            appendLine("[tail] last " + tail.size() + " lines of " + DAEMON_LOG_NAME);
+            for (String line : tail) appendLine(line);
+            return tail.size();
         } catch (IOException e) {
             appendError("Failed to read " + DAEMON_LOG_NAME + ": " + e.getMessage());
             return 0;
@@ -307,21 +323,14 @@ public class MariaDBConsolePanel extends JPanel {
         lineCount = 0;
     }
 
-    private void appendRaw(String multiline) {
-        if (SwingUtilities.isEventDispatchThread()) {
-            doAppend(multiline, null);
-        } else {
-            SwingUtilities.invokeLater(() -> doAppend(multiline, null));
-        }
-    }
-
     /**
      * Marks the panel dead: the tasks-bridge subscription is detached and
      * subsequent appends and commands are dropped. The owning
      * {@code MariaDBProfilePanel} calls this when the profile tab is removed.
      */
     public void dispose() {
-        attachedListeners.clear();
         disposed = true;
+        if (attachedTasks != null) attachedTasks.removeListener(attachedListener);
+        if (logFollower != null) logFollower.close();
     }
 }

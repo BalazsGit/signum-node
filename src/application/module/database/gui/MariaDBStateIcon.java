@@ -40,6 +40,8 @@ public final class MariaDBStateIcon {
             case STOPPING -> new Res(GuiIcons.stopping(size), "Stopping…");
             case RESTARTING -> new Res(GuiIcons.stopping(size), "Restarting…");
             case FAILED -> new Res(GuiIcons.error(size), "Failed");
+            case PORT_IN_USE -> new Res(GuiIcons.error(size), "Port in use");
+            case UNVERIFIED -> new Res(GuiIcons.error(size), "Unverified");
             case READY -> new Res(GuiIcons.ready(size), "Ready");
             case STOPPED -> new Res(GuiIcons.stopped(size), "Stopped");
         };

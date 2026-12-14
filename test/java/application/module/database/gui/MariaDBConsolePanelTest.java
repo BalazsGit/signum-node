@@ -2,12 +2,16 @@ package application.module.database.gui;
 
 import application.module.database.profile.MariadbProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
+import application.utils.gui.CustomDrawingComponent;
+import application.utils.gui.console.ConsoleInputPanel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.swing.SwingUtilities;
+import javax.swing.JPanel;
+import java.awt.BorderLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -34,7 +38,7 @@ import static org.mockito.Mockito.when;
 class MariaDBConsolePanelTest {
 
     @TempDir
-    static Path tempDir;
+    Path tempDir;
 
     private MariadbProfile profile;
     private MariaDBConsolePanel console;
@@ -128,6 +132,22 @@ class MariaDBConsolePanelTest {
     // ── command input (MariadbProfile SSOT) ─────────────────────────────────
 
     @Test
+    void commandPromptMatchesNodeConsole() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel inputRow = (JPanel) ((BorderLayout) console.getLayout()).getLayoutComponent(BorderLayout.SOUTH);
+            Object prompt = ((BorderLayout) inputRow.getLayout()).getLayoutComponent(BorderLayout.WEST);
+            CustomDrawingComponent mariaPrompt = org.junit.jupiter.api.Assertions.assertInstanceOf(
+                    CustomDrawingComponent.class, prompt);
+            ConsoleInputPanel nodeInput = new ConsoleInputPanel();
+            CustomDrawingComponent nodePrompt = (CustomDrawingComponent)
+                    ((BorderLayout) nodeInput.getLayout()).getLayoutComponent(BorderLayout.WEST);
+            assertEquals(nodePrompt.getDrawing(), mariaPrompt.getDrawing());
+            assertEquals(nodePrompt.getPreferredSize(), mariaPrompt.getPreferredSize());
+            assertEquals(nodePrompt.getToolTipText(), mariaPrompt.getToolTipText());
+        });
+    }
+
+    @Test
     void sendCommandDelegatesToProfileAndStreamsOutput() throws Exception {
         doAnswer(inv -> {
             DatabaseConfigurationUtils.ProgressListener l = inv.getArgument(1);
@@ -178,6 +198,91 @@ class MariaDBConsolePanelTest {
         String text = console.getText();
         assertTrue(text.contains("daemon-line-10"), "the newest lines are present");
         assertFalse(text.contains("daemon-line-1\n"), "lines before the tail window are not appended");
+    }
+
+    @Test
+    void followsHistoryAndPartialUtf8WithoutReplayingAfterClear() throws Exception {
+        Path log = tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME);
+        Files.writeString(log, "old server line\n");
+        console.attach(tasks);
+        awaitSinkText(console, "old server line", 5000);
+        SwingUtilities.invokeAndWait(console::clear);
+        byte[] line = "élő sor\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(log, java.util.Arrays.copyOfRange(line, 0, 1),
+                java.nio.file.StandardOpenOption.APPEND);
+        Thread.sleep(700);
+        Files.write(log, java.util.Arrays.copyOfRange(line, 1, line.length),
+                java.nio.file.StandardOpenOption.APPEND);
+        awaitSinkText(console, "élő sor", 5000);
+        assertFalse(console.getText().contains("old server line"));
+        assertEquals(1, console.getText().split("élő sor", -1).length - 1);
+    }
+
+    @Test
+    void followsCreatedTruncatedAndReplacedLogsAndDetaches() throws Exception {
+        Path log = tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME);
+        console.attach(tasks);
+        Files.writeString(log, "original server output with extra length\n");
+        awaitSinkText(console, "original server output", 5000);
+        Files.writeString(log, "short\n");
+        awaitSinkText(console, "short", 5000);
+        Path replacement = tempDir.resolve("replacement.log");
+        Files.writeString(replacement, "rotated server output\n");
+        Files.move(replacement, log, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        awaitSinkText(console, "rotated server output", 5000);
+        console.dispose();
+        tasks.start();
+        Files.writeString(log, "after disposal\n", java.nio.file.StandardOpenOption.APPEND);
+        Thread.sleep(700);
+        flushEdt();
+        assertFalse(console.getText().contains("after disposal"));
+        assertFalse(console.getText().contains("[state] STARTING"));
+    }
+
+    @Test
+    void daemonCallbackAndFileDoNotDuplicateOutput() throws Exception {
+        Path log = tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME);
+        doAnswer(inv -> {
+            DatabaseConfigurationUtils.ProgressListener listener = inv.getArgument(0);
+            Files.writeString(log, "unique daemon line\n");
+            listener.onDaemonLog("unique daemon line");
+            return null;
+        }).when(profile).ensureInstanceRunning(any());
+        console.attach(tasks);
+        tasks.start();
+        awaitSinkText(console, "unique daemon line", 5000);
+        Thread.sleep(700);
+        flushEdt();
+        assertEquals(1, console.getText().split("unique daemon line", -1).length - 1);
+    }
+
+    @Test
+    void logFollowingIsOffEdtAndIsolatedBetweenProfiles() throws Exception {
+        Path otherDirectory = Files.createDirectory(tempDir.resolve("other"));
+        Files.writeString(tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME), "first profile only\n");
+        Files.writeString(otherDirectory.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME), "second profile only\n");
+        java.util.concurrent.CountDownLatch checked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean readOnEdt = new java.util.concurrent.atomic.AtomicBoolean();
+        when(profile.getDataPath()).thenAnswer(invocation -> {
+            readOnEdt.set(SwingUtilities.isEventDispatchThread());
+            checked.countDown();
+            return tempDir;
+        });
+        MariadbProfile other = mock(MariadbProfile.class);
+        when(other.getDataPath()).thenReturn(otherDirectory);
+        MariaDBConsolePanel otherConsole = new MariaDBConsolePanel(other);
+        try {
+            console.attach(tasks);
+            otherConsole.attach(new MariaDBServerTasks(other));
+            assertTrue(checked.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            awaitSinkText(console, "first profile only", 5000);
+            awaitSinkText(otherConsole, "second profile only", 5000);
+            assertFalse(readOnEdt.get());
+            assertFalse(console.getText().contains("second profile only"));
+            assertFalse(otherConsole.getText().contains("first profile only"));
+        } finally {
+            otherConsole.dispose();
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

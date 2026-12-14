@@ -929,7 +929,16 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         Color color = valueColor(key);
         if (SQLiteProfile.CFG_URL.equals(key)) {
             if (databaseFileEditor != null) {
-                databaseFileEditor.applyPerItemForegrounds(fileItemColors());
+                List<Color> itemColors = fileItemColors();
+                databaseFileEditor.applyPerItemForegrounds(itemColors);
+                Color labelColor = itemColors.stream().allMatch(c -> GuiColors.getSaved().equals(c))
+                        ? GuiColors.getSaved() : GuiColors.getUnsaved();
+                for (PropertyRow row : allPropertyRows) {
+                    if (key.equals(row.propertyKey) && row.label != null) {
+                        row.label.setForeground(labelColor);
+                        break;
+                    }
+                }
             }
             return;
         }

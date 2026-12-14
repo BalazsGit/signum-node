@@ -27,6 +27,63 @@ import static org.mockito.Mockito.*;
 
 class MariadbProfileSelectiveConfigTest {
     @Test
+    void removingUsersPersistsLastRemovalAndRollsBackOnFailure() throws Exception {
+        Path root = Path.of("build", "mariadb-profile-test", UUID.randomUUID().toString()).toAbsolutePath();
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
+            MariadbProfile profile = spy(MariadbProfile.forInstallation("test"));
+            profile.setStep1Completed(true);
+            profile.setStep2Completed(true);
+            profile.setStep3Completed(true);
+            profile.addCreatedUser("node", "pw1", "localhost", List.of());
+            profile.addCreatedUser("node", "pw2", "%", List.of());
+            String first = profile.getCreatedUsers().get(0).id;
+            String second = profile.getCreatedUsers().get(1).id;
+            profile.removeUser(first);
+            assertEquals("%", new MariadbProfile("test").getCreatedUsers().get(0).host);
+            assertTrue(profile.isReady());
+            doThrow(new IOException("write failed")).when(profile).saveToProfileJson(anyMap());
+            assertThrows(IOException.class, () -> profile.removeUser(second));
+            assertEquals(1, profile.getCreatedUsers().size());
+            assertTrue(profile.isStep3Completed());
+            assertTrue(profile.isReady());
+            doCallRealMethod().when(profile).saveToProfileJson(anyMap());
+            profile.removeUser(second);
+            MariadbProfile reloaded = new MariadbProfile("test");
+            assertTrue(reloaded.getCreatedUsers().isEmpty());
+            assertFalse(reloaded.isStep3Completed());
+            assertFalse(reloaded.isReady());
+        } finally {
+            deleteRoot(root);
+        }
+    }
+
+    @Test
+    void updatingUserGrantsPreservesIdentityAndPersistsOrRollsBackOnFailure() throws Exception {
+        Path root = Path.of("build", "mariadb-profile-test", UUID.randomUUID().toString()).toAbsolutePath();
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
+            MariadbProfile profile = spy(MariadbProfile.forInstallation("test"));
+            profile.addCreatedUser("node", "secret", "localhost",
+                    List.of(new MariadbProfile.UserGrant("database-id", "SELECT")));
+            String id = profile.getCreatedUsers().get(0).id;
+            profile.updateUserGrants("node", "localhost",
+                    List.of(new MariadbProfile.UserGrant("database-id", "INSERT")));
+            MariadbProfile reloaded = new MariadbProfile("test");
+            assertEquals(id, reloaded.getCreatedUsers().get(0).id);
+            assertEquals("secret", reloaded.getCreatedUsers().get(0).password);
+            assertEquals("INSERT", reloaded.getCreatedUsers().get(0).grants.get(0).permissions);
+            doThrow(new IOException("write failed")).when(profile).saveToProfileJson(anyMap());
+            assertThrows(IOException.class, () -> profile.updateUserGrants("node", "localhost",
+                    List.of(new MariadbProfile.UserGrant("database-id", "UPDATE"))));
+            assertEquals("INSERT", profile.getCreatedUsers().get(0).grants.get(0).permissions);
+            assertEquals("INSERT", new MariadbProfile("test").getCreatedUsers().get(0).grants.get(0).permissions);
+        } finally {
+            deleteRoot(root);
+        }
+    }
+
+    @Test
     void insertsMissingSectionAndPreservesExistingContent() throws Exception {
         Path root = Path.of("build", "mariadb-profile-test", UUID.randomUUID().toString()).toAbsolutePath();
         try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {

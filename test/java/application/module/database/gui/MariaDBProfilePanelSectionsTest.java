@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for the new composed {@link MariaDBProfilePanel} (P2, plan §5/§3.3):
- * the tab composition and order (Console / Configuration / Logging), the
+ * the tab composition and order (Console / Configuration), the
  * control-surface wiring (info bar over toolbar, both bound to the shared
  * {@link MariaDBServerTasks} bridge), the headerless legacy content inside
  * the Configuration tab, and the host-contract delegation (D3 name takeover).
@@ -57,13 +57,12 @@ class MariaDBProfilePanelSectionsTest {
     }
 
     @Test
-    @DisplayName("the panel has the three plan tabs in order: Console, Configuration, Logging")
-    void threeTabsInPlanOrder() {
+    @DisplayName("the panel has Console and Configuration tabs")
+    void tabsInOrder() {
         JTabbedPane tabs = panel.getTabs();
-        assertEquals(3, tabs.getTabCount(), "exactly the three plan tabs");
+        assertEquals(2, tabs.getTabCount());
         assertEquals("Console", tabs.getTitleAt(0));
         assertEquals("Configuration", tabs.getTitleAt(1));
-        assertEquals("Logging", tabs.getTitleAt(2));
         assertEquals(0, tabs.getSelectedIndex(), "the console opens first");
     }
 
@@ -79,13 +78,10 @@ class MariaDBProfilePanelSectionsTest {
     }
 
     @Test
-    @DisplayName("the console tab is the MariaDBConsolePanel; the logging tab the adapter")
+    @DisplayName("the console tab is the MariaDBConsolePanel")
     void tabComponentsAreTheP2Panels() {
         JTabbedPane tabs = panel.getTabs();
         assertTrue(tabs.getComponentAt(0) instanceof MariaDBConsolePanel, "tab 0 = console");
-        assertTrue(tabs.getComponentAt(2) instanceof DatabaseLoggingPanel, "tab 2 = logging");
-        assertEquals(PROFILE_NAME, ((DatabaseLoggingPanel) tabs.getComponentAt(2)).getDatabaseProfileName(),
-                "the logging tab is bound to the profile");
     }
 
     @Test

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.NodePlaceholderPanel;
+import application.module.node.gui.wizard.MariaDBProfileWizard;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -14,11 +15,19 @@ import org.junit.jupiter.api.io.TempDir;
 
 import javax.swing.SwingUtilities;
 import javax.swing.JTabbedPane;
+import javax.swing.JButton;
+import javax.swing.JFrame;
+import javax.swing.JPanel;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import org.mockito.MockedConstruction;
+
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mockConstruction;
 
 /**
  * P3 (plan §5, MariaDBPanel): the container lifecycle against a temporary
@@ -182,6 +191,11 @@ class MariaDBPanelLifecycleTest {
                 "the lazy load replaced the placeholder");
         org.junit.jupiter.api.Assertions.assertNotNull(panel.getProfilePanel("lc-lazy"),
                 "the loaded panel is registered by name");
+        await(panel, p -> {
+            MariaDBProfilePanel profilePanel = p.getProfilePanel("lc-lazy");
+            return profilePanel.getInfoBar().getStateLabel().getText().contains(
+                    MariaDBStateIcon.resolve(profilePanel.getTasks().getState()).label());
+        }, 10_000);
         panel.dispose();
     }
 
@@ -209,6 +223,113 @@ class MariaDBPanelLifecycleTest {
                 "the profile path resolves under the profile root");
         assertFalse(panel.hasUnsavedChanges(), "no loaded panel, no unsaved changes");
         panel.dispose();
+    }
+
+    @Test
+    void switchingTabsAndClosingInstallerRefreshesProfilesWithoutDeletingFiles() throws Exception {
+        Path panelRoot = root.resolve("panel-refresh");
+        MariaDBPanel panel = buildWithAwaited("refresh", "existing");
+        JFrame[] frame = new JFrame[1];
+        JTabbedPane[] parentTabs = new JTabbedPane[1];
+        try {
+            await(panel, p -> p.getProfilePanel("existing") != null, 30_000);
+            MariaDBProfilePanel original = panel.getProfilePanel("existing");
+            SwingUtilities.invokeAndWait(() -> {
+                frame[0] = new JFrame();
+                parentTabs[0] = new JTabbedPane();
+                parentTabs[0].addTab("MariaDB", panel);
+                parentTabs[0].addTab("Other", new JPanel());
+                frame[0].setContentPane(parentTabs[0]);
+                frame[0].setSize(500, 400);
+                frame[0].setVisible(true);
+            });
+            Files.createDirectory(panelRoot.resolve("from-tab"));
+            SwingUtilities.invokeAndWait(() -> {
+                parentTabs[0].setSelectedIndex(1);
+                parentTabs[0].setSelectedIndex(0);
+            });
+            await(panel, p -> p.getProfileTabbedPane().indexOfTab("from-tab") >= 0, 10_000);
+            SwingUtilities.invokeAndWait(() -> {
+                assertEquals("existing", panel.getProfileTabbedPane()
+                        .getTitleAt(panel.getProfileTabbedPane().getSelectedIndex()));
+                org.junit.jupiter.api.Assertions.assertSame(original, panel.getProfilePanel("existing"));
+            });
+
+            Files.createDirectory(panelRoot.resolve("from-profile-tab"));
+            SwingUtilities.invokeAndWait(() -> panel.getProfileTabbedPane().setSelectedIndex(
+                    panel.getProfileTabbedPane().indexOfTab("from-tab")));
+            await(panel, p -> p.getProfileTabbedPane().indexOfTab("from-profile-tab") >= 0, 10_000);
+            Files.createDirectory(panelRoot.resolve("from-inner-tab"));
+            SwingUtilities.invokeAndWait(() -> {
+                panel.getProfileTabbedPane().setSelectedIndex(panel.getProfileTabbedPane().indexOfTab("existing"));
+                original.getTabs().setSelectedIndex(1);
+            });
+            await(panel, p -> p.getProfileTabbedPane().indexOfTab("from-inner-tab") >= 0, 10_000);
+            Files.delete(panelRoot.resolve("from-tab"));
+            SwingUtilities.invokeAndWait(() -> {
+                parentTabs[0].setSelectedIndex(1);
+                parentTabs[0].setSelectedIndex(0);
+            });
+            await(panel, p -> p.getProfileTabbedPane().indexOfTab("from-tab") < 0, 10_000);
+            assertTrue(Files.isDirectory(panelRoot.resolve("existing")));
+
+            SwingUtilities.invokeAndWait(() -> {
+                try (MockedConstruction<MariaDBProfileWizard> ignored = mockConstruction(
+                        MariaDBProfileWizard.class, (wizard, context) ->
+                                doAnswer(call -> {
+                                    Files.createDirectory(panelRoot.resolve("cancelled-install"));
+                                    return null;
+                                }).when(wizard).setVisible(eq(true)))) {
+                    JPanel trailing = (JPanel) panel.getProfileTabbedPane()
+                            .getClientProperty("JTabbedPane.trailingComponent");
+                    ((JButton) trailing.getComponent(0)).doClick();
+                }
+            });
+            await(panel, p -> p.getProfileTabbedPane().indexOfTab("cancelled-install") >= 0, 10_000);
+            assertTrue(Files.isDirectory(panelRoot.resolve("cancelled-install")));
+        } finally {
+            if (frame[0] != null) SwingUtilities.invokeAndWait(frame[0]::dispose);
+            SwingUtilities.invokeAndWait(panel::dispose);
+        }
+    }
+
+    @Test
+    void refreshReplacesOnboardingWithDiscoveredProfile() throws Exception {
+        Path panelRoot = root.resolve("panel-refresh-onboarding");
+        Files.createDirectory(panelRoot);
+        MariaDBPanel panel = newPanelOnEdt(panelRoot);
+        try {
+            await(panel, p -> !p.getProfileTabbedPane().isVisible(), 10_000);
+            Files.createDirectory(panelRoot.resolve("installed"));
+            SwingUtilities.invokeAndWait(panel::refreshProfiles);
+            await(panel, p -> p.getProfileTabbedPane().indexOfTab("installed") >= 0, 10_000);
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(panel.getProfileTabbedPane().isVisible());
+                assertEquals(panel.getProfileTabbedPane(),
+                        ((java.awt.BorderLayout) panel.getLayout()).getLayoutComponent(java.awt.BorderLayout.CENTER));
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(panel::dispose);
+        }
+    }
+
+    @Test
+    void failedDiscoveryKeepsExistingTabs() throws Exception {
+        Path panelRoot = root.resolve("panel-failed-scan");
+        MariaDBPanel panel = buildWithAwaited("failed-scan", "existing");
+        try {
+            Files.delete(panelRoot.resolve("existing"));
+            Files.delete(panelRoot);
+            Files.writeString(panelRoot, "not a directory");
+            SwingUtilities.invokeAndWait(panel::refreshProfiles);
+            java.util.concurrent.CountDownLatch scanned = new java.util.concurrent.CountDownLatch(1);
+            application.utils.gui.GuiExecutors.prepare().execute(scanned::countDown);
+            assertTrue(scanned.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            SwingUtilities.invokeAndWait(() ->
+                    assertEquals(0, panel.getProfileTabbedPane().indexOfTab("existing")));
+        } finally {
+            SwingUtilities.invokeAndWait(panel::dispose);
+        }
     }
 
     @Test
