@@ -100,6 +100,39 @@ class GlobalLoggingApplierTest {
     }
 
     @Test
+    void sharedDatabaseLevelsRemainGlobalAcrossNodeApplies() throws Exception {
+        LoggingProfileRepository repo = new LoggingProfileRepository(confRoot.toString());
+        repo.saveProps("system", "shared", props("com.zaxxer.hikari.level", "ERROR", "org.jooq.level", "WARN"));
+        repo.setApplied("system", "shared");
+        assertTrue(GlobalLoggingApplier.applyGlobal(confRoot.toString()));
+
+        NodeLoggingContextManager manager = NodeLoggingContextManager.shared();
+        String first = "logging-first-" + System.nanoTime();
+        String second = "logging-second-" + System.nanoTime();
+        try {
+            repo.saveProps("node", "first", props("node.level", "DEBUG",
+                    "com.zaxxer.hikari.level", "TRACE", "org.jooq.level", "TRACE",
+                    "node.fileLog.enable", "false"));
+            repo.saveProps("node", "second", props("node.level", "ERROR",
+                    "com.zaxxer.hikari.level", "OFF", "org.jooq.level", "OFF",
+                    "node.fileLog.enable", "false"));
+            LoggingAssignmentStore store = new LoggingAssignmentStore(confRoot.toString());
+            store.setAssignment(first, Map.of("node", "first"));
+            store.setAssignment(second, Map.of("node", "second"));
+            NodeLoggingContext firstContext = NodeLoggingContextApplier.applyFull(confRoot, manager, first);
+            NodeLoggingContext secondContext = NodeLoggingContextApplier.applyFull(confRoot, manager, second);
+            assertEquals("DEBUG", rootLevel(firstContext));
+            assertEquals("ERROR", rootLevel(secondContext));
+            var global = NodeSystemContext.shared().loggerContext();
+            assertEquals("ERROR", String.valueOf(global.getLogger("com.zaxxer.hikari").getLevel()));
+            assertEquals("WARN", String.valueOf(global.getLogger("org.jooq").getLevel()));
+        } finally {
+            manager.remove(first);
+            manager.remove(second);
+        }
+    }
+
+    @Test
     @DisplayName("node propagation: re-Apply reconfigures the Signum's context live and the bus stays single-delivery")
     void reapplyNode_reconfiguresTheSignumContext_live_noRestart() throws Exception {
         String name = "p24-global-" + System.nanoTime();
@@ -144,7 +177,9 @@ class GlobalLoggingApplierTest {
     @DisplayName("T17: parallel global + node Apply — no deadlock, no exceptions, consistent state, last-committed-version-wins")
     void parallelGlobalAndNodeApply_consistent() throws Exception {
         String name = "p24-parallel-" + System.nanoTime();
-        writeL1(props("node.level", "INFO"));
+        LoggingProfileRepository repo = new LoggingProfileRepository(confRoot.toString());
+        repo.saveProps("node", "parallel", props("node.level", "INFO"));
+        new LoggingAssignmentStore(confRoot.toString()).setAssignment(name, Map.of("node", "parallel"));
         NodeLoggingContextManager manager = NodeLoggingContextManager.shared();
         NodeLoggingContext ctx = NodeLoggingContextApplier.applyFull(confRoot, manager, name);
         int rounds = 25;
@@ -175,20 +210,20 @@ class GlobalLoggingApplierTest {
         try {
             assertTrue(ctx.isStarted());
             assertEquals("INFO", rootLevel(ctx),
-                    "the node context's final config is consistent with the L1 layer");
+                    "the node context's final config is consistent with the assigned profile");
 
             // Last-committed-version-wins (plan §9.2 / §14.4-A3): after the parallel storm,
-            // changing L1 and re-applying must bring the node to the LATEST committed value —
+            // changing the assigned profile and re-applying must bring the node to the latest value —
             // no stale (INFO) snapshot can linger. The global Apply is serialized by
             // GLOBAL_APPLY_LOCK and every apply re-reads the source layers (L0/L1/L2), so the
             // newest committed L1 always wins.
-            writeL1(props("node.level", "DEBUG"));
+            repo.saveProps("node", "parallel", props("node.level", "DEBUG"));
             NodeLoggingContextApplier.applyFull(confRoot, manager, name);
             assertEquals("DEBUG", rootLevel(ctx),
-                    "the node Apply must pick up the LATEST committed L1 (DEBUG), not the stale INFO");
-            writeL1(props("node.level", "WARN"));
+                    "the node Apply must pick up the latest assigned level, not stale INFO");
+            repo.saveProps("node", "parallel", props("node.level", "WARN"));
             NodeLoggingContextApplier.applyFull(confRoot, manager, name);
-            assertEquals("WARN", rootLevel(ctx), "the newest committed L1 (WARN) wins");
+            assertEquals("WARN", rootLevel(ctx), "the newest assigned level wins");
         } finally {
             manager.remove(name);
         }

@@ -17,7 +17,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Singleton registry for module-specific logging providers.
  * <p>
- * Each functional module (node, database, pool, etc.) registers its {@link ModuleLoggingProvider}
+ * Each logging scope registers its {@link ModuleLoggingProvider}
  * at startup. Module storage is delegated to the module-independent {@link ProfileRegistry}
  * (single source of truth); this facade exposes a logging-typed view and bridges
  * registration notifications to logging-typed listeners.
@@ -31,7 +31,6 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * // At application startup (typically in Module.start()):
  * LoggingModuleRegistry.getInstance().register(new NodeLoggingProvider());
- * LoggingModuleRegistry.getInstance().register(new DatabaseLoggingProvider());
  *
  * // In the logging configuration panel:
  * LoggingModuleRegistry.getInstance().addRegisteredListener(module -> {

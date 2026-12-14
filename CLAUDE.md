@@ -95,9 +95,11 @@ Signum Node is the reference implementation of the Signum blockchain - a cryptoc
   merge lives in `application.utils.gui.ConfigurationUtils.loadEffectiveLoggerProfile`
 - Logging scopes are runtime scopes, not module labels: `System` owns JVM-global
   root/static logger levels (including database drivers, HikariCP, jOOQ, browser/CEF);
-  `Node` owns `node.*` and node-motor loggers isolated per node profile; `Database`
-  owns only database-profile `ProfileLogger` events. A Node profile must never change
+  `Node` owns `node.*` and node-motor loggers isolated per node profile. A Node profile must never change
   the System logger context. Browser loggers are static/global and are configured in System.
+  MariaDB server logs are produced by the server and shown in its profile console;
+  no separate Database logging profile is applied. Legacy Database logging files and
+  assignments remain on disk but are ignored.
 - Profile files are **minimal overrides**: a key whose value equals the `Props`
   default is absent (a missing key means the default, never "no value").
   `ConfigurationUtils.savePropertiesPreservingFormat` (file) and

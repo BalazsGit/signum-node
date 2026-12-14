@@ -31,7 +31,7 @@ public final class ModuleIds {
     /** Node module identifier (conf path segment + logging scope + module registry ID). */
     public static final String NODE = "node";
 
-    /** Database module identifier (conf path segment + logging scope + module registry ID). */
+    /** Database module identifier (conf path segment and module registry ID). */
     public static final String DATABASE = "database";
 
     /** Browser module identifier (conf path segment + module registry ID). */

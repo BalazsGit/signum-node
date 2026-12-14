@@ -19,6 +19,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NodeLoggingApplierTest {
 
     private static final String MODULE = "node";
-    private static final String MODULE_DB = "database";
+    private static final String MODULE_DB = "fixture";
     private static final String PROFILE = "mainnet";
 
     @TempDir
@@ -84,7 +85,7 @@ class NodeLoggingApplierTest {
         NodeLoggingApplier.applyForNodeProfile(tempDir.toString(), PROFILE, MODULE_DB);
 
         ProfileLogger logger = NodeLoggerRegistry.get(MODULE_DB, PROFILE);
-        assertEquals(LogLevel.INFO, logger.getLogLevel(), "missing profile falls back to default (database.level=INFO)");
+        assertEquals(LogLevel.INFO, logger.getLogLevel(), "missing profile falls back to the module default");
     }
 
     @Test
@@ -92,7 +93,7 @@ class NodeLoggingApplierTest {
     void applyForNodeProfile_onDiskWins() throws IOException {
         LoggingProfileRepository repo = new LoggingProfileRepository(tempDir.toString());
         java.util.Properties props = new java.util.Properties();
-        props.setProperty("database.level", "SEVERE");
+        props.setProperty("fixture.level", "SEVERE");
         repo.saveProps(MODULE_DB, "custom", props);
 
         new LoggingAssignmentStore(tempDir.toString())
@@ -101,7 +102,7 @@ class NodeLoggingApplierTest {
         NodeLoggingApplier.applyForNodeProfile(tempDir.toString(), PROFILE, MODULE_DB);
 
         ProfileLogger logger = NodeLoggerRegistry.get(MODULE_DB, PROFILE);
-        assertEquals(LogLevel.ERROR, logger.getLogLevel(), "on-disk database.level=SEVERE → ERROR");
+        assertEquals(LogLevel.ERROR, logger.getLogLevel(), "on-disk fixture.level=SEVERE → ERROR");
     }
 
     @Test
@@ -109,7 +110,7 @@ class NodeLoggingApplierTest {
     void applyForNodeProfile_doesNotPersistSharedSnapshot() throws IOException {
         LoggingProfileRepository repo = new LoggingProfileRepository(tempDir.toString());
         java.util.Properties props = new java.util.Properties();
-        props.setProperty("database.level", "WARNING");
+        props.setProperty("fixture.level", "WARNING");
         repo.saveProps(MODULE_DB, "custom", props);
 
         new LoggingAssignmentStore(tempDir.toString())
@@ -118,7 +119,7 @@ class NodeLoggingApplierTest {
         NodeLoggingApplier.applyForNodeProfile(tempDir.toString(), PROFILE, MODULE_DB);
 
         assertEquals(LogLevel.WARN, NodeLoggerRegistry.get(MODULE_DB, PROFILE).getLogLevel(),
-                "the assigned database.level is still applied to its profile logger");
+                "the assigned fixture.level is still applied to its profile logger");
         assertFalse(Files.exists(repo.getLoggingDir(MODULE_DB).resolve("applied")),
                 "per-node application must not create shared applied snapshot files");
     }
@@ -128,7 +129,9 @@ class NodeLoggingApplierTest {
     void parseLogLevel_mapping() {
         assertEquals(LogLevel.TRACE, NodeLoggingApplier.parseLogLevel("ALL"));
         assertEquals(LogLevel.TRACE, NodeLoggingApplier.parseLogLevel("FINEST"));
+        assertEquals(LogLevel.TRACE, NodeLoggingApplier.parseLogLevel("TRACE"));
         assertEquals(LogLevel.DEBUG, NodeLoggingApplier.parseLogLevel("FINE"));
+        assertEquals(LogLevel.DEBUG, NodeLoggingApplier.parseLogLevel("DEBUG"));
         assertEquals(LogLevel.DEBUG, NodeLoggingApplier.parseLogLevel("finer"));
         assertEquals(LogLevel.INFO, NodeLoggingApplier.parseLogLevel("INFO"));
         assertEquals(LogLevel.INFO, NodeLoggingApplier.parseLogLevel("CONFIG"));
@@ -185,10 +188,10 @@ class NodeLoggingApplierTest {
     void applyForNodeProfile_perProfileIsolation() throws IOException {
         LoggingProfileRepository repo = new LoggingProfileRepository(tempDir.toString());
         java.util.Properties loud = new java.util.Properties();
-        loud.setProperty("database.level", "FINE");
+        loud.setProperty("fixture.level", "FINE");
         repo.saveProps(MODULE_DB, "loud", loud);
         java.util.Properties quiet = new java.util.Properties();
-        quiet.setProperty("database.level", "WARNING");
+        quiet.setProperty("fixture.level", "WARNING");
         repo.saveProps(MODULE_DB, "quiet", quiet);
 
         LoggingAssignmentStore store = new LoggingAssignmentStore(tempDir.toString());
@@ -200,6 +203,12 @@ class NodeLoggingApplierTest {
 
         assertEquals(LogLevel.DEBUG, NodeLoggerRegistry.get(MODULE_DB, "mainnet").getLogLevel());
         assertEquals(LogLevel.WARN, NodeLoggerRegistry.get(MODULE_DB, "other").getLogLevel());
+    }
+
+    @Test
+    void databaseAssignmentsCannotApplyToAProfileLogger() {
+        assertThrows(IllegalArgumentException.class,
+                () -> NodeLoggingApplier.applyForNodeProfile(tempDir.toString(), PROFILE, ModuleIds.DATABASE));
     }
 
     // ── Test fixtures ──────────────────────────────────────────────────
@@ -254,7 +263,7 @@ class NodeLoggingApplierTest {
 
         @Override
         public Map<String, String> getDefaults() {
-            return Map.of("database.level", "INFO");
+            return Map.of("fixture.level", "INFO");
         }
     }
 

@@ -239,7 +239,7 @@ is the **single level gate** for node events (the GUI bus only displays/forwards
 
 | Step | Action | Source |
 |------|--------|--------|
-| 1 | Each module registers a logging provider carrying its L0 defaults | `NodeLoggingProvider`, `DatabaseLoggingProvider` → `LoggingModuleRegistry.register()` |
+| 1 | Each logging scope registers its L0 defaults | `NodeLoggingProvider`, `SystemLoggingProvider` → `LoggingModuleRegistry.register()` |
 | 2 | The node profile's per-node logging assignment is read (fallback: reserved `logging-default`) | `LoggingAssignmentStore` (`conf/node/profiles.json`) |
 | 3 | The effective profile's L0/L1/L2 layers are merged and resolved to Log4j2 levels | `NodeLoggingConfigResolver` (pure function) |
 | 4 | The resolved config is written to a generated `*.log4j2.properties` (not SSOT) | `NodeLoggingConfigWriter` (atomic) — node: `conf/node/logging/runtime/{profile}.log4j2.properties`, global: `conf/system/logging/runtime/global.log4j2.properties` (SSOT: `LoggingPaths`) |
@@ -247,10 +247,9 @@ is the **single level gate** for node events (the GUI bus only displays/forwards
 | 6 | Node-context events are bridged to the GUI bus | `ProfileConsoleAppender` → `ProfileLogger` (Node Console); `SystemConsoleAppender` → `SystemLogger` (System Console) |
 | 7 | The GLOBAL (system) context is reconfigured from its generated file | `GlobalLoggingApplier` — layers: L0-global + L1 (the node L1 overlaid with the **system L1** `conf/system/logging/default.properties`, which wins for global-scope keys) |
 
-> **Node vs. other modules:** `NodeLoggingApplier.applyForNodeProfile` routes the
-> **node** module through the isolated context (step 5); other modules (e.g.
-> `database`) use the legacy `ProfileLogger` bus level (`<module>.level` →
-> `ProfileLogger.setLogLevel`).
+> **Database logging:** MariaDB server output is shown in its profile console.
+> Shared HikariCP, jOOQ and JDBC driver logger levels belong to System, not a
+> database or node logging profile. Legacy database assignments are ignored.
 
 ### Logging Configuration Files
 
@@ -258,7 +257,6 @@ is the **single level gate** for node events (the GUI bus only displays/forwards
 resources/conf/
 ├── node/logging/default.properties            ← L1 auto-create seed (header + comments, 0 active lines)
 ├── node/logging/logging-default.properties    ← Reference template (L0 documentation) for node module
-├── database/logging/logging-default.properties ← Reference template for database module
 ├── system/logging/default.properties          ← System L1 auto-create seed (header + comments, 0 active lines)
 └── system/logging/system-default.properties   ← System-level (global) reference template
 ```

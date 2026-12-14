@@ -11,21 +11,21 @@ import org.slf4j.LoggerFactory;
 /**
  * Abstract base class for module-specific logging profiles.
  * <p>
- * Each functional module (node, database, pool, etc.) extends this class to define
+ * Each logging scope extends this class to define
  * its own set of logger name → level mappings that can be composed into a
  * single effective logging configuration at runtime.
  * </p>
  *
  * <h3>Usage Example</h3>
  * <pre>{@code
- * public class DatabaseLoggingProfile extends ModuleLoggingProfile {
+ * public class ExampleLoggingProfile extends ModuleLoggingProfile {
  *     @Override
- *     public String getModuleId() { return "database"; }
+ *     public String getModuleId() { return "example"; }
  *
  *     @Override
  *     public Map<String, String> getDefaults() {
  *         Map<String, String> defaults = new LinkedHashMap<>();
- *         defaults.put("database.level", "INFO");
+ *         defaults.put("example.level", "INFO");
  *         return defaults;
  *     }
  * }
@@ -42,7 +42,7 @@ public abstract class ModuleLoggingProfile implements ProfileModule {
      * Returns the unique identifier for this module.
      * Must match the directory name under {@code conf/} where logging profiles reside.
      *
-     * @return Module ID (e.g., "node", "database", "pool")
+     * @return Module ID (e.g., "node" or "system")
      */
     public abstract String getModuleId();
 

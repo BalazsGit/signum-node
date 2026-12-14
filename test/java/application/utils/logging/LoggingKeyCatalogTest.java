@@ -82,12 +82,16 @@ class LoggingKeyCatalogTest {
     }
 
     @Test
-    @DisplayName("the database tab offers only the database profile's scoped logger")
-    void databaseTabOffersDatabaseKeys() {
-        Set<String> keys = keys(ModuleIds.DATABASE);
-        assertEquals(Set.of("database.level"), keys);
-        assertFalse(keys.contains("com.zaxxer.hikari.level"), "HikariCP is shared by the JVM");
-        assertFalse(keys.contains("org.postgresql.level"), "JDBC drivers are shared by the JVM");
+    @DisplayName("database has no separate logging scope")
+    void databaseHasNoLoggingScope() {
+        assertTrue(keys(ModuleIds.DATABASE).isEmpty());
+        assertNull(LoggingKeyCatalog.descriptionFor("database.level"));
+        for (String key : List.of("com.zaxxer.hikari.level", "org.jooq.tools.LoggerListener.level",
+                "org.mariadb.jdbc.level", "org.sqlite.level", "org.postgresql.Driver.level")) {
+            assertTrue(LoggingKeyCatalog.isSharedDatabaseLoggerKey(key), key);
+        }
+        assertFalse(LoggingKeyCatalog.isSharedDatabaseLoggerKey("org.jooqExtra.level"));
+        assertFalse(LoggingKeyCatalog.isSharedDatabaseLoggerKey("application.module.node.db.sql.SqlBlockDb.level"));
     }
 
     @Test
@@ -108,7 +112,7 @@ class LoggingKeyCatalogTest {
     @Test
     @DisplayName("every suggested key carries a non-blank key, default and description (in each tab's order)")
     void everySuggestionIsComplete() {
-        for (String moduleId : List.of(ModuleIds.SYSTEM, ModuleIds.NODE, ModuleIds.DATABASE)) {
+        for (String moduleId : List.of(ModuleIds.SYSTEM, ModuleIds.NODE)) {
             List<LoggingKeyCatalog.KeySuggestion> suggestions = LoggingKeyCatalog.suggestionsForModule(moduleId);
             assertFalse(suggestions.isEmpty(), "module " + moduleId + " has curated keys");
             for (LoggingKeyCatalog.KeySuggestion suggestion : suggestions) {

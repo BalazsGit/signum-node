@@ -3,6 +3,7 @@ package application.module.logging.gui;
 import application.module.logging.LoggingProfileRepository;
 import application.module.node.logging.NodeLoggingProvider;
 import application.utils.config.ModuleIds;
+import application.utils.logging.LoggingKeyCatalog;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ComboBoxItemToolTips;
 import application.utils.gui.ConfigurationUtils;
@@ -109,6 +110,7 @@ public final class LoggingProfileConfigDialog {
 
     private final LoggingProfileRepository repository = new LoggingProfileRepository();
     private final String profileName;
+    private final String moduleId;
     /** Session-stable, per-profile initialized-value snapshot (the BOLD value cue). */
     private final SessionValueInitialization sessionInit = new SessionValueInitialization();
     /** key → the row's level select, in stable (sorted) key order. */
@@ -134,23 +136,36 @@ public final class LoggingProfileConfigDialog {
     private RowTablePanel rowsContainer;
 
     private LoggingProfileConfigDialog(String profileName) {
+        this(profileName, ModuleIds.NODE);
+    }
+
+    private LoggingProfileConfigDialog(String profileName, String moduleId) {
+        if (!ModuleIds.NODE.equals(moduleId)) {
+            throw new IllegalArgumentException("Unsupported logging module: " + moduleId);
+        }
         this.profileName = profileName;
+        this.moduleId = moduleId;
         this.showUnsavedBox = showValuesPanel.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         this.showSavedBox = showValuesPanel.addCheckbox("Saved", GuiColors.getSaved(), true);
-        this.savedExists = repository.hasProfile(ModuleIds.NODE, profileName);
+        this.savedExists = repository.hasProfile(moduleId, profileName);
         // The value-state baselines for the dropdown cues: the saved (initialized)
         // values as loaded (the SQLite dialog reads its baselines the same way)
         // and the built-in L0 defaults (the node module's logging provider) —
         // so the BOLD (initialized) / ITALIC (default) cues work from the first
         // opening.
-        this.savedBaseline.putAll(toSortedMap(repository.loadProps(ModuleIds.NODE, profileName)));
         this.defaultsBaseline.putAll(defaultValues());
+        this.savedBaseline.putAll(toSortedMap(repository.loadProps(moduleId, profileName)));
         showValuesPanel.setChangeListener(button -> refreshRowVisibility());
     }
 
     /** Shows the modal configuration surface for the named logging profile. */
     public static void show(Component parent, String profileName) {
-        JDialog dialog = buildDialog(parent, profileName);
+        show(parent, profileName, ModuleIds.NODE);
+    }
+
+    /** Shows a logging profile for the specified module. */
+    public static void show(Component parent, String profileName, String moduleId) {
+        JDialog dialog = buildDialog(parent, profileName, moduleId);
         dialog.setVisible(true);
         dialog.dispose();
     }
@@ -165,7 +180,11 @@ public final class LoggingProfileConfigDialog {
      * vice versa) — the SAME pattern as {@code SqliteProfileConfigDialog}.
      */
     static JDialog buildDialog(Component parent, String profileName) {
-        LoggingProfileConfigDialog d = new LoggingProfileConfigDialog(profileName);
+        return buildDialog(parent, profileName, ModuleIds.NODE);
+    }
+
+    static JDialog buildDialog(Component parent, String profileName, String moduleId) {
+        LoggingProfileConfigDialog d = new LoggingProfileConfigDialog(profileName, moduleId);
         JComponent content = d.buildContent();
         Window owner = parent == null ? null : SwingUtilities.getWindowAncestor(parent);
         JDialog dialog = new JDialog(owner, "Logging Profile configuration", Dialog.ModalityType.APPLICATION_MODAL);
@@ -224,6 +243,10 @@ public final class LoggingProfileConfigDialog {
         GuiFontManager.applyDefaultFont(subtitle);
         subtitle.setAlignmentX(0f);
         header.add(subtitle);
+        if (savedBaseline.keySet().stream().anyMatch(LoggingKeyCatalog::isSharedDatabaseLoggerKey)) {
+            header.add(new JLabel("<html>Legacy Hikari, jOOQ or JDBC levels are ignored and preserved. "
+                    + "Configure them under System logging.</html>"));
+        }
         header.add(buildIconRow());
         header.add(buildShowValuesRow());
         return header;
@@ -312,6 +335,9 @@ public final class LoggingProfileConfigDialog {
         List<JLabel> labels = new java.util.ArrayList<>();
         for (Map.Entry<String, String> entry : values.entrySet()) {
             String key = entry.getKey();
+            if (LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
+                continue;
+            }
             JComboBox<String> combo = createLevelCombo(key, entry.getValue());
             JPanel row = new JPanel(new GridBagLayout());
             row.setOpaque(false);
@@ -444,7 +470,9 @@ public final class LoggingProfileConfigDialog {
 
     /** The profile's current on-disk values, in sorted key order. */
     private Map<String, String> currentValues() {
-        return toSortedMap(repository.loadProps(ModuleIds.NODE, profileName));
+        Map<String, String> values = new TreeMap<>();
+        values.putAll(toSortedMap(repository.loadProps(moduleId, profileName)));
+        return values;
     }
 
     /**
@@ -454,9 +482,9 @@ public final class LoggingProfileConfigDialog {
      * virtual {@code (default)} profile is name-only: its {@code loadProps}
      * returns an empty map, so it cannot serve as the default baseline.)
      */
-    private static Map<String, String> defaultValues() {
-        ModuleLoggingProvider provider = LoggingModuleRegistry.getInstance().getProvider(ModuleIds.NODE);
-        ModuleLoggingProfile profile = provider == null ? new NodeLoggingProvider().getProfile() : provider.getProfile();
+    private Map<String, String> defaultValues() {
+        ModuleLoggingProvider provider = LoggingModuleRegistry.getInstance().getProvider(moduleId);
+        ModuleLoggingProfile profile = provider != null ? provider.getProfile() : new NodeLoggingProvider().getProfile();
         Map<String, String> defaults = profile.getDefaults();
         Map<String, String> sorted = new TreeMap<>();
         if (defaults != null) {
@@ -656,7 +684,13 @@ public final class LoggingProfileConfigDialog {
             out.setProperty(entry.getKey(), valueText(entry.getValue()));
         }
         try {
-            repository.saveProps(ModuleIds.NODE, profileName, out);
+            Properties saved = repository.loadPropsStrict(moduleId, profileName);
+            for (String key : saved.stringPropertyNames()) {
+                if (LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
+                    out.setProperty(key, saved.getProperty(key));
+                }
+            }
+            repository.saveProps(moduleId, profileName, out);
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(null,
                     "Failed to save the logging profile: " + ex.getMessage(),

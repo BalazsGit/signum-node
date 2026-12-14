@@ -33,15 +33,15 @@ import org.slf4j.LoggerFactory;
  *
  * <h3>Usage Example</h3>
  * <pre>{@code
- * public class DatabaseLoggingProvider extends ModuleLoggingProvider {
- *     private final ModuleLoggingProfile profile = new DatabaseLoggingProfile();
+ * public class ExampleLoggingProvider extends ModuleLoggingProvider {
+ *     private final ModuleLoggingProfile profile = new ExampleLoggingProfile();
  *
  *     @Override
  *     public ModuleLoggingProfile getProfile() { return profile; }
  * }
  *
  * // At startup:
- * LoggingModuleRegistry.getInstance().register(new DatabaseLoggingProvider());
+ * LoggingModuleRegistry.getInstance().register(new ExampleLoggingProvider());
  * }</pre>
  *
  * @see ModuleLoggingProfile

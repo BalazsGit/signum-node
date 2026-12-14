@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
@@ -223,6 +224,15 @@ public final class LoggingProfileRepository {
             return new Properties();
         }
         return repo(moduleId).load(profileName);
+    }
+
+    /** Loads an existing profile without treating read errors as an empty profile. */
+    public Properties loadPropsStrict(String moduleId, String profileName) throws IOException {
+        Properties props = new Properties();
+        try (var reader = Files.newBufferedReader(getProfileFile(moduleId, profileName), StandardCharsets.UTF_8)) {
+            props.load(reader);
+        }
+        return props;
     }
 
     /**

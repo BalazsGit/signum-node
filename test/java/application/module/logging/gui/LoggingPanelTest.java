@@ -88,6 +88,19 @@ class LoggingPanelTest {
     }
 
     @Test
+    void startingDatabaseModuleDoesNotRegisterLoggingProvider() throws Exception {
+        application.module.database.DatabaseModule database = new application.module.database.DatabaseModule();
+        database.start();
+        try {
+            LoggingPanel panel = new LoggingPanel(context);
+            SwingUtilities.invokeAndWait(() -> { });
+            assertEquals(0, findTabbedPane(panel).getTabCount());
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
     @DisplayName("Each module tab contains 'Logging Profiles' and 'Assignments' sub-tabs")
     void moduleTab_containsSubTabs() throws Exception {
         new TestProvider("alpha").register();

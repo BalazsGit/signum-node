@@ -12,6 +12,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -29,6 +31,8 @@ import java.awt.Component;
 import java.awt.GraphicsEnvironment;
 import java.util.List;
 import java.util.Properties;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Layout / sizing regressions of the logging profile quick-config dialog: the
@@ -58,6 +64,41 @@ class LoggingProfileConfigDialogTest {
     @BeforeAll
     static void registerFontAwesome() {
         IconFontSwing.register(FontAwesome.getIconFont());
+    }
+
+    @Test
+    void quickEditorPreservesLegacyDatabaseLevels(@TempDir Path temp) throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        Path logging = temp.resolve("node").resolve("logging");
+        Files.createDirectories(logging);
+        Path profile = logging.resolve("legacy.properties");
+        Files.writeString(profile, "node.level=INFO\ncom.zaxxer.hikari.level=DEBUG\norg.jooq.level=WARN\n");
+        runOnEdt(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                         mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath("./conf/node/logging")).thenReturn(logging);
+                JDialog dialog = LoggingProfileConfigDialog.buildDialog(null, "legacy");
+                try {
+                    JPanel rows = rowsOf(dialog);
+                    assertFalse(labelTexts(rows).stream().anyMatch(text -> text.startsWith("com.zaxxer.hikari")));
+                    assertFalse(labelTexts(rows).stream().anyMatch(text -> text.startsWith("org.jooq")));
+                    assertTrue(labelTexts(contentOf(dialog)).stream()
+                            .anyMatch(text -> text.contains("Configure them under System logging")));
+                    ((JComboBox<?>) findRowByLabelPrefix(rows, "node.level").getComponent(1)).setSelectedItem("DEBUG");
+                    JPanel header = (JPanel) contentOf(dialog).getComponent(0);
+                    ((JButton) ((JPanel) header.getComponent(3)).getComponent(2)).doClick();
+                } finally {
+                    dialog.dispose();
+                }
+            }
+        });
+        Properties saved = new Properties();
+        try (var reader = Files.newBufferedReader(profile)) {
+            saved.load(reader);
+        }
+        assertEquals("DEBUG", saved.getProperty("node.level"));
+        assertEquals("DEBUG", saved.getProperty("com.zaxxer.hikari.level"));
+        assertEquals("WARN", saved.getProperty("org.jooq.level"));
     }
 
     @Test

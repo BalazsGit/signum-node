@@ -4,6 +4,7 @@ import application.module.appearance.AppearanceDefaults;
 import application.api.ModuleContext;
 import application.module.logging.GlobalLoggingApplier;
 import application.module.logging.LoggingProfileRepository;
+import application.utils.config.ModuleIds;
 import application.utils.config.ReservedNames;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ConfigurationUtils;
@@ -262,6 +263,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
 
     /** The editor row grid; held so rows can be re-rendered for search / dynamic add-key. */
     private RowTablePanel editorGrid;
+    private JLabel legacyDatabaseLoggerWarning;
     /** The add-key row's key input (created ONCE, persistent across re-renders — typed text must survive). */
     private JTextField keyInput;
     /** The add-key row's value cell: holds the text input and the level combo (one visible at a time). */
@@ -1034,13 +1036,6 @@ public class ModuleLoggingProfilePanel extends JPanel {
         for (Map.Entry<String, String> entry : defaults.entrySet()) {
             addRow(entry.getKey(), entry.getKey(), entry.getValue());
         }
-        for (String common : new String[]{"com.zaxxer.hikari", "org.jooq"}) {
-            String key = common + ".level";
-            if (!rowEditors.containsKey(key)) {
-                addRow(key, key, "WARN");
-            }
-        }
-
         // The grid is re-rendered by renderEditorRows(); the initial render happens here.
         editorGrid = new RowTablePanel(new AlignedColumnsLayout(4), 2, 0);
         editorGrid.setOpaque(false);
@@ -1073,6 +1068,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
         JPanel wrap = new JPanel(new BorderLayout());
         wrap.setOpaque(false);
         wrap.setBorder(BorderFactory.createTitledBorder("Logging Levels"));
+        if (ModuleIds.NODE.equals(moduleId)) {
+            legacyDatabaseLoggerWarning = new JLabel("<html>Legacy Hikari, jOOQ or JDBC levels in this profile "
+                    + "are ignored and preserved. Configure them under System logging.</html>");
+            legacyDatabaseLoggerWarning.setVisible(false);
+            wrap.add(legacyDatabaseLoggerWarning, BorderLayout.NORTH);
+        }
         // Match the configuration category rows' 10px content inset after
         // accounting for the titled frame's own interior inset.
         JPanel gridWrap = new JPanel(new MigLayout("insets 0 5 0 5, fillx", "[grow]", "[]8[]"));
@@ -1110,7 +1111,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
      */
     private void buildAddKeyControls() {
         // The module's suggested logging keys (see LoggingKeyCatalog) decide the key input's
-        // kind: a curated scope (system / node / database) gets an editable dropdown
+        // kind: a curated scope (system / node) gets an editable dropdown
         // of its keys (selecting one auto-fills its default value + type); a module with no
         // curated keys (e.g. a test module) keeps the plain text field and no info icons.
         keySuggestions = LoggingKeyCatalog.suggestionsForModule(provider.getModuleId());
@@ -1479,6 +1480,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private void addKeyFromRow() {
         String key = keyText();
         if (key.isEmpty() || rowEditors.containsKey(key)) {
+            return;
+        }
+        if (ModuleIds.NODE.equals(moduleId) && LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
+            JOptionPane.showMessageDialog(this, "Hikari, jOOQ and JDBC driver levels are shared across "
+                    + "profiles. Configure this key under System logging.", "System logging",
+                    JOptionPane.INFORMATION_MESSAGE);
             return;
         }
         String value = keyLevelTypeBox.isSelected()
@@ -3523,6 +3530,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
     private void loadProfileIntoEditor() {
         String name = (String) profileCombo.getSelectedItem();
         if (name == null) {
+            if (legacyDatabaseLoggerWarning != null) {
+                legacyDatabaseLoggerWarning.setVisible(false);
+            }
             return;
         }
         // The editor's source: the profile's dirty workspace state (the
@@ -3548,6 +3558,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
                     return;
                 }
             }
+        }
+        if (legacyDatabaseLoggerWarning != null) {
+            Properties saved = DEFAULT_PROFILE_ENTRY.equals(name) ? source : repo.loadProps(moduleId, name);
+            legacyDatabaseLoggerWarning.setVisible(saved != null && saved.stringPropertyNames().stream()
+                    .anyMatch(LoggingKeyCatalog::isSharedDatabaseLoggerKey));
         }
         // EVERY row gets a value: the source's value when present, otherwise
         // the built-in default — no stale value may survive from another
@@ -3925,6 +3940,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // Overwrite an existing profile (the caller's confirmation already gated
             // this); otherwise create it. saveProps is the create-or-overwrite path.
             if (repo.hasProfile(moduleId, name)) {
+                preserveLegacyDatabaseLevels(name, defaults);
                 repo.saveProps(moduleId, name, defaults);
             } else {
                 repo.create(moduleId, name, defaults);
@@ -4047,6 +4063,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // Overwrite an existing profile (the caller's confirmation already gated
             // this); otherwise create it. saveProps is the create-or-overwrite path.
             if (repo.hasProfile(moduleId, name)) {
+                preserveLegacyDatabaseLevels(name, props);
                 repo.saveProps(moduleId, name, props);
             } else {
                 repo.create(moduleId, name, props);
@@ -4067,6 +4084,7 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         try {
             Properties props = collectEditorProps();
+            preserveLegacyDatabaseLevels(name, props);
             repo.saveProps(moduleId, name, props);
             LOGGER.info("Saved profile '{}' for module '{}'", name, moduleId);
             // The editor now matches the disk: the profile is clean again.
@@ -4077,6 +4095,18 @@ public class ModuleLoggingProfilePanel extends JPanel {
         } catch (Exception e) {
             JOptionPane.showMessageDialog(this, "Failed to save profile: " + e.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void preserveLegacyDatabaseLevels(String name, Properties props) throws java.io.IOException {
+        if (!ModuleIds.NODE.equals(moduleId)) {
+            return;
+        }
+        Properties saved = repo.loadPropsStrict(moduleId, name);
+        for (String key : saved.stringPropertyNames()) {
+            if (LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
+                props.setProperty(key, saved.getProperty(key));
+            }
         }
     }
 
@@ -4280,10 +4310,10 @@ public class ModuleLoggingProfilePanel extends JPanel {
             // The editor content belongs to the renamed profile from now on:
             // drop the old key from the workspace before the file moves (the
             // switch below re-records the dirty state under the new name).
+            repo.rename(moduleId, oldName, newName);
             profileWorkspace.remove(oldName);
             dirtyProfiles.remove(oldName);
             currentProfileName = newName;
-            repo.rename(moduleId, oldName, newName);
             Properties initSnapshot = initProfileValues.remove(oldName);
             if (initSnapshot != null) {
                 initProfileValues.put(newName, initSnapshot);
@@ -4316,9 +4346,9 @@ public class ModuleLoggingProfilePanel extends JPanel {
         }
         try {
             // The deleted profile's in-memory (unsaved) state is gone with the file.
+            repo.delete(moduleId, name);
             profileWorkspace.remove(name);
             dirtyProfiles.remove(name);
-            repo.delete(moduleId, name);
             initProfileValues.remove(name);
             refreshProfileList();
             if (profileCombo.getItemCount() > 0) {

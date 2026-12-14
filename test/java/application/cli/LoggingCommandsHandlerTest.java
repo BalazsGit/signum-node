@@ -119,12 +119,26 @@ class LoggingCommandsHandlerTest {
     @Test
     @DisplayName("list with an explicit module arg works without an owner")
     void listModuleArg() throws Exception {
-        createProfile("database", "quiet");
+        createProfile("node", "quiet");
 
-        CommandResult r = new LoggingCommandsHandler("list").handle(ctx(null, List.of("database")));
+        CommandResult r = new LoggingCommandsHandler("list").handle(ctx(null, List.of("node")));
 
         assertTrue(r.ok());
         assertTrue(String.join("\n", r.out()).contains("quiet"));
+    }
+
+    @Test
+    void databaseLoggingCommandsRejectLegacyAssignmentsWithoutChangingThem() {
+        OwnerContext database = OwnerContext.of("database", "mainnet");
+        store().setAssignmentForModule("mainnet", "database", "legacy");
+        for (String action : List.of("link", "unlink", "show", "list")) {
+            CommandResult result = new LoggingCommandsHandler(action)
+                    .handle(ctx(database, "link".equals(action) ? List.of("other") : List.of()));
+            assertFalse(result.ok(), action);
+            assertTrue(result.out().get(0).contains("no longer supported"));
+        }
+        assertFalse(new LoggingCommandsHandler("list").handle(ctx(null, List.of("database"))).ok());
+        assertEquals("legacy", store().getAssignment("mainnet").get("database"));
     }
 
     @Test

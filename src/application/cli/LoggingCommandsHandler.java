@@ -3,6 +3,7 @@ package application.cli;
 import application.module.logging.LoggingAssignmentStore;
 import application.module.logging.LoggingProfileRepository;
 import application.module.logging.NodeLoggingApplier;
+import application.utils.config.ModuleIds;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +35,12 @@ public final class LoggingCommandsHandler implements CommandHandler {
     @Override
     public CommandResult handle(CommandContext ctx) {
         OwnerContext owner = ctx.owner();
+        if ((owner != null && ModuleIds.DATABASE.equals(owner.module()))
+                || ("list".equals(action) && !ctx.args().isEmpty()
+                        && ModuleIds.DATABASE.equals(ctx.args().get(0)))) {
+            return CommandResult.fail("Database logging profiles are no longer supported. "
+                    + "MariaDB server logs are available in the server console; shared library levels are in System logging.");
+        }
         switch (action) {
             case "link":
                 return link(ctx, owner);

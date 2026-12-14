@@ -17,6 +17,8 @@ import application.utils.logging.ModuleLoggingProfile;
 import application.utils.logging.ModuleLoggingProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -69,6 +71,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Tests for the core {@link ModuleLoggingProfilePanel} (headless-safe: construction and
@@ -81,6 +85,113 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  */
 @DisplayName("ModuleLoggingProfilePanel Tests")
 class ModuleLoggingProfilePanelTest {
+
+    @Test
+    void nodeEditorPreservesLegacyDatabaseLevels(@TempDir Path temp) throws Exception {
+        Path logging = temp.resolve("node").resolve("logging");
+        Files.createDirectories(logging);
+        Path profile = logging.resolve("legacy.properties");
+        Files.writeString(profile, "node.level=INFO\ncom.zaxxer.hikari.level=DEBUG\norg.jooq.level=WARN\n");
+        onEdt(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                         mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath("./conf/node/logging")).thenReturn(logging);
+                ModuleLoggingProfilePanel panel = new ModuleLoggingProfilePanel(new NodeLoggingProvider());
+                assertTrue(panel.selectProfile("legacy"));
+                assertNull(editorAfterLabel(panel, "com.zaxxer.hikari.level"));
+                assertNull(editorAfterLabel(panel, "org.jooq.level"));
+                assertTrue(findAll(panel, JLabel.class).stream().anyMatch(label -> label.isVisible()
+                        && label.getText().contains("Configure them under System logging")));
+                JComboBox<?> nodeLevel = assertInstanceOf(JComboBox.class, editorAfterLabel(panel, "node.level"));
+                nodeLevel.setSelectedItem("DEBUG");
+                findButtonByTooltip(panel, "Save<br>").doClick();
+            }
+        });
+        Properties saved = new Properties();
+        try (var reader = Files.newBufferedReader(profile)) {
+            saved.load(reader);
+        }
+        assertEquals("DEBUG", saved.getProperty("node.level"));
+        assertEquals("DEBUG", saved.getProperty("com.zaxxer.hikari.level"));
+        assertEquals("WARN", saved.getProperty("org.jooq.level"));
+    }
+
+    @Test
+    void overwritingNodeProfilePreservesHiddenDatabaseLevels(@TempDir Path temp) throws Exception {
+        Path logging = temp.resolve("node").resolve("logging");
+        Files.createDirectories(logging);
+        Path emptyTarget = logging.resolve("empty-target.properties");
+        Path copyTarget = logging.resolve("copy-target.properties");
+        Files.writeString(emptyTarget, "com.zaxxer.hikari.level=DEBUG\n");
+        Files.writeString(copyTarget, "org.jooq.level=WARN\n");
+        onEdt(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                         mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath("./conf/node/logging")).thenReturn(logging);
+                ModuleLoggingProfilePanel panel = new ModuleLoggingProfilePanel(new NodeLoggingProvider());
+                panel.createProfileFromDefaults("empty-target");
+                panel.createProfileFromCurrentState("copy-target");
+            }
+        });
+        Properties empty = new Properties();
+        Properties copy = new Properties();
+        try (var reader = Files.newBufferedReader(emptyTarget)) {
+            empty.load(reader);
+        }
+        try (var reader = Files.newBufferedReader(copyTarget)) {
+            copy.load(reader);
+        }
+        assertEquals("DEBUG", empty.getProperty("com.zaxxer.hikari.level"));
+        assertEquals("WARN", copy.getProperty("org.jooq.level"));
+    }
+
+    @Test
+    void sharedDatabaseLevelsAreEditedOnlyInSystem(@TempDir Path temp) throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display for the warning");
+        Path nodeLogging = temp.resolve("node").resolve("logging");
+        Path systemLogging = temp.resolve("system").resolve("logging");
+        onEdt(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                         mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath("./conf/node/logging"))
+                        .thenReturn(nodeLogging);
+                paths.when(() -> application.utils.io.PathUtils.resolvePath("./conf/system/logging"))
+                        .thenReturn(systemLogging);
+                ModuleLoggingProfilePanel node = new ModuleLoggingProfilePanel(new NodeLoggingProvider());
+                assertNull(editorAfterLabel(node, "com.zaxxer.hikari.level"));
+                assertNull(editorAfterLabel(node, "org.jooq.level"));
+                ((JTextField) findKeyCombo(node).getEditor().getEditorComponent())
+                        .setText("org.jooq.Constants.level");
+                java.util.concurrent.atomic.AtomicBoolean warned = new java.util.concurrent.atomic.AtomicBoolean();
+                Timer closer = new Timer(100, event -> {
+                    for (Window window : Window.getWindows()) {
+                        if (window instanceof JDialog dialog && dialog.isShowing()
+                                && "System logging".equals(dialog.getTitle())) {
+                            warned.set(true);
+                            dialog.dispose();
+                        }
+                    }
+                });
+                closer.start();
+                try {
+                    findButtonByTooltip(node, "Add key").doClick();
+                } finally {
+                    closer.stop();
+                }
+                assertTrue(warned.get());
+                assertNull(node.editorValueOf("org.jooq.Constants.level"));
+                ModuleLoggingProfilePanel system = new ModuleLoggingProfilePanel(
+                        new application.module.logging.SystemLoggingProvider());
+                assertNotNull(editorAfterLabel(system, "com.zaxxer.hikari.level"));
+                assertNotNull(editorAfterLabel(system, "org.jooq.level"));
+                ((JTextField) findKeyCombo(system).getEditor().getEditorComponent())
+                        .setText("org.jooq.Constants.level");
+                findKeyValueInput(system).setText("DEBUG");
+                findButtonByTooltip(system, "Add key").doClick();
+                assertNotNull(system.editorValueOf("org.jooq.Constants.level"));
+            }
+        });
+    }
 
     private static void onEdt(Runnable action) {
         try {
@@ -965,8 +1076,11 @@ class ModuleLoggingProfilePanelTest {
     void searchAboveLoggerLevelsFrame() {
         ModuleLoggingProfilePanel panel = newPanel();
         onEdt(() -> {
+            findAddKeyInput(panel).setText("test.extra.level");
+            findKeyValueInput(panel).setText("WARN");
+            findButtonByTooltip(panel, "Add key").doClick();
             panel.enableSearch();
-            panel.setSize(900, 280);
+            panel.setSize(900, 220);
             layoutRecursively(panel);
         });
         Container titled = findTitledContainer(panel, "Logging Levels");
@@ -1061,11 +1175,6 @@ class ModuleLoggingProfilePanelTest {
         onEdt(userRemove::doClick);
         assertNull(panel.editorValueOf(userKey), "the removed row is gone from the editor");
         assertFalse(allLabels(panel).contains(userKey), "the removed row is not rendered");
-
-        // The common-logger template rows are removable as well.
-        JButton commonRemove = findButtonByTooltip(panel, "Remove key 'com.zaxxer.hikari.level'");
-        assertNotNull(commonRemove, "the common-logger template row carries its trash icon");
-        assertTrue(commonRemove.isEnabled(), "a common-logger template row is removable");
 
         // The provider's default rows are built-in: disabled trash icon.
         JButton builtInRemove = findButtonByTooltip(panel, "Built-in row");
@@ -1316,11 +1425,13 @@ class ModuleLoggingProfilePanelTest {
                         }
                     }
                     line += " valInRight=" + (pt(panel, valueInput).x + valueInput.getWidth());
-                    for (java.awt.Component child : trashes[0].getComponents()) {
-                        if (child instanceof JComboBox<?>) {
-                            line += " comboRight=" + (pt(panel, (java.awt.Component) child).x
-                                    + ((java.awt.Component) child).getWidth());
-                            break;
+                    if (trashes.length > 0) {
+                        for (java.awt.Component child : trashes[0].getComponents()) {
+                            if (child instanceof JComboBox<?>) {
+                                line += " comboRight=" + (pt(panel, (java.awt.Component) child).x
+                                        + ((java.awt.Component) child).getWidth());
+                                break;
+                            }
                         }
                     }
                     // scroll bar state (the scroll pane lives INSIDE the panel)
@@ -1720,37 +1831,34 @@ class ModuleLoggingProfilePanelTest {
         List<SearchMatchPanel> searches = findAll(panel, SearchMatchPanel.class);
         assertFalse(searches.isEmpty(), "the search box is present after enableSearch");
 
-        // The level rows are CLASSIC (non-editable) combos; "warn" occurs only
-        // in the selected value ("WARN") of the common-logger template rows.
-        JComponent hikariEditor = editorAfterLabel(panel, "com.zaxxer.hikari.level");
-        JComboBox<?> hikariCombo = assertInstanceOf(JComboBox.class, hikariEditor, "the hikari row is a combo");
-        assertFalse(hikariCombo.isEditable(), "the level rows are classic (non-editable) combos");
-        assertEquals("WARN", String.valueOf(hikariCombo.getSelectedItem()),
-                "the template row's default level is WARNING");
+        JComponent levelEditor = editorAfterLabel(panel, "test.level");
+        JComboBox<?> levelCombo = assertInstanceOf(JComboBox.class, levelEditor, "the level row is a combo");
+        assertFalse(levelCombo.isEditable(), "the level rows are classic (non-editable) combos");
+        assertEquals("INFO", String.valueOf(levelCombo.getSelectedItem()));
 
         // A non-editable combo has no text component a document highlight
         // could live in — the band is painted by a swapped-in
         // ComboSearchHighlightRenderer.
         final ListCellRenderer<?>[] originalRef = new ListCellRenderer<?>[1];
-        onEdt(() -> originalRef[0] = hikariCombo.getRenderer());
+        onEdt(() -> originalRef[0] = levelCombo.getRenderer());
         assertNotNull(originalRef[0], "the level combo has an original renderer");
 
-        onEdt(() -> searches.get(0).setSearchText("warn"));
+        onEdt(() -> searches.get(0).setSearchText("info"));
         final boolean[] bandedRef = new boolean[1];
         onEdt(() -> {
             ComboSearchHighlightRenderer bandRenderer =
-                    assertInstanceOf(ComboSearchHighlightRenderer.class, hikariCombo.getRenderer(),
+                    assertInstanceOf(ComboSearchHighlightRenderer.class, levelCombo.getRenderer(),
                             "the search swaps the non-editable combo's renderer for the band-painting one");
-            // Resolve the band in the selected value's cell: "WARN"ing.
+            // Resolve the band in the selected value's cell.
             java.awt.Component cell = bandRenderer.getListCellRendererComponent(
-                    new JList<>(new String[]{"WARN"}), "WARN", 0, false, false);
+                    new JList<>(new String[]{"INFO"}), "INFO", 0, false, false);
             bandedRef[0] = cell instanceof SearchMatchLabel label && label.hasHighlight();
         });
         assertTrue(bandedRef[0], "the matched occurrence in the selected value carries the search band");
 
         // Clearing the search restores the original renderer (the band is gone).
         onEdt(() -> searches.get(0).setSearchText(""));
-        assertSame(originalRef[0], hikariCombo.getRenderer(),
+        assertSame(originalRef[0], levelCombo.getRenderer(),
                 "the band renderer is swapped back to the original when the search clears");
     }
 

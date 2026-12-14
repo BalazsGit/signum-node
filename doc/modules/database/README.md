@@ -12,10 +12,7 @@ Step 1: System base defaults
 Step 2: Database profile defaults
        classpath:/conf/database/profiles/profile-default.properties
 
-Step 3: Database logging defaults
-       classpath:/conf/database/logging/logging-default.properties
-
-Step 4: User override (empty at init)
+Step 3: User override (empty at init)
        conf/database/database.properties    ← runtime file, created if missing
 ```
 
@@ -24,7 +21,11 @@ Step 4: User override (empty at init)
 | Resource (JAR) | Runtime Override | Purpose |
 |---|---|---|
 | `/conf/database/profiles/profile-default.properties` | `conf/database/database.properties` | DB backend config |
-| `/conf/database/logging/logging-default.properties` | - | Database logging levels |
+
+Database profiles do not have a separate application logging profile. HikariCP,
+jOOQ and JDBC driver levels are configured in System logging. The MariaDB profile
+console displays the server's own output; server logging is configured by MariaDB.
+Legacy database logging profile files and assignments are retained but ignored.
 
 ## Database Profiles
 

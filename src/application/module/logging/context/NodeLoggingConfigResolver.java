@@ -344,7 +344,7 @@ public final class NodeLoggingConfigResolver {
             return false;
         }
         if (className.equals("database")) {
-            return false; // ProfileLogger scope, not a Log4j2 class logger.
+            return false; // Ignore the retired database profile level.
         }
         return !className.startsWith("java.util.logging.");
     }

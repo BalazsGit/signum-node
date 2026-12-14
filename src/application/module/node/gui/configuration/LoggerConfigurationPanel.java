@@ -63,7 +63,7 @@ public class LoggerConfigurationPanel extends JPanel {
     private static final String[] LOG_LEVELS = { "ERROR", "WARN", "INFO", "DEBUG", "TRACE", "OFF" };
     private static final String[] COMMON_LOGGERS = {
             "brs", "node.http", "node.peer", "node.db", "node.crypto", "node.util",
-            "org.eclipse.jetty", "javax.servlet", "com.zaxxer.hikari", "org.jooq", "sun.rmi"
+            "org.eclipse.jetty", "javax.servlet", "sun.rmi"
     };
 
     private final Runnable restartAction;
@@ -350,16 +350,6 @@ public class LoggerConfigurationPanel extends JPanel {
         JComboBox<String> servletLevelCombo = new JComboBox<>(LOG_LEVELS);
         servletLevelCombo.setSelectedItem(props.getProperty("javax.servlet.level", defaultServletLevel));
         addProperty(mainContentPanel, "Servlet Level", "javax.servlet.level", servletLevelCombo, defaultServletLevel);
-
-        String defaultHikariLevel = "WARNING";
-        JComboBox<String> hikariLevelCombo = new JComboBox<>(LOG_LEVELS);
-        hikariLevelCombo.setSelectedItem(props.getProperty("com.zaxxer.hikari.level", defaultHikariLevel));
-        addProperty(mainContentPanel, "Hikari Level", "com.zaxxer.hikari.level", hikariLevelCombo, defaultHikariLevel);
-
-        String defaultJooqLevel = "OFF";
-        JComboBox<String> jooqLevelCombo = new JComboBox<>(LOG_LEVELS);
-        jooqLevelCombo.setSelectedItem(props.getProperty("org.jooq.Constants.level", defaultJooqLevel));
-        addProperty(mainContentPanel, "JOOQ Level", "org.jooq.Constants.level", jooqLevelCombo, defaultJooqLevel);
 
         String defaultRmiLevel = "INFO";
         JComboBox<String> rmiLevelCombo = new JComboBox<>(LOG_LEVELS);
@@ -699,7 +689,8 @@ public class LoggerConfigurationPanel extends JPanel {
                         // Include all .level properties currently in the saved reference
                         // to ensure that those removed from the UI are also removed from the file.
                         for (String key : props.stringPropertyNames()) {
-                            if (key.endsWith(".level")) {
+                            if (key.endsWith(".level")
+                                    && !application.utils.logging.LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
                                 managedKeys.add(key);
                             }
                         }
@@ -1263,7 +1254,8 @@ public class LoggerConfigurationPanel extends JPanel {
         // Identify dynamic loggers (anything .level not in static list)
         java.util.Set<String> foundDynamic = new java.util.LinkedHashSet<>();
         for (String key : loadedProps.stringPropertyNames()) {
-            if (key.endsWith(".level") && !staticLoggerKeys.contains(key) && !key.startsWith("java.util.logging.")) {
+            if (key.endsWith(".level") && !staticLoggerKeys.contains(key) && !key.startsWith("java.util.logging.")
+                    && !application.utils.logging.LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
                 foundDynamic.add(key);
             }
         }
@@ -1530,6 +1522,12 @@ public class LoggerConfigurationPanel extends JPanel {
                 return;
 
             String key = className.trim() + ".level";
+            if (application.utils.logging.LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
+                JOptionPane.showMessageDialog(this, "Hikari, jOOQ and JDBC driver levels are shared across "
+                        + "profiles. Configure this key under System logging.", "System logging",
+                        JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
             if (dynamicLoggerKeys.contains(key) || staticLoggerKeys.contains(key)) {
                 JOptionPane.showMessageDialog(this, "Logger configuration for '" + className + "' already exists.",
                         "Info", JOptionPane.INFORMATION_MESSAGE);
@@ -1687,10 +1685,18 @@ public class LoggerConfigurationPanel extends JPanel {
                 Set<String> managedKeys = new HashSet<>(staticLoggerKeys);
                 managedKeys.addAll(propertyComponents.keySet());
                 for (String k : props.stringPropertyNames()) {
-                    if (k.endsWith(".level"))
+                    if (k.endsWith(".level")
+                            && !application.utils.logging.LoggingKeyCatalog.isSharedDatabaseLoggerKey(k))
                         managedKeys.add(k);
                 }
-                ConfigurationUtils.savePropertiesPreservingFormat(propertiesFile, props, managedKeys);
+                Properties updates = new Properties();
+                updates.putAll(props);
+                for (String key : updates.stringPropertyNames()) {
+                    if (application.utils.logging.LoggingKeyCatalog.isSharedDatabaseLoggerKey(key)) {
+                        updates.remove(key);
+                    }
+                }
+                ConfigurationUtils.savePropertiesPreservingFormat(propertiesFile, updates, managedKeys);
                 updateColor(combo, propertyKey, defaultValue);
                 updateDirtyStatus();
             } catch (IOException ex) {
@@ -1823,11 +1829,9 @@ public class LoggerConfigurationPanel extends JPanel {
                         + "<li><b>File:</b> Messages are saved to the log file defined in 'Log File Pattern'.</li>"
                         + "</ul>");
         helpTexts.put("sun.rmi.level", "Level for RMI (Remote Method Invocation) system logs.");
-        helpTexts.put("com.zaxxer.hikari.level", "Level for the HikariCP database connection pool logs.");
         helpTexts.put("org.eclipse.jetty.level", "Level for the internal Jetty web server logs.");
         helpTexts.put("node.db.store.DerivedTableManager.level",
                 "Level for internal database derived table maintenance logs.");
-        helpTexts.put("org.jooq.Constants.level", "Level for the JOOQ database abstraction library.");
         helpTexts.put("javax.servlet.level", "Level for internal Java Servlet API logs.");
 
         helpTexts.put("java.util.logging.ConsoleHandler.level",

@@ -72,6 +72,9 @@ public final class NodeLoggingApplier {
         if (nodeProfile == null || nodeProfile.isBlank() || moduleId == null || moduleId.isBlank()) {
             return;
         }
+        if (ModuleIds.DATABASE.equals(moduleId)) {
+            throw new IllegalArgumentException("Database logging profiles are no longer supported.");
+        }
         // P2.4: the node module is applied through the ISOLATED node LoggerContext
         // (resolve L0/L1/L2 → generated file → same-context reconfigure +
         // GUI-bridge re-attach) — no longer through the legacy bus-minLevel
@@ -169,7 +172,8 @@ public final class NodeLoggingApplier {
     /**
      * Maps a JUL level name (case-insensitive) to the unified {@link LogLevel}.
      * <p>
-     * {@code ALL}/{@code FINEST} → {@code TRACE}; {@code FINER}/{@code FINE} → {@code DEBUG};
+     * {@code ALL}/{@code FINEST}/{@code TRACE} → {@code TRACE};
+     * {@code FINER}/{@code FINE}/{@code DEBUG} → {@code DEBUG};
      * {@code CONFIG}/{@code INFO} → {@code INFO}; {@code WARNING} → {@code WARN};
      * {@code SEVERE} → {@code ERROR}; {@code OFF} → {@code OFF}. Unrecognised values map to
      * {@code INFO} (the safe default).
@@ -178,16 +182,18 @@ public final class NodeLoggingApplier {
      * @param name the JUL level name
      * @return the mapped {@link LogLevel}
      */
-    static LogLevel parseLogLevel(String name) {
+    public static LogLevel parseLogLevel(String name) {
         if (name == null) {
             return LogLevel.INFO;
         }
         switch (name.trim().toUpperCase()) {
             case "ALL":
             case "FINEST":
+            case "TRACE":
                 return LogLevel.TRACE;
             case "FINER":
             case "FINE":
+            case "DEBUG":
                 return LogLevel.DEBUG;
             case "CONFIG":
             case "INFO":

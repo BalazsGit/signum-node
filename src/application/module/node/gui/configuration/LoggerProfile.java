@@ -42,12 +42,9 @@ public class LoggerProfile {
         properties.setProperty("node.level", "INFO");
         properties.setProperty("org.eclipse.jetty.level", "OFF");
         properties.setProperty("javax.servlet.level", "OFF");
-        properties.setProperty("com.zaxxer.hikari.level", "WARN");
-        properties.setProperty("com.zaxxer.hikari.HikariConfig.level", "INFO");
         properties.setProperty("sun.rmi.level", "INFO");
         properties.setProperty("javax.management.level", "INFO");
         properties.setProperty("node.db.store.DerivedTableManager.level", "OFF");
-        properties.setProperty("org.jooq.Constants.level", "OFF");
         properties.setProperty("node.gui.consoleLogSize", "100000");
     }
 

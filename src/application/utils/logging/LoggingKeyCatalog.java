@@ -19,8 +19,7 @@ import java.util.Map;
  * = the JVM-global context (global root level, system console buffer, shared libraries and
  * application classes that use static global loggers); <b>Node</b> = this node's own context
  * ({@code node.*} and the Signum motor classes logging via a per-node
- * {@code NodeLoggers.forClass(...)} logger); <b>Database</b> = events emitted through a
- * database profile's scoped logger. The catalog is a
+ * {@code NodeLoggers.forClass(...)} logger). The catalog is a
  * read-only reference (it never writes to disk nor changes a module's L0 defaults); adding a key
  * stays the user's explicit "Add key" action.
  * </p>
@@ -28,6 +27,19 @@ import java.util.Map;
  * @see ModuleLoggingProfile
  */
 public final class LoggingKeyCatalog {
+
+    private static final List<String> SHARED_DATABASE_LOGGERS = List.of(
+            "com.zaxxer.hikari", "org.jooq", "org.mariadb.jdbc", "org.sqlite", "org.postgresql");
+
+    /** Whether a level belongs to a JVM-global database library logger. */
+    public static boolean isSharedDatabaseLoggerKey(String key) {
+        if (key == null || !key.endsWith(".level")) {
+            return false;
+        }
+        String logger = key.substring(0, key.length() - ".level".length());
+        return SHARED_DATABASE_LOGGERS.stream()
+                .anyMatch(prefix -> logger.equals(prefix) || logger.startsWith(prefix + "."));
+    }
 
     /**
      * A suggested logging key.
@@ -285,8 +297,6 @@ public final class LoggingKeyCatalog {
                 "The number of rolled (gzipped) log files to keep before the oldest is deleted.");
         NODE_CLASS_SUGGESTIONS.forEach(suggestion -> catalog.put(suggestion.key(), suggestion));
 
-        add(catalog, "database.level", "INFO",
-                "The minimum level for events emitted through a database profile's own logger.");
         return Collections.unmodifiableMap(catalog);
     }
 
@@ -340,7 +350,6 @@ public final class LoggingKeyCatalog {
                 "node.fileLog.max"));
         NODE_CLASS_SUGGESTIONS.forEach(suggestion -> nodeKeys.add(suggestion.key()));
         moduleKeys.put(ModuleIds.NODE, nodeKeys);
-        moduleKeys.put(ModuleIds.DATABASE, List.of("database.level"));
         Map<String, List<String>> unmodifiable = new LinkedHashMap<>();
         moduleKeys.forEach((moduleId, keys) -> unmodifiable.put(moduleId, List.copyOf(keys)));
         return Collections.unmodifiableMap(unmodifiable);

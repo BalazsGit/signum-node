@@ -1,7 +1,6 @@
 package application.utils.config;
 
 import application.module.browser.BrowserModule;
-import application.module.database.logging.DatabaseLoggingProfile;
 import application.module.database.DatabaseModule;
 import application.module.node.NodeModule;
 import application.module.node.logging.NodeLoggingProfile;
@@ -42,12 +41,6 @@ class ConfigPathsConsistencyTest {
         @DisplayName("NodeLoggingProfile.MODULE_ID equals ModuleIds.NODE")
         void nodeLoggingProfileModuleId_usesSsot() {
             assertEquals(ModuleIds.NODE, NodeLoggingProfile.MODULE_ID);
-        }
-
-        @Test
-        @DisplayName("DatabaseLoggingProfile.MODULE_ID equals ModuleIds.DATABASE")
-        void databaseLoggingProfileModuleId_usesSsot() {
-            assertEquals(ModuleIds.DATABASE, DatabaseLoggingProfile.MODULE_ID);
         }
 
         @Test
