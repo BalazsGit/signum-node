@@ -3,10 +3,11 @@ package application.module.node.gui.wizard;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.wizard.steps.DatabaseInstallationStep;
-import application.module.node.gui.wizard.steps.MariaDBConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBDatabasesStep;
 import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
 import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
+import application.module.node.gui.wizard.steps.MariaDBUsersStep;
 import application.module.node.profile.ProfileNameSuggester;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,7 +58,7 @@ public class MariaDBProfileWizardController implements WizardNavigation {
     private final Supplier<Set<String>> takenNames;
     private int currentIndex = 0;
 
-    /** The canonical wizard chain (name + download & install + initialize + connection + summary). */
+    /** The canonical wizard chain from profile name through summary. */
     public MariaDBProfileWizardController() {
         this(defaultSteps());
     }
@@ -105,7 +106,12 @@ public class MariaDBProfileWizardController implements WizardNavigation {
                 installation,
                 // The initialization (my.ini) is its own step, right after the download.
                 new MariaDBInitializationStep(installation::createInitializationPanel, installation::ownsInitializationPanel),
-                new MariaDBConnectionStep(),
+                // D3–D4: create the databases (admin test + provisioning, the node
+                // database is the first row).
+                new MariaDBDatabasesStep(),
+                // D5: create the users + per-database grants (the node account is
+                // the first row, ALL PRIVILEGES on the node database).
+                new MariaDBUsersStep(),
                 new MariaDBSummaryStep());
     }
 

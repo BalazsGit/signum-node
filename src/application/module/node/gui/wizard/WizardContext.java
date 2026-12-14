@@ -3,8 +3,10 @@ package application.module.node.gui.wizard;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.node.profile.Network;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -321,5 +323,150 @@ public class WizardContext {
     /** @return an unmodifiable view of the database profiles created this session (AD-03). */
     public Set<String> getSessionDbProfilesCreated() {
         return Collections.unmodifiableSet(sessionDbProfilesCreated);
+    }
+
+    // ------------------------------------------------------------------
+    // MariaDB provisioning drafts (the wizard's Databases / Users steps, D7)
+    // ------------------------------------------------------------------
+
+    /**
+     * A draft database entry of the Databases step: the name (validated on
+     * creation) and the optional description shown in the GUI.
+     *
+     * @param name        the database name (the GUI validates it against
+     *                    {@code MariadbSqlIdentifiers})
+     * @param description the optional free-text note (nullable)
+     */
+    public record DatabaseDraft(String name, String description) {
+    }
+
+    /**
+     * A draft grant entry of the Users step: which database (or {@code *} for
+     * the global grant) the user gets, and the permission tokens
+     * ({@code ALL} or a comma list such as {@code SELECT, INSERT}).
+     *
+     * @param database    the database name, or {@code *} for the global grant
+     * @param permissions the permission tokens (never blank for an active row)
+     */
+    public record GrantDraft(String database, String permissions) {
+    }
+
+    /**
+     * A draft user entry of the Users step: the account
+     * ({@code name@host}), its password (blank = unchanged / none) and its
+     * grants.
+     *
+     * @param name      the user name
+     * @param host      the host part ({@code localhost} by default)
+     * @param password  the account password (blank when the user keeps its
+     *                  existing password or has none)
+     * @param grants    the grant rows (defensively copied, never null)
+     */
+    public record UserDraft(String name, String host, String password, List<GrantDraft> grants) {
+
+        public UserDraft {
+            grants = List.copyOf(grants);
+        }
+    }
+
+    private final List<DatabaseDraft> databasesDraft = new ArrayList<>();
+    private final List<UserDraft> usersDraft = new ArrayList<>();
+    private String adminUsername;
+    private String adminPassword;
+    private String primaryDatabase;
+    private String primaryUser;
+    private String primaryUserHost;
+
+    /**
+     * @return a copy of the current database drafts (the caller may modify the
+     *         returned list without affecting the context)
+     */
+    public List<DatabaseDraft> getDatabasesDraft() {
+        return new ArrayList<>(databasesDraft);
+    }
+
+    /**
+     * Replaces the database drafts (null-safe; a defensive copy is kept).
+     *
+     * @param drafts the new draft list, or {@code null} to clear
+     */
+    public void setDatabasesDraft(List<DatabaseDraft> drafts) {
+        databasesDraft.clear();
+        if (drafts != null) {
+            databasesDraft.addAll(drafts);
+        }
+    }
+
+    /**
+     * @return a copy of the current user drafts (the caller may modify the
+     *         returned list without affecting the context)
+     */
+    public List<UserDraft> getUsersDraft() {
+        return new ArrayList<>(usersDraft);
+    }
+
+    /**
+     * Replaces the user drafts (null-safe; a defensive copy is kept).
+     *
+     * @param drafts the new draft list, or {@code null} to clear
+     */
+    public void setUsersDraft(List<UserDraft> drafts) {
+        usersDraft.clear();
+        if (drafts != null) {
+            usersDraft.addAll(drafts);
+        }
+    }
+
+    /** The admin user name of the "Admin access" section (nullable until set). */
+    public String getAdminUsername() {
+        return adminUsername;
+    }
+
+    /** @param adminUsername the admin user name (null clears) */
+    public void setAdminUsername(String adminUsername) {
+        this.adminUsername = adminUsername;
+    }
+
+    /**
+     * The admin password (nullable until set). Carried in the in-memory
+     * context only; the GUI never displays it.
+     */
+    public String getAdminPassword() {
+        return adminPassword;
+    }
+
+    /** @param adminPassword the admin password (null clears) */
+    public void setAdminPassword(String adminPassword) {
+        this.adminPassword = adminPassword;
+    }
+
+    /** The name of the primary (default) database, recorded at finish (D7). */
+    public String getPrimaryDatabase() {
+        return primaryDatabase;
+    }
+
+    /** @param primaryDatabase the primary database name (null clears) */
+    public void setPrimaryDatabase(String primaryDatabase) {
+        this.primaryDatabase = primaryDatabase;
+    }
+
+    /** The name of the primary (default) user, recorded at finish (D7). */
+    public String getPrimaryUser() {
+        return primaryUser;
+    }
+
+    /** @param primaryUser the primary user name (null clears) */
+    public void setPrimaryUser(String primaryUser) {
+        this.primaryUser = primaryUser;
+    }
+
+    /** The host part of the selected MariaDB account, or null for older contexts. */
+    public String getPrimaryUserHost() {
+        return primaryUserHost;
+    }
+
+    /** @param primaryUserHost the host part of the selected MariaDB account */
+    public void setPrimaryUserHost(String primaryUserHost) {
+        this.primaryUserHost = primaryUserHost;
     }
 }

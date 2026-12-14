@@ -196,7 +196,7 @@ public class ServerDatabaseProfileWizard extends JDialog {
         }
         String db = databaseForUrl(url);
         String user = rawUser.trim();
-        String pass = rawPassword == null ? "" : rawPassword.trim();
+        String pass = rawPassword == null ? "" : rawPassword;
         try {
             writeServerProfileJson(engine, name, url, db, user, pass);
         } catch (IOException ex) {

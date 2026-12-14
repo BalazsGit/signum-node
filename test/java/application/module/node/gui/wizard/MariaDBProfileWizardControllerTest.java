@@ -2,10 +2,11 @@ package application.module.node.gui.wizard;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.node.gui.wizard.steps.DatabaseInstallationStep;
-import application.module.node.gui.wizard.steps.MariaDBConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBDatabasesStep;
 import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
 import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
+import application.module.node.gui.wizard.steps.MariaDBUsersStep;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -61,20 +62,22 @@ class MariaDBProfileWizardControllerTest {
     }
 
     @Test
-    @DisplayName("default wizard chain has the canonical steps (name first, download + initialize + connection + summary)")
+    @DisplayName("default wizard chain goes from users directly to summary")
     void defaultStepChain() {
         List<WizardStep> steps = MariaDBProfileWizardController.defaultSteps();
-        assertEquals(5, steps.size());
+        assertEquals(6, steps.size());
         assertEquals("mariadb-profile-name", steps.get(0).getId());
         assertEquals("database-installation", steps.get(1).getId());
         assertEquals("mariadb-initialization", steps.get(2).getId());
-        assertEquals("mariadb-connection", steps.get(3).getId());
-        assertEquals("mariadb-summary", steps.get(4).getId());
+        assertEquals("mariadb-databases", steps.get(3).getId());
+        assertEquals("mariadb-users", steps.get(4).getId());
+        assertEquals("mariadb-summary", steps.get(5).getId());
         assertTrue(steps.get(0) instanceof MariaDBProfileNameStep);
         assertTrue(steps.get(1) instanceof DatabaseInstallationStep);
         assertTrue(steps.get(2) instanceof MariaDBInitializationStep);
-        assertTrue(steps.get(3) instanceof MariaDBConnectionStep);
-        assertTrue(steps.get(4) instanceof MariaDBSummaryStep);
+        assertTrue(steps.get(3) instanceof MariaDBDatabasesStep);
+        assertTrue(steps.get(4) instanceof MariaDBUsersStep);
+        assertTrue(steps.get(5) instanceof MariaDBSummaryStep);
     }
 
     @Test

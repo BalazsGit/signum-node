@@ -1,6 +1,8 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
+import application.module.node.gui.wizard.MariaDbProfileChoiceDialog;
+import application.module.node.gui.wizard.MariaDBProfileWizard;
 import application.module.node.gui.wizard.ServerDatabaseProfileWizard;
 import application.module.node.gui.wizard.SqliteDatabaseProfileWizard;
 import application.module.node.gui.wizard.WizardContext;
@@ -207,7 +209,10 @@ public class DatabaseSelectionStep implements WizardStep {
 
     /**
      * The default profile-wizard launcher (SSOT): the SQLite database-profile wizard
-     * (G1) for SQLite, the server database-profile wizard (G2) for the server engines,
+     * (G1) for SQLite, the MariaDB profile wizard for MariaDB (D1 — an explicit
+     * "install &amp; manage a local instance" vs "connect to an existing server"
+     * choice first, via {@link MariaDbProfileChoiceDialog}), the server
+     * database-profile wizard (G2) for the remaining server engines,
      * prefilled with the suggested profile name ({@code null}/blank: no prefill).
      * Public so the node configuration's DB.Url row (a different package) reuses the
      * exact same engine → wizard mapping.
@@ -215,6 +220,15 @@ public class DatabaseSelectionStep implements WizardStep {
     public static String defaultProfileWizardLauncher(DatabaseEngine engine, String suggestedProfileName) {
         if (engine == DatabaseEngine.SQLITE) {
             return SqliteDatabaseProfileWizard.show(null, suggestedProfileName);
+        }
+        if (engine == DatabaseEngine.MARIADB) {
+            MariaDbProfileChoiceDialog.Choice choice = MariaDbProfileChoiceDialog.show(null);
+            if (choice == null) {
+                return null; // cancelled at the choice
+            }
+            return choice == MariaDbProfileChoiceDialog.Choice.INSTALL_LOCAL
+                    ? MariaDBProfileWizard.show(null, suggestedProfileName)
+                    : ServerDatabaseProfileWizard.show(null, engine, suggestedProfileName);
         }
         return ServerDatabaseProfileWizard.show(null, engine, suggestedProfileName);
     }

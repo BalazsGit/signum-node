@@ -100,16 +100,19 @@ public class LoggingSelectionStep implements WizardStep {
     private boolean rebuilding = false;
 
     // ── Injectable SSOT hooks (headless-safe: tests stub the file I/O) ──────
-    private Supplier<List<String>> profileNames = LoggingSelectionStep::defaultProfileNames;
-    private Supplier<String> profileCreator = () -> NodeLoggingProfileCreator.createProfileFromName(panel);
+    private Supplier<List<String>> profileNames;
+    private Supplier<String> profileCreator;
     /**
      * The opener of the logging-profile configuration surface (injectable — the
      * headless tests stub the modal dialog; the production SSOT is
      * {@link LoggingProfileConfigDialog#show}).
      */
-    private BiConsumer<Component, String> profileConfigOpener = LoggingProfileConfigDialog::show;
+    private BiConsumer<Component, String> profileConfigOpener;
 
     public LoggingSelectionStep() {
+        this.profileNames = this::defaultProfileNames;
+        this.profileCreator = () -> NodeLoggingProfileCreator.createProfileFromName(panel);
+        this.profileConfigOpener = LoggingProfileConfigDialog::show;
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
         content.setOpaque(false);
         content.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
@@ -119,8 +122,7 @@ public class LoggingSelectionStep implements WizardStep {
         heading.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(heading);
 
-        javax.swing.JEditorPane intro = WizardTexts.responsiveInfo(
-                "Choose the logging profile this node will use.");
+        javax.swing.JEditorPane intro = WizardTexts.responsiveInfo("Choose the logging profile this node will use.");
         intro.setAlignmentX(0f);
         intro.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(intro);
@@ -226,11 +228,11 @@ public class LoggingSelectionStep implements WizardStep {
     // Default SSOT hooks (production)
     // ------------------------------------------------------------------
 
-    private static List<String> defaultProfileNames() {
+    private List<String> defaultProfileNames() {
         try {
             return new LoggingProfileRepository().listProfiles(ModuleIds.NODE);
         } catch (Exception e) {
-            return List.of();
+            throw new IllegalStateException("Could not load logging profiles.", e);
         }
     }
 
@@ -397,7 +399,7 @@ public class LoggingSelectionStep implements WizardStep {
     // ------------------------------------------------------------------
 
     void setProfileNames(Supplier<List<String>> supplier) {
-        this.profileNames = supplier != null ? supplier : LoggingSelectionStep::defaultProfileNames;
+        this.profileNames = supplier != null ? supplier : this::defaultProfileNames;
     }
 
     void setProfileCreator(Supplier<String> creator) {

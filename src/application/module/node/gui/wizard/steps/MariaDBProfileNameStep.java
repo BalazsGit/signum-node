@@ -252,6 +252,32 @@ public class MariaDBProfileNameStep implements WizardStep {
         return nameField.getText().trim();
     }
 
+    /**
+     * Prefills the name field with the given custom name: selects the
+     * "Custom name" option, sets the text and refreshes the live validation.
+     * Programmatic — the radio / document listeners are guarded against
+     * spurious change events.
+     *
+     * @param name the profile name to prefill (non-null, non-blank)
+     * @throws IllegalArgumentException when {@code name} is null or blank
+     */
+    public void prefillName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("The prefilled name must not be blank");
+        }
+        programmaticChange = true;
+        try {
+            customRadio.setSelected(true);
+            suggestedRadio.setSelected(false);
+            nameField.setText(name.trim());
+            nameField.setEnabled(true);
+        } finally {
+            programmaticChange = false;
+        }
+        updateStatus();
+        fireChange();
+    }
+
     @Override
     public String getId() {
         return "mariadb-profile-name";

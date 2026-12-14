@@ -2071,6 +2071,38 @@ public class NodeConfigurationPanel extends JPanel {
     }
 
     /**
+     * The engine-specific lead of the DB.Url row's "+" button tooltip (D1):
+     * MariaDB offers its own full installer wizard (install + databases +
+     * users), SQLite a plain file-profile wizard, the remaining server
+     * engines the generic server-profile wizard.
+     */
+    private static String createProfileTooltipLead(DatabaseConfigurationPanel.DatabaseEngine engine) {
+        if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
+            return "Create a local MariaDB profile (install, databases, users)";
+        }
+        if (engine == DatabaseConfigurationPanel.DatabaseEngine.SQLITE) {
+            return "Create a SQLite database profile";
+        }
+        return "Create a new database profile" + (engine == null ? "" : " for " + engine.getDisplayName());
+    }
+
+    /**
+     * The DB profile-wizard launcher (SSOT:
+     * {@link DatabaseSelectionStep#defaultProfileWizardLauncher}); package-private
+     * so the GUI regression tests can substitute a headless implementation
+     * (the same injectability the install wizard's connection step has).
+     */
+    private DatabaseSelectionStep.DatabaseProfileWizardLauncher dbProfileWizardLauncher =
+            DatabaseSelectionStep::defaultProfileWizardLauncher;
+
+    /** @param launcher the substitute launcher (null restores the production SSOT). */
+    void setDbProfileWizardLauncher(DatabaseSelectionStep.DatabaseProfileWizardLauncher launcher) {
+        this.dbProfileWizardLauncher = launcher != null
+                ? launcher
+                : DatabaseSelectionStep::defaultProfileWizardLauncher;
+    }
+
+    /**
      * The DB.Url row's discreet "+": creates a new database profile for the
      * engine the editor currently shows (SSOT mapping:
      * {@link DatabaseSelectionStep#defaultProfileWizardLauncher} — the same
@@ -2092,10 +2124,12 @@ public class NodeConfigurationPanel extends JPanel {
                 : ProfileNameSuggester.baseName(false, null, false, 0);
         String created;
         try {
-            created = DatabaseSelectionStep.defaultProfileWizardLauncher(engine, suggested);
+            created = dbProfileWizardLauncher.create(engine, suggested);
         } catch (RuntimeException e) {
             nodeContextLogger().warn("The database profile wizard failed", e);
             return;
+        } finally {
+            jdbc.refreshProfiles();
         }
         if (created == null || created.trim().isEmpty()) {
             return; // cancelled
@@ -2103,7 +2137,6 @@ public class NodeConfigurationPanel extends JPanel {
         // Re-discover the profiles (the new one exists on disk now), select the
         // created profile, then enable the link mode (the link-change callback
         // persists the assignment and syncs the "Linked Database Profile" box).
-        jdbc.refreshProfiles();
         JComponent combo = jdbc.getProfileComboComponent();
         if (combo instanceof JComboBox<?> select) {
             select.setSelectedItem(created.trim());
@@ -4485,12 +4518,17 @@ public class NodeConfigurationPanel extends JPanel {
         // (non-editable) dropdown over existing profiles, so this button is the only
         // way to create one from the DB.Url row — and links it (prefilled with this
         // node profile's name).
-        JButton createDbProfileBtn = new JButton();
+        JButton createDbProfileBtn = new JButton() {
+            /** Engine-specific tooltip (D1): MariaDB offers its own installer wizard. */
+            @Override
+            public String getToolTipText() {
+                return ConfigurationUtils.profileTooltip(
+                        createProfileTooltipLead(jdbcPanel.getEngine())
+                                + " with the database-profile wizard (prefilled with this node "
+                                + "profile's name), and use it as this node's database.");
+            }
+        };
         createDbProfileBtn.setFocusable(false);
-        createDbProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Create a new database profile for this engine with the database-profile "
-                        + "wizard (prefilled with this node profile's name), and use it as "
-                        + "this node's database."));
         ConfigurationUtils.styleNewProfileButton(createDbProfileBtn);
         createDbProfileBtn.addActionListener(e -> onCreateDbProfileClick(jdbcPanel));
         wrapper.add(createDbProfileBtn);
@@ -5589,6 +5627,9 @@ public class NodeConfigurationPanel extends JPanel {
         if (row != null && row.label != null) {
             boolean isDirty = !value.equals(savedNorm);
             row.label.setText(isDirty ? row.labelText + " *" : row.labelText);
+            // Multi-item row: the label is "saved" only when every item matches; otherwise unsaved.
+            String appliedNorm = normalizeListValue(applied, ";");
+            row.label.setForeground(presentationStatus(valueStatus(false, value, savedNorm, appliedNorm)).color());
         }
 
         // The ordered (profile-order) saved / applied item lists back the

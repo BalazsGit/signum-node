@@ -501,13 +501,14 @@ public class DatabaseConnectionStep implements WizardStep {
             created = profileWizardLauncher.create(engine, suggested);
         } catch (RuntimeException e) {
             return; // a wizard failure is non-fatal — the user stays and can retry
+        } finally {
+            jdbcPanel.refreshProfiles();
         }
         if (created == null || created.trim().isEmpty()) {
             return; // cancelled
         }
         // Re-discover the profiles (the new one exists on disk now), select the
         // created profile in the editor, then enable the link mode.
-        jdbcPanel.refreshProfiles();
         JComponent profile = jdbcPanel.getProfileComboComponent();
         if (profile instanceof JComboBox<?> combo) {
             combo.setSelectedItem(created.trim());

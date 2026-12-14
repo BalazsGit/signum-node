@@ -3,12 +3,12 @@ package application.module.node.gui.wizard;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.database.gui.MariaDBLegacyProfilePanel;
 import application.module.database.utils.DatabaseConfigurationUtils;
-import application.module.node.gui.configuration.JdbcConfigurationPanel;
 import application.module.node.gui.wizard.steps.DatabaseInstallationStep;
-import application.module.node.gui.wizard.steps.MariaDBConnectionStep;
+import application.module.node.gui.wizard.steps.MariaDBDatabasesStep;
 import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
 import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
+import application.module.node.gui.wizard.steps.MariaDBUsersStep;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.clearInvocations;
@@ -82,6 +83,24 @@ class MariaDBProfileWizardStepsTest {
         assertEquals("mariadb_02", field.getText(),
                 "the suggested name must be visible in the input field after binding");
         assertFalse(field.isEnabled(), "the field is read-only while the suggested option is selected");
+    }
+
+    @Test
+    @DisplayName("name step: prefillName selects the custom option, sets the text and mirrors it into the context (D1)")
+    void nameStepPrefill() {
+        MariaDBProfileNameStep step = new MariaDBProfileNameStep(
+                () -> new HashSet<>(Set.of("mariadb", "mariadb_01")));
+        WizardContext ctx = new WizardContext();
+        step.bindContext(ctx);
+        step.prefillName("  my-node-db  ");
+        assertTrue(step.isCustomName(), "the prefill must switch to the custom option");
+        javax.swing.JTextField field = nameField(step);
+        assertEquals("my-node-db", field.getText(), "the prefilled text is trimmed");
+        assertTrue(field.isEnabled(), "the custom name is editable");
+        assertEquals("my-node-db", ctx.getName(), "the choice is mirrored into the shared context");
+        assertNull(step.validate(ctx), "a valid prefilled name must pass validation");
+
+        assertThrows(IllegalArgumentException.class, () -> step.prefillName("  "));
     }
 
     private static javax.swing.JTextField portField(MariaDBLegacyProfilePanel panel) {
@@ -156,61 +175,22 @@ class MariaDBProfileWizardStepsTest {
     }
 
     @Test
-    @DisplayName("connection step: defaults are the MariaDB server defaults (manual mode, engine locked)")
-    void connectionStepDefaults() {
-        MariaDBConnectionStep step = new MariaDBConnectionStep();
-        JdbcConfigurationPanel panel = step.getJdbcPanel();
-        String url = panel.getJdbcUrl();
-        assertTrue(url.startsWith("jdbc:mariadb://"), "the URL must be a MariaDB URL: " + url);
-        assertEquals("signum", panel.getUsername());
-        assertEquals("", panel.getPassword());
-        // the engine combo is locked (the profile engine is fixed by this wizard)
-        JComponent combo = panel.getEngineComboComponent();
-        if (combo instanceof JComboBox<?> box) {
-            assertFalse(box.isEnabled(), "the engine combo must be locked");
-        }
-        // the default setup validates (the name is supplied separately by the name step)
+    @DisplayName("summary step: onExit composes the node connection (url + user + password) from the drafts")
+    void summaryCollectsNodeConnection() {
+        MariaDBSummaryStep step = new MariaDBSummaryStep();
         WizardContext ctx = new WizardContext();
         ctx.setName("wiz");
-        assertNull(step.validate(ctx), "the default connection must be valid");
-    }
-
-    @Test
-    @DisplayName("connection step: onExit collects url + user + password into the context")
-    void connectionStepCollects() {
-        MariaDBConnectionStep step = new MariaDBConnectionStep();
-        WizardContext ctx = new WizardContext();
+        ctx.setDatabasesDraft(List.of(
+                new WizardContext.DatabaseDraft("signum", "Node database"),
+                new WizardContext.DatabaseDraft("audit", "Audit logs")));
+        ctx.setUsersDraft(List.of(
+                new WizardContext.UserDraft("node_signum", "localhost", "secret123",
+                        List.of(new WizardContext.GrantDraft("signum", "ALL")))));
+        step.onEnter(ctx);
         step.onExit(ctx);
-        assertNotNull(ctx.getDbJdbcUrl(), "the composed URL must be collected");
-        assertTrue(ctx.getDbJdbcUrl().startsWith("jdbc:mariadb://"));
-        assertEquals("signum", ctx.getDbUser());
-        assertEquals("", ctx.getDbPassword());
-    }
-
-    @Test
-    void connectionEditsFollowTheirProfile() {
-        MariaDBConnectionStep step = new MariaDBConnectionStep();
-        WizardContext context = new WizardContext();
-        step.bindContext(context);
-        context.setName("first");
-        step.onEnter(context);
-        step.getJdbcPanel().loadManual("jdbc:mariadb://localhost:3311/first", "firstuser", "secret");
-        context.setName("second");
-        step.onEnter(context);
-        assertEquals("jdbc:mariadb://localhost:3306/signum", step.getJdbcPanel().getJdbcUrl());
-        assertEquals("signum", step.getJdbcPanel().getUsername());
-        context.setName("first");
-        step.onEnter(context);
-        assertEquals("jdbc:mariadb://localhost:3311/first", step.getJdbcPanel().getJdbcUrl());
-        assertEquals("firstuser", step.getJdbcPanel().getUsername());
-        ((JTextField) step.getJdbcPanel().getPortField()).setText("invalid");
-        findButton(step.getPanel(), "Test connection").doClick();
-        javax.swing.JEditorPane testStatus = findEditor(step.getPanel(), "No valid host/port");
-        assertNotNull(testStatus);
-        context.setName("second");
-        step.onEnter(context);
-        assertFalse(testStatus.getText().contains("No valid host/port"),
-                "connection test results must not carry over to another profile");
+        assertEquals("jdbc:mariadb://localhost:3306/signum", ctx.getDbJdbcUrl());
+        assertEquals("node_signum", ctx.getDbUser());
+        assertEquals("secret123", ctx.getDbPassword());
     }
 
     @Test
@@ -243,8 +223,16 @@ class MariaDBProfileWizardStepsTest {
                     MariaDBInitializationStep initialize = new MariaDBInitializationStep(
                             download::createInitializationPanel, download::ownsInitializationPanel);
                     MariaDBProfileWizardController controller = new MariaDBProfileWizardController(
-                            List.of(name, download, initialize, new MariaDBConnectionStep(), new MariaDBSummaryStep()),
+                            List.of(name, download, initialize, new MariaDBDatabasesStep(),
+                                    new MariaDBUsersStep(), new MariaDBSummaryStep()),
                             () -> new HashSet<>(DatabaseConfigurationUtils.getProfileNames(null, "MariaDB")));
+                    // Seed the drafts so the databases/users steps validate and the
+                    // summary composes the expected node connection (signum/signum).
+                    controller.getContext().setDatabasesDraft(List.of(
+                            new WizardContext.DatabaseDraft("signum", "Node database")));
+                    controller.getContext().setUsersDraft(List.of(
+                            new WizardContext.UserDraft("signum", "localhost", "",
+                                    List.of(new WizardContext.GrantDraft("signum", "ALL")))));
                     Path target = databaseDir.resolve("MariaDB").resolve("mariadb");
                     assertNull(controller.next());
                     assertFalse(Files.exists(target));
@@ -274,6 +262,7 @@ class MariaDBProfileWizardStepsTest {
                     installer.getProfile().setStep2Completed(true);
                     assertNull(controller.next());
                     assertNull(controller.next());
+                    assertNull(controller.next());
                     assertNull(controller.finish());
                     assertEquals("mariadb", MariaDBProfileWizard.createProfile(controller.getContext()));
                     assertTrue(new application.module.database.profile.MariadbProfile("mariadb").isStep1Completed());
@@ -287,23 +276,30 @@ class MariaDBProfileWizardStepsTest {
     }
 
     @Test
-    @DisplayName("summary step: renders the final context; validate catches a missing connection")
+    @DisplayName("summary step: renders the final context; validate catches a missing node account")
     void summaryStepRenders() {
         MariaDBSummaryStep step = new MariaDBSummaryStep();
         WizardContext incomplete = new WizardContext();
         incomplete.setName("alpha");
-        assertNotNull(step.validate(incomplete), "a missing connection must be caught");
+        incomplete.setDatabasesDraft(List.of(new WizardContext.DatabaseDraft("signum", "Node")));
+        assertNotNull(step.validate(incomplete), "a missing node account must be caught");
 
         WizardContext complete = new WizardContext();
         complete.setName("alpha");
-        complete.setDbJdbcUrl("jdbc:mariadb://localhost:3306/signum");
-        complete.setDbUser("signum");
+        complete.setDatabasesDraft(List.of(new WizardContext.DatabaseDraft("signum", "Node database")));
+        complete.setUsersDraft(List.of(new WizardContext.UserDraft("signum", "localhost", "pw",
+                List.of(new WizardContext.GrantDraft("signum", "ALL")))));
         step.onEnter(complete);
+        String rendered = MariaDBSummaryStep.render(complete);
+        assertTrue(rendered.contains("signum"), "the node database must be listed");
+        assertTrue(rendered.contains("signum@localhost"), "the node account must be listed");
+        assertTrue(!rendered.contains("pw"), "the password must be masked, never rendered");
+        assertTrue(rendered.contains("Node connection: jdbc:mariadb://localhost:3306/signum"), rendered);
         assertNull(step.validate(complete), "a complete context must pass");
     }
 
     @Test
-    @DisplayName("full real-step walk: name → download → initialize → connection → summary → finish")
+    @DisplayName("full real-step walk: name → download → initialize → databases → users → summary → finish")
     void fullWalkWithRealSteps() {
         // This walk isolates navigation; initialization validation is tested separately.
         DatabaseInstallationStep download =
@@ -320,10 +316,16 @@ class MariaDBProfileWizardStepsTest {
                         new MariaDBProfileNameStep(() -> Set.of()),
                         download,
                         init,
-                        new MariaDBConnectionStep(),
+                        new MariaDBDatabasesStep(),
+                        new MariaDBUsersStep(),
                         new MariaDBSummaryStep()),
                 () -> Set.of());
         WizardContext ctx = c.getContext();
+        // Seed the drafts so the databases/users steps validate and the summary
+        // composes the expected node connection (mariadb/signum).
+        ctx.setDatabasesDraft(List.of(new WizardContext.DatabaseDraft("mariadb", "Node database")));
+        ctx.setUsersDraft(List.of(new WizardContext.UserDraft("signum", "localhost", "",
+                List.of(new WizardContext.GrantDraft("mariadb", "ALL")))));
 
         assertEquals("mariadb", ctx.getName(), "the suggested name must be live from the start");
         assertEquals("mariadb-profile-name", c.currentStep().getId());
@@ -334,16 +336,20 @@ class MariaDBProfileWizardStepsTest {
         assertNull(c.next(), "download → initialize");
         assertEquals("mariadb-initialization", c.currentStep().getId());
 
-        assertNull(c.next(), "initialize → connection");
-        assertEquals("mariadb-connection", c.currentStep().getId());
+        assertNull(c.next(), "initialize → databases");
+        assertEquals("mariadb-databases", c.currentStep().getId());
 
-        assertNull(c.next(), "connection → summary");
+        assertNull(c.next(), "databases → users");
+        assertEquals("mariadb-users", c.currentStep().getId());
+
+        assertNull(c.next(), "users → summary");
         assertEquals("mariadb-summary", c.currentStep().getId());
         assertTrue(c.isLastStep());
 
         assertNull(c.finish(), "finish must complete the wizard");
         assertEquals("mariadb", ctx.getName());
-        assertNotNull(ctx.getDbJdbcUrl(), "the connection must be collected at finish");
+        assertNotNull(ctx.getDbJdbcUrl(), "the connection must be composed at finish");
+        assertEquals("jdbc:mariadb://localhost:3306/mariadb", ctx.getDbJdbcUrl());
         assertEquals("signum", ctx.getDbUser());
         assertFalse(ctx.isDbInstallSkipped(), "the MariaDB download step is not skipped in this wizard");
         assertEquals(DatabaseEngine.MARIADB, ctx.getEngine());
@@ -484,36 +490,6 @@ class MariaDBProfileWizardStepsTest {
             }
             if (component instanceof Container child) {
                 JLabel found = findLabel(child, text);
-                if (found != null) {
-                    return found;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static javax.swing.JButton findButton(Container root, String text) {
-        for (Component component : root.getComponents()) {
-            if (component instanceof javax.swing.JButton button && text.equals(button.getText())) {
-                return button;
-            }
-            if (component instanceof Container child) {
-                javax.swing.JButton found = findButton(child, text);
-                if (found != null) {
-                    return found;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static javax.swing.JEditorPane findEditor(Container root, String text) {
-        for (Component component : root.getComponents()) {
-            if (component instanceof javax.swing.JEditorPane editor && editor.getText().contains(text)) {
-                return editor;
-            }
-            if (component instanceof Container child) {
-                javax.swing.JEditorPane found = findEditor(child, text);
                 if (found != null) {
                     return found;
                 }

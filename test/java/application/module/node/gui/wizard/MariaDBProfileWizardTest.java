@@ -1,6 +1,8 @@
 package application.module.node.gui.wizard;
 
 import application.module.database.utils.DatabaseConfigurationUtils;
+import application.module.logging.LoggingAssignmentStore;
+import application.utils.config.ModuleIds;
 import application.utils.io.PathUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -132,14 +134,44 @@ class MariaDBProfileWizardTest {
     }
 
     @Test
-    @DisplayName("the dialog constructs with 5 steps and the live suggested name in the title (on the EDT)")
+    void finishPreservesLegacyLoggingMetadataAndPassword(@TempDir Path root) throws Exception {
+        Path databaseDir = root.resolve("database");
+        Path conf = root.resolve("conf");
+        String name = "logging-isolation-test";
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(databaseDir);
+            paths.when(() -> PathUtils.resolvePath("./conf")).thenReturn(conf);
+            LoggingAssignmentStore nodeAssignments = new LoggingAssignmentStore();
+            nodeAssignments.setAssignmentForModule(name, ModuleIds.NODE, "node-settings");
+            Path nodeMetadata = conf.resolve("node").resolve("profiles.json");
+            String nodeBefore = Files.readString(nodeMetadata);
+            Path metadata = databaseDir.resolve("MariaDB").resolve(name).resolve("profile.json");
+            Files.createDirectories(metadata.getParent());
+            Files.writeString(metadata, "{\"step1Completed\":true,\"installedVersion\":\"11.4\","
+                    + "\"loggingProfile\":\"legacy-missing\"}");
+            WizardContext ctx = new WizardContext();
+            ctx.setName(name);
+            ctx.setDbJdbcUrl(MARIADB_URL);
+            ctx.setDbUser("appuser");
+            ctx.setDbPassword(" secret ");
+            assertEquals(name, MariaDBProfileWizard.createProfile(ctx));
+            assertEquals("legacy-missing", JsonParser.parseString(Files.readString(metadata))
+                    .getAsJsonObject().get("loggingProfile").getAsString());
+            assertEquals(nodeBefore, Files.readString(nodeMetadata));
+            assertEquals(" secret ", DatabaseConfigurationUtils.loadProfile(null, "MariaDB", name)
+                    .databases.get(0).users.get(0).password);
+        }
+    }
+
+    @Test
+    @DisplayName("the dialog constructs with 6 steps and the live suggested name in the title (on the EDT)")
     void dialogConstructsWithDefaults() throws Exception {
         final MariaDBProfileWizard[] holder = new MariaDBProfileWizard[1];
         try {
             SwingUtilities.invokeAndWait(() -> holder[0] = new MariaDBProfileWizard(null, null));
             MariaDBProfileWizard dialog = holder[0];
             assertNotNull(dialog);
-            assertEquals(5, dialog.getNavigation().getSteps().size());
+            assertEquals(6, dialog.getNavigation().getSteps().size());
             assertTrue(dialog.getTitle().startsWith("Create MariaDB Profile"),
                     "the title must carry the wizard base: " + dialog.getTitle());
             assertTrue(dialog.getTitle().contains("mariadb"),

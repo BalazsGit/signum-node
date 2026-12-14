@@ -145,6 +145,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
     private final JLabel engineLabel, profileLabel, pathLabel, dbLabel;
     private final JLabel hostLabel, portLabel, suffixLabel, userLabel, passLabel;
     private final JLabel validationLabel;
+    private JLabel previewLabel;
 
     // --- Slot overlays (one visual row, two implementations) ---
     private final JPanel dbSlot;      // "FILE" = dbCombo, "TEXT" = databaseField
@@ -154,6 +155,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
     private boolean linked = false;
     private boolean twoStateMode;
     private int programmaticDepth = 0;
+    private boolean refreshingProfiles;
     private String originalUrl = "";
     private String originalUsername = "";
     private String originalPassword = "";
@@ -313,7 +315,8 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         addRow(userLabel, userSlot);
         addRow(passLabel, passField);
         // Keep the text and optional scrollbar at their full preferred height.
-        JPanel previewRow = scrollablePreview(label(rowLabel("JDBC URL")), previewField);
+        previewLabel = label(rowLabel("JDBC URL"));
+        JPanel previewRow = scrollablePreview(previewLabel, previewField);
         markRowStart(previewRow);
         add(previewRow, "span 2, w 0::, h pref!, growx, wrap");
 
@@ -321,6 +324,12 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         installStateRenderers();
         refreshSqlitePathOptions();
         applyModeVisibility();
+        addHierarchyListener(e -> {
+            if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) != 0
+                    && isShowing() && getEngine() == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
+                refreshProfiles();
+            }
+        });
     }
 
     private static JLabel label(String text) {
@@ -701,6 +710,9 @@ public class JdbcConfigurationPanel extends RowTablePanel {
 
     /** Refreshes the preview text and notifies the host of an effective change. */
     private void fireChange() {
+        if (refreshingProfiles) {
+            return;
+        }
         updatePreviewText();
         if (onChange != null) {
             onChange.run();
@@ -1382,11 +1394,52 @@ public class JdbcConfigurationPanel extends RowTablePanel {
 
     /** Re-scans the database profiles of the current engine into the select. */
     public void refreshProfiles() {
-        refreshProfileList();
-        refreshSqlitePathOptions();
-        refreshInstanceList();
-        applyModeVisibility();
-        updatePreviewText();
+        JdbcState previous = getState();
+        String selectedProfile = getProfileName();
+        DbUser selectedUser = (DbUser) userCombo.getSelectedItem();
+        refreshingProfiles = true;
+        try {
+            refreshProfileList();
+            if (!selectedProfile.isEmpty() && !comboContains(profileCombo, selectedProfile)) {
+                programmaticDepth++;
+                try {
+                    profileCombo.setSelectedIndex(-1);
+                } finally {
+                    programmaticDepth--;
+                }
+            }
+            refreshSqlitePathOptions();
+            if (linked) {
+                refreshInstanceList();
+                if (selectedProfile.equals(getProfileName())) {
+                    programmaticDepth++;
+                    try {
+                        selectInstanceUser(previous.url(), previous.username());
+                        if (selectedUser != null) {
+                            for (int i = 0; i < userCombo.getItemCount(); i++) {
+                                DbUser candidate = userCombo.getItemAt(i);
+                                if (java.util.Objects.equals(selectedUser.username, candidate.username)
+                                        && java.util.Objects.equals(selectedUser.host, candidate.host)) {
+                                    userCombo.setSelectedItem(candidate);
+                                    break;
+                                }
+                            }
+                        }
+                        syncPasswordFromUser();
+                    } finally {
+                        programmaticDepth--;
+                    }
+                }
+            }
+            applyModeVisibility();
+        } finally {
+            refreshingProfiles = false;
+        }
+        if (!previous.equals(getState())) {
+            fireChange();
+        } else {
+            updatePreviewText();
+        }
     }
 
     private void refreshProfileList() {
@@ -1678,7 +1731,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
      * (applied and saved rows carry none).
      */
     public void refreshColors() {
-        paint(previewField, null,
+        paint(previewField, previewLabel,
                 statusOfValue(getJdbcUrl(), appliedState.url(), savedState.url()));
 
         if (linked) {

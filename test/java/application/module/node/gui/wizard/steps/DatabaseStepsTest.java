@@ -728,6 +728,43 @@ class DatabaseStepsTest {
     }
 
     @Test
+    void cancelledMariaDbInstallerRefreshesProfileChoices() throws Exception {
+        Path partial = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
+                .resolve("MariaDB").resolve("wizard-cancelled-" + java.util.UUID.randomUUID());
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                DatabaseConnectionStep step = new DatabaseConnectionStep();
+                WizardContext ctx = new WizardContext();
+                ctx.setEngine(DatabaseEngine.MARIADB);
+                step.bindContext(ctx);
+                step.onEnter(ctx);
+                JdbcConfigurationPanel db = jdbcPanel(step);
+                db.loadManual("jdbc:mariadb://localhost:3306/test", "admin", "password");
+                JdbcConfigurationPanel.JdbcState before = db.getState();
+                step.setProfileWizardLauncher((engine, name) -> {
+                    try {
+                        java.nio.file.Files.createDirectory(partial);
+                    } catch (java.io.IOException e) {
+                        throw new IllegalStateException(e);
+                    }
+                    return null;
+                });
+                findCreateProfileButton(step.getPanel()).doClick();
+                javax.swing.JComboBox<?> profiles = (javax.swing.JComboBox<?>) db.getProfileComboComponent();
+                boolean found = false;
+                for (int i = 0; i < profiles.getItemCount(); i++) {
+                    found |= partial.getFileName().toString().equals(profiles.getItemAt(i));
+                }
+                assertTrue(found);
+                assertEquals(before, db.getState());
+                assertTrue(ctx.getSessionDbProfilesCreated().isEmpty());
+            });
+        } finally {
+            java.nio.file.Files.deleteIfExists(partial);
+        }
+    }
+
+    @Test
     @DisplayName("connection step onExit (server): collects host/port/user/password/dbName from the unified editor")
     void connectionOnExit() {
         DatabaseConnectionStep step = new DatabaseConnectionStep();

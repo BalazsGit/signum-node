@@ -12,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JFrame;
+import javax.swing.JPanel;
+import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
@@ -25,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.mockito.MockedStatic;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -32,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Unit tests of {@link JdbcConfigurationPanel} — the unified, mode-aware
@@ -102,6 +108,86 @@ class JdbcConfigurationPanelTest {
     private static JdbcConfigurationPanel buildPanel(Runnable onChange,
             List<JdbcConfigurationPanel.JdbcState> changes) {
         return new JdbcConfigurationPanel("./conf", onChange, (panel, state) -> changes.add(state));
+    }
+
+    @Test
+    void mariaDbRefreshOnTabSwitchPreservesSelectionAndRemovesDeletedProfiles() throws Exception {
+        onEdt(() -> {
+            List<String> profiles = new ArrayList<>(List.of("chosen", "other"));
+            DatabaseConfigurationUtils.DbProfile profile = new DatabaseConfigurationUtils.DbProfile();
+            DatabaseConfigurationUtils.DbInstance first = new DatabaseConfigurationUtils.DbInstance();
+            first.name = "first";
+            first.url = "jdbc:mariadb://localhost:3306/first";
+            DatabaseConfigurationUtils.DbInstance second = new DatabaseConfigurationUtils.DbInstance();
+            second.name = "second";
+            second.url = "jdbc:mariadb://localhost:3306/second";
+            for (String username : List.of("alice", "bob")) {
+                DatabaseConfigurationUtils.DbUser user = new DatabaseConfigurationUtils.DbUser();
+                user.username = username;
+                user.password = username + "-password";
+                user.host = "localhost";
+                second.users.add(user);
+            }
+            DatabaseConfigurationUtils.DbUser remote = new DatabaseConfigurationUtils.DbUser();
+            remote.username = "bob";
+            remote.host = "remote.example";
+            remote.password = "remote-password";
+            second.users.add(remote);
+            profile.databases.add(first);
+            profile.databases.add(second);
+            try (MockedStatic<DatabaseConfigurationUtils> utils =
+                    mockStatic(DatabaseConfigurationUtils.class, CALLS_REAL_METHODS)) {
+                utils.when(() -> DatabaseConfigurationUtils.getProfileNames("./conf", "MariaDB"))
+                        .thenAnswer(invocation -> new ArrayList<>(profiles));
+                utils.when(() -> DatabaseConfigurationUtils.loadProfile("./conf", "MariaDB", "chosen"))
+                        .thenReturn(profile);
+                JdbcConfigurationPanel panel = buildPanel(linkChanges);
+                panel.loadInitial("MariaDB:chosen", second.url, "bob", "bob-password");
+                JComboBox<?> users = java.util.Arrays.stream(panel.getUserEditComponent().getParent().getComponents())
+                        .filter(JComboBox.class::isInstance).map(JComboBox.class::cast).findFirst().orElseThrow();
+                users.setSelectedIndex(2);
+                JdbcConfigurationPanel.JdbcState expected = panel.getState();
+                JFrame frame = new JFrame();
+                try {
+                    JTabbedPane tabs = new JTabbedPane();
+                    tabs.addTab("Database", panel);
+                    tabs.addTab("Other", new JPanel());
+                    frame.setContentPane(tabs);
+                    frame.setSize(500, 400);
+                    frame.setVisible(true);
+                    profiles.add("new-profile");
+                    tabs.setSelectedIndex(1);
+                    tabs.setSelectedIndex(0);
+                    JComboBox<?> combo = (JComboBox<?>) panel.getProfileComboComponent();
+                    assertEquals(3, combo.getItemCount());
+                    assertEquals(expected, panel.getState(), "refresh must retain the selected database and user");
+                    assertEquals("remote.example", ((DatabaseConfigurationUtils.DbUser) users.getSelectedItem()).host);
+                    assertEquals("remote-password", new String(((javax.swing.JPasswordField)
+                            panel.getPassField()).getPassword()));
+
+                    profiles.remove("chosen");
+                    tabs.setSelectedIndex(1);
+                    tabs.setSelectedIndex(0);
+                    assertEquals(2, combo.getItemCount());
+                    assertEquals("", panel.getProfileName(), "a deleted selection must not switch to another profile");
+                } finally {
+                    frame.dispose();
+                }
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void refreshingMariaDbProfilesPreservesManualCredentials() throws Exception {
+        onEdt(() -> {
+            JdbcConfigurationPanel panel = buildPanel(linkChanges);
+            panel.loadManual(MARIADB_URL, "manual-user", "manual-password");
+            JdbcConfigurationPanel.JdbcState before = panel.getState();
+            panel.refreshProfiles();
+            assertEquals(before, panel.getState());
+            return null;
+        });
     }
 
     @Test
