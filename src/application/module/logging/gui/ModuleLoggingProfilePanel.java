@@ -905,9 +905,8 @@ public class ModuleLoggingProfilePanel extends JPanel {
         profileCombo.setFont(style == Font.PLAIN ? baseFont : baseFont.deriveFont(style));
         Color foreground = isAppliedProfile(selected)
                 ? GuiColors.getApplied()
-                : (selected.equals(currentProfileName)
-                        ? GuiColors.getSelected()
-                        : UIManager.getColor("ComboBox.foreground"));
+                : ConfigurationUtils.selectedComboColor(profileCombo, selected,
+                        UIManager.getColor("ComboBox.foreground"), false);
         profileCombo.setForeground(foreground != null ? foreground : GuiColors.getUnsaved());
     }
 
@@ -998,13 +997,11 @@ public class ModuleLoggingProfilePanel extends JPanel {
                 // while the item is highlighted in the open dropdown (only the
                 // background follows the selection state).
                 setForeground(GuiColors.getApplied());
-            } else if (name != null && name.equals(currentProfileName)) {
-                // The profile loaded into the editor is selected, not saved-state.
-                setForeground(GuiColors.getSelected());
             } else {
                 Color listForeground = UIManager.getColor("List.foreground");
-                setForeground(isSelected ? list.getSelectionForeground()
-                        : (listForeground != null ? listForeground : GuiColors.getUnsaved()));
+                Color base = isSelected ? list.getSelectionForeground()
+                        : (listForeground != null ? listForeground : GuiColors.getUnsaved());
+                setForeground(ConfigurationUtils.selectedComboColor(profileCombo, name, base, false));
             }
             setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             return this;
@@ -4565,10 +4562,12 @@ public class ModuleLoggingProfilePanel extends JPanel {
                     "The profile currently applied to the running module."));
             HelpDialog.addRowGap(tab);
         }
-        JLabel selectedSquare = new JLabel("\u25A0");
-        selectedSquare.setForeground(GuiColors.getSelected());
-        tab.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "The profile loaded into the editor."));
+        if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR) {
+            JLabel selectedSquare = new JLabel("\u25A0");
+            selectedSquare.setForeground(GuiColors.getSelected());
+            tab.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                    "The profile loaded into the editor."));
+        }
 
         HelpDialog.addSubsection(tab, "Text types");
         tab.add(HelpDialog.cueRow(new JLabel("<html><i>Italic</i></html>"),

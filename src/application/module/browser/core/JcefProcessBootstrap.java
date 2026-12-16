@@ -79,10 +79,15 @@ public final class JcefProcessBootstrap {
     /**
      * Whether this process is a JCEF subprocess (its command line carries the
      * CEF {@code --type=} switch) or the original browser process.
+     * <p>
+     * Public so the {@code Launcher} can keep JCEF subprocesses off the
+     * main-process initialization path (logging, ownership, kernel) — a
+     * subprocess must only ever enter the CEF process loop.
+     * </p>
      *
      * @param args the process's main() arguments
      */
-    static boolean isSubprocess(String[] args) {
+    public static boolean isSubprocess(String[] args) {
         if (args == null) {
             return false;
         }

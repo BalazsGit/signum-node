@@ -522,7 +522,8 @@ public class AppearancePanel extends JPanel {
         boolean applied = savedProfile != null && selected.equals(savedProfile.getName());
         profileComboBox.setForeground(applied
                 ? GuiColors.getApplied()
-                : GuiColors.getSelected());
+                : ConfigurationUtils.selectedComboColor(profileComboBox, selected,
+                        UIManager.getColor("ComboBox.foreground"), false));
         // FlatLaf syncs the popup list's foreground with the combo's own foreground (the
         // closed combo's status color). Without this reset, EVERY non-applied dropdown row
         // would inherit the combo's selected/applied color.
@@ -1036,7 +1037,6 @@ public class AppearancePanel extends JPanel {
             // The profile the running app currently shows (the combo's selection;
             // switching applies it live) — the applied (green) color.
             boolean applied = name != null && savedProfile != null && name.equals(savedProfile.getName());
-            boolean selected = name != null && name.equals(profileComboBox.getSelectedItem());
             // The profile the app STARTED with (the immutable launch profile) — bold.
             boolean init = name != null && name.equals(initialProfileName);
             boolean isDefault = DEFAULT_PROFILE_NAME.equals(name);
@@ -1079,8 +1079,9 @@ public class AppearancePanel extends JPanel {
             // the combo's own (applied green) foreground and would tint EVERY row green.
             cell.setForeground(applied
                     ? GuiColors.getApplied()
-                    : (selected ? GuiColors.getSelected()
-                            : (isSelected ? list.getSelectionForeground() : UIManager.getColor("List.foreground"))));
+                    : ConfigurationUtils.selectedComboColor(profileComboBox, name,
+                            isSelected ? list.getSelectionForeground() : UIManager.getColor("List.foreground"),
+                            false));
             cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             cell.setToolTipText(assignmentTooltip(name));
             return cell;
@@ -2305,11 +2306,13 @@ public class AppearancePanel extends JPanel {
     private JPanel addProfileHelpReadingCues() {
         JPanel help = HelpDialog.tabContent();
         HelpDialog.addSubsection(help, "Color descriptions");
-        JLabel selectedSquare = new JLabel("\u25A0");
-        selectedSquare.setForeground(GuiColors.getSelected());
-        help.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "The profile selected in the editor, but not currently applied."));
-        HelpDialog.addRowGap(help);
+        if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR) {
+            JLabel selectedSquare = new JLabel("\u25A0");
+            selectedSquare.setForeground(GuiColors.getSelected());
+            help.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                    "The profile selected in the editor, but not currently applied."));
+            HelpDialog.addRowGap(help);
+        }
         JLabel appliedSquare = new JLabel("\u25A0");
         appliedSquare.setForeground(GuiColors.getApplied());
         help.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
