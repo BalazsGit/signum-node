@@ -4,10 +4,13 @@ import application.utils.config.ModuleIds;
 import application.api.Module;
 import application.api.ModuleContext;
 import application.module.database.gui.DatabaseConfigurationPanel;
+import application.module.database.gui.MariaDBLogMonitor;
 
 import javax.swing.JComponent;
 
 public class DatabaseModule implements Module {
+
+    private MariaDBLogMonitor logMonitor;
 
     @Override
     public String getId() {
@@ -30,10 +33,18 @@ public class DatabaseModule implements Module {
 
     @Override
     public void start() {
+        if (logMonitor == null) {
+            logMonitor = new MariaDBLogMonitor();
+            logMonitor.start();
+        }
     }
 
     @Override
     public void stop() {
+        if (logMonitor != null) {
+            logMonitor.close();
+            logMonitor = null;
+        }
     }
 
     @Override

@@ -3,6 +3,7 @@ package application.module.database.gui;
 import application.utils.gui.GuiColors;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.HoverScaleIcon;
+import application.utils.gui.IconFontCache;
 import application.utils.gui.SpinnerIcon;
 
 import javax.swing.BorderFactory;
@@ -11,6 +12,7 @@ import javax.swing.JButton;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
+import java.awt.Color;
 import java.awt.FlowLayout;
 
 /**
@@ -38,6 +40,10 @@ import java.awt.FlowLayout;
 public class MariaDBToolbar extends JPanel {
 
     private static final int BUTTON_GAP = 8;
+    /** Vertical inset of a toolbar icon button (NodeToolbar parity: 2 px). */
+    private static final int BUTTON_INSET_Y = 2;
+    /** Horizontal inset of a toolbar icon button (NodeToolbar parity: 6 px). */
+    private static final int BUTTON_INSET_X = 6;
 
     private final JButton startButton;
     private final JButton stopButton;
@@ -55,28 +61,46 @@ public class MariaDBToolbar extends JPanel {
         setBorder(BorderFactory.createEmptyBorder(0, 4, 0, 4));
         setOpaque(true);
 
-        float iconSize = GuiConstants.getToolBarIconSize();
-        startButton = createActionButton(DatabaseActionIcon.START.icon(iconSize),
+        startButton = createActionButton(DatabaseActionIcon.START,
                 "Start the MariaDB instance", this::start);
-        stopButton = createActionButton(DatabaseActionIcon.STOP.icon(iconSize),
+        stopButton = createActionButton(DatabaseActionIcon.STOP,
                 "Stop the MariaDB instance", this::stop);
-        restartButton = createActionButton(DatabaseActionIcon.RESTART.icon(iconSize),
+        restartButton = createActionButton(DatabaseActionIcon.RESTART,
                 "Restart the MariaDB instance", this::restart);
 
-        add(startButton);
         add(stopButton);
+        add(startButton);
         add(restartButton);
 
         updateButtonStates(MariaDBServerTasks.State.STOPPED);
     }
 
-    private JButton createActionButton(Icon icon, String tooltip, Runnable action) {
+    /**
+     * Creates an icon-only action button in the node toolbar's style
+     * ({@code NodeToolbar.createIconButton} parity): transparent — no content
+     * area fill, no background — the standard 2/6 px inset border, and the
+     * shared grow-on-hover effect ({@link HoverScaleIcon}: the glyph grows
+     * ~40% on rollover, the colour is unchanged, and no layout shift).
+     */
+    private JButton createActionButton(DatabaseActionIcon icon, String tooltip, Runnable action) {
         JButton button = new JButton();
-        button.setIcon(icon);
+        installActionIcon(button, icon, GuiConstants.getToolBarIconSize());
         button.setToolTipText(tooltip);
         button.setFocusPainted(false);
+        button.setBorder(BorderFactory.createEmptyBorder(
+                BUTTON_INSET_Y, BUTTON_INSET_X, BUTTON_INSET_Y, BUTTON_INSET_X));
+        button.setOpaque(false);
+        button.setContentAreaFilled(false);
         button.addActionListener(e -> action.run());
         return button;
+    }
+
+    /** Installs the normal + grown-hover icon pair of an action (node parity). */
+    private static void installActionIcon(JButton button, DatabaseActionIcon icon, float iconSize) {
+        Color color = icon.color();
+        HoverScaleIcon.install(button,
+                IconFontCache.buildIcon(icon.glyph(), iconSize, color),
+                IconFontCache.buildIcon(icon.glyph(), iconSize * HoverScaleIcon.DEFAULT_SCALE, color));
     }
 
     /**
@@ -139,7 +163,7 @@ public class MariaDBToolbar extends JPanel {
         switch (state) {
             case RUNNING -> {
                 stopSpinner();
-                startButton.setIcon(DatabaseActionIcon.START.icon(iconSize));
+                installActionIcon(startButton, DatabaseActionIcon.START, iconSize);
                 startButton.setEnabled(false);
                 startButton.setToolTipText("The MariaDB instance is already running");
                 stopButton.setEnabled(true);
@@ -149,7 +173,7 @@ public class MariaDBToolbar extends JPanel {
             }
             case FAILED -> {
                 stopSpinner();
-                startButton.setIcon(DatabaseActionIcon.START.icon(iconSize));
+                installActionIcon(startButton, DatabaseActionIcon.START, iconSize);
                 startButton.setEnabled(true);
                 startButton.setToolTipText("Start the MariaDB instance (last attempt failed)");
                 stopButton.setEnabled(false);
@@ -159,7 +183,7 @@ public class MariaDBToolbar extends JPanel {
             }
             case PORT_IN_USE, UNVERIFIED -> {
                 stopSpinner();
-                startButton.setIcon(DatabaseActionIcon.START.icon(iconSize));
+                installActionIcon(startButton, DatabaseActionIcon.START, iconSize);
                 String reason = state == MariaDBServerTasks.State.PORT_IN_USE
                         ? "Another MariaDB data directory is using this port"
                         : "The server identity could not be verified; check the port and administrator credentials";
@@ -182,7 +206,7 @@ public class MariaDBToolbar extends JPanel {
             }
             case READY -> {
                 stopSpinner();
-                startButton.setIcon(DatabaseActionIcon.START.icon(iconSize));
+                installActionIcon(startButton, DatabaseActionIcon.START, iconSize);
                 startButton.setEnabled(true);
                 startButton.setToolTipText("Start the MariaDB instance");
                 stopButton.setEnabled(false);
@@ -193,7 +217,7 @@ public class MariaDBToolbar extends JPanel {
             // STOPPED (and anything unknown) → Start only (nothing installed yet).
             default -> {
                 stopSpinner();
-                startButton.setIcon(DatabaseActionIcon.START.icon(iconSize));
+                installActionIcon(startButton, DatabaseActionIcon.START, iconSize);
                 startButton.setEnabled(true);
                 startButton.setToolTipText("Start the MariaDB instance");
                 stopButton.setEnabled(false);
@@ -249,23 +273,22 @@ public class MariaDBToolbar extends JPanel {
             spinnerTimer.stop();
         }
         if (spinnerHost != null) {
-            // Restore the semantic icon of the previous host button.
-            spinnerHost.setIcon(iconFor(spinnerHost));
-            spinnerHost.setRolloverIcon(null);
-            spinnerHost.setDisabledIcon(null);
+            // Restore the semantic (normal + hover) icon pair of the host button.
+            restoreActionIcon(spinnerHost);
             spinnerHost = null;
         }
     }
 
-    private Icon iconFor(JButton button) {
+    /** Restores a button's semantic icon pair (normal + grown hover), undoing the spinner. */
+    private void restoreActionIcon(JButton button) {
         float iconSize = GuiConstants.getToolBarIconSize();
         if (button == startButton) {
-            return DatabaseActionIcon.START.icon(iconSize);
+            installActionIcon(button, DatabaseActionIcon.START, iconSize);
+        } else if (button == stopButton) {
+            installActionIcon(button, DatabaseActionIcon.STOP, iconSize);
+        } else {
+            installActionIcon(button, DatabaseActionIcon.RESTART, iconSize);
         }
-        if (button == stopButton) {
-            return DatabaseActionIcon.STOP.icon(iconSize);
-        }
-        return DatabaseActionIcon.RESTART.icon(iconSize);
     }
 
     /**

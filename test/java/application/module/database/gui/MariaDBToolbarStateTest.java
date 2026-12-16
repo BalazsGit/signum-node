@@ -1,6 +1,9 @@
 package application.module.database.gui;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeAll;
+import jiconfont.icons.font_awesome.FontAwesome;
+import jiconfont.swing.IconFontSwing;
 
 import javax.swing.SwingUtilities;
 
@@ -23,6 +26,11 @@ import static application.module.database.gui.MariaDBServerTasks.State;
  * the MariaDB toolbar.
  */
 class MariaDBToolbarStateTest {
+
+    @BeforeAll
+    static void registerIconFont() {
+        IconFontSwing.register(FontAwesome.getIconFont());
+    }
 
     private static MariaDBToolbar createToolbar() throws Exception {
         final MariaDBToolbar[] holder = new MariaDBToolbar[1];
@@ -90,6 +98,18 @@ class MariaDBToolbarStateTest {
                 assertFalse(toolbar.getStopButton().isEnabled(), busy + ": Stop must be disabled");
                 assertFalse(toolbar.getRestartButton().isEnabled(), busy + ": Restart must be disabled");
             }
+        } finally {
+            toolbar.dispose();
+        }
+    }
+
+    @Test
+    void controlsFollowNodeToolbarOrder() throws Exception {
+        MariaDBToolbar toolbar = createToolbar();
+        try {
+            assertEquals(toolbar.getStopButton(), toolbar.getComponent(0));
+            assertEquals(toolbar.getStartButton(), toolbar.getComponent(1));
+            assertEquals(toolbar.getRestartButton(), toolbar.getComponent(2));
         } finally {
             toolbar.dispose();
         }

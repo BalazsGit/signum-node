@@ -371,7 +371,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         profileComboBox.setRenderer(
                 ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName, () -> activeProfileName,
-                        null, () -> initialProfileName));
+                        null, () -> initialProfileName, profileComboBox));
         profileComboBox.addActionListener(e -> {
             if (isInitialized)
                 loadProfileInternal((String) profileComboBox.getSelectedItem());

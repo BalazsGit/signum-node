@@ -318,9 +318,8 @@ class MariadbDirectGrantIntegrationTest {
                     application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
                     .thenReturn(temporary.resolve("delete-profiles"));
             MariadbProfile actual = spy(MariadbProfile.forInstallation("json-test"));
-            actual.setStep1Completed(true);
-            actual.setStep2Completed(true);
-            actual.setStep3Completed(true);
+            actual.setInstalledVersion("11.4");
+            actual.setInstanceInitialized(true);
             actual.addCreatedUser(user, "pw", "localhost",
                     List.of(new MariadbProfile.UserGrant(database, "SELECT")));
             doNothing().when(actual).ensureInstanceRunning(any());
@@ -329,8 +328,9 @@ class MariadbDirectGrantIntegrationTest {
             assertFalse(withFile.deleteUser(user, "localhost", false, null).isFailure());
             MariadbProfile reloaded = new MariadbProfile("json-test");
             assertTrue(reloaded.getCreatedUsers().isEmpty());
-            assertFalse(reloaded.isStep3Completed());
-            assertFalse(reloaded.isReady());
+            assertFalse(reloaded.hasProvisioningRecords());
+            // Installed + initialized ⇒ startable; provisioning no longer gates it (plan §5.1)
+            assertTrue(reloaded.isStartable());
             try (Connection conn = admin(); Statement stmt = conn.createStatement()) {
                 assertThrows(SQLException.class, () -> stmt.executeQuery(
                         "SHOW GRANTS FOR '" + user + "'@'localhost'"));

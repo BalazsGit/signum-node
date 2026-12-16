@@ -10,6 +10,7 @@ import com.google.gson.JsonElement;
 import application.module.database.gui.DatabaseConfigurationPanel;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.database.utils.DatabaseConfigurationUtils.ProgressListener;
+import application.module.database.utils.ProfileMetadataStore;
 import application.utils.io.PathUtils;
 
 import org.slf4j.Logger;
@@ -36,6 +37,9 @@ import java.util.stream.Collectors;
 
 public class MariadbProfile {
     private static final Logger LOG = LoggerFactory.getLogger(MariadbProfile.class);
+    private static final Object CONFIG_WRITE_LOCK = new Object();
+    private static final java.util.concurrent.ConcurrentMap<Path, Object> INITIALIZATION_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     public static class DatabaseInfo {
@@ -113,10 +117,10 @@ public class MariadbProfile {
     private String downloadedOs;
     private String downloadedArch;
     private String binaryFolderName; // Name of the root directory extracted from the ZIP archive
-    private boolean step1Completed; // Download & Install
-    private boolean step2Completed; // Initialize Database Instance
-    private boolean step3Completed; // Configure Database and Users
-    private boolean isReady; // Overall readiness
+    // Durable record of a successful database initialization (redesign plan §5.2:
+    // a persisted fact, not a wizard-step flag). It is recorded only after a
+    // successful initialization and does not prove the files are still intact.
+    private boolean instanceInitialized;
     private String adminUsername;
     private String adminPassword;
     private String appUsername;
@@ -126,6 +130,8 @@ public class MariadbProfile {
     private final List<UserInfo> createdUsers = new ArrayList<>();
     private String configFilePath;
     private boolean deferNewProfileCreation;
+    private JsonObject metadataBaseline = new JsonObject();
+    private boolean metadataBaselineValid = true;
 
     private final Map<String, String> configuration = new LinkedHashMap<>();
     private final Set<String> keysInFile = new HashSet<>();
@@ -141,6 +147,39 @@ public class MariadbProfile {
     /** Opens the installer target without creating a profile until installation succeeds. */
     public static MariadbProfile forInstallation(String profileName) {
         return new MariadbProfile(profileName, false);
+    }
+
+    /**
+     * Builds an initial view from an already-read metadata document without
+     * writing it. Parsing errors are propagated so callers cannot mistake
+     * partial data for an empty profile.
+     *
+     * @param profileName the profile directory name
+     * @param metadata the metadata snapshot
+     * @return the profile parsed from that snapshot
+     */
+    public static MariadbProfile fromMetadataSnapshot(String profileName, JsonObject metadata) {
+        if (profileName == null || profileName.isBlank() || metadata == null) {
+            throw new IllegalArgumentException("Profile name and metadata are required.");
+        }
+        MariadbProfile profile = new MariadbProfile(null, false);
+        profile.profileName = profileName;
+        profile.profileRootPath = profile.enginePath.resolve(profileName);
+        JsonObject snapshot = metadata.deepCopy();
+        profile.loadFromJson(snapshot);
+        profile.metadataBaseline = snapshot;
+        return profile;
+    }
+
+    /**
+     * Rejects operations that require metadata when the profile could not be read.
+     *
+     * @throws IOException if the metadata was unreadable or invalid on load
+     */
+    public void requireReadableMetadata() throws IOException {
+        if (!metadataBaselineValid) {
+            throw new IOException("MariaDB profile metadata could not be read. Reopen the profile.");
+        }
     }
 
     private MariadbProfile(String profileName, boolean createIfMissing) {
@@ -159,10 +198,7 @@ public class MariadbProfile {
         this.downloadedOs = null;
         this.downloadedArch = null;
         this.binaryFolderName = null;
-        this.step1Completed = false;
-        this.step2Completed = false;
-        this.step3Completed = false;
-        this.isReady = false;
+        this.instanceInitialized = false;
         this.adminUsername = "root";
         this.adminPassword = "";
         this.appUsername = null;
@@ -178,12 +214,19 @@ public class MariadbProfile {
                 try (BufferedReader reader = Files.newBufferedReader(profileJson, StandardCharsets.UTF_8)) {
                     JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
                     loadFromJson(json);
+                    metadataBaseline = json.deepCopy();
                 } catch (Exception e) {
+                    metadataBaselineValid = false;
                     LOG.warn("Could not load profile metadata from {}: {}", profileJson, e.getMessage());
-                    ensureProfileJsonExists();
                 }
             } else if (createIfMissing) {
                 ensureProfileJsonExists();
+                try {
+                    metadataBaseline = ProfileMetadataStore.read(profileJson);
+                } catch (IOException e) {
+                    metadataBaselineValid = false;
+                    LOG.warn("Could not read the initial profile metadata from {}: {}", profileJson, e.getMessage());
+                }
             } else {
                 deferNewProfileCreation = true;
             }
@@ -203,10 +246,7 @@ public class MariadbProfile {
         this.downloadedOs = getString(json, "downloadedOs", null);
         this.downloadedArch = getString(json, "downloadedArch", null);
         this.binaryFolderName = getString(json, "binaryFolderName", null);
-        this.step1Completed = getBoolean(json, "step1Completed");
-        this.step2Completed = getBoolean(json, "step2Completed");
-        this.step3Completed = getBoolean(json, "step3Completed");
-        this.isReady = getBoolean(json, "isReady");
+        this.instanceInitialized = getBoolean(json, "instanceInitialized");
         this.adminUsername = getString(json, "adminUsername", "root");
         this.adminPassword = getString(json, "adminPassword", "");
         this.appUsername = getString(json, "appUsername", null);
@@ -249,7 +289,6 @@ public class MariadbProfile {
             }
         }
 
-        ensureProfileJsonExists();
     }
 
     private static String getString(JsonObject json, String memberName, String defaultValue) {
@@ -261,39 +300,30 @@ public class MariadbProfile {
         return json.has(memberName) && !json.get(memberName).isJsonNull() && json.get(memberName).getAsBoolean();
     }
 
-    private void writeProfileJson(JsonObject json) throws IOException {
-        if (profileRootPath == null) {
-            return;
-        }
-        Files.createDirectories(profileRootPath);
-        writeFilePreservingAttributes(profileRootPath.resolve("profile.json"), GSON.toJson(json));
-    }
-
     public void ensureProfileJsonExists() {
         if (profileRootPath == null) {
             return;
         }
 
         try {
-            Path profileJson = profileRootPath.resolve("profile.json");
-            if (!Files.exists(profileJson)) {
-                writeProfileJson(toJsonObject());
-                LOG.info("Created profile metadata file for profile '{}'", profileName);
-            }
+            // A pure create-if-absent: an existing file (even a malformed one)
+            // is never rewritten or repaired by this path.
+            ProfileMetadataStore.createIfAbsent(profileRootPath.resolve("profile.json"), toJsonObject());
+            LOG.info("Created profile metadata file for profile '{}'", profileName);
+        } catch (java.nio.file.FileAlreadyExistsException e) {
+            // The file appeared concurrently — nothing to do.
         } catch (IOException e) {
             LOG.warn("Could not create profile metadata for profile '{}': {}", profileName, e.getMessage());
         }
     }
 
-    // Convert to JsonObject for saving
+    // Convert to JsonObject for saving (first-release schema: persisted facts only —
+    // step booleans and derived readiness are no longer stored; see redesign plan §5.2)
     public JsonObject toJsonObject() {
         JsonObject json = new JsonObject();
-        json.addProperty("step1Completed", step1Completed);
-        json.addProperty("step2Completed", step2Completed);
-        json.addProperty("step3Completed", step3Completed);
-        json.addProperty("isReady", isReady);
+        json.addProperty("instanceInitialized", instanceInitialized);
 
-        if (step1Completed) {
+        if (isInstalled()) {
             if (installedVersion != null)
                 json.addProperty("installedVersion", installedVersion);
             if (downloadedVersion != null)
@@ -306,10 +336,10 @@ public class MariadbProfile {
                 json.addProperty("binaryFolderName", binaryFolderName);
         }
 
-        if (step2Completed) {
+        if (instanceInitialized) {
             json.addProperty("adminUsername", getAdminUsername());
             json.addProperty("adminPassword", getAdminPassword());
-            if (configFilePath != null) // configFilePath is set after initializeInstance, which is step2
+            if (configFilePath != null) // configFilePath is set by initializeInstance (the step-2 fact)
                 json.addProperty("configFilePath", configFilePath);
         }
 
@@ -428,20 +458,39 @@ public class MariadbProfile {
         return binaryFolderName;
     }
 
-    public boolean isStep1Completed() {
-        return step1Completed;
+    /**
+     * Durable record of a successful database initialization (the persisted
+     * step-2 fact). It does not prove the data files are still intact or the
+     * server is running.
+     */
+    public boolean isInstanceInitialized() {
+        return instanceInitialized;
     }
 
-    public boolean isStep2Completed() {
-        return step2Completed;
+    /**
+     * Derived capability: the engine binaries were installed into this
+     * profile (recorded by a successful install: a version string and/or the
+     * binary folder name).
+     */
+    public boolean isInstalled() {
+        return installedVersion != null || binaryFolderName != null;
     }
 
-    public boolean isStep3Completed() {
-        return step3Completed;
+    /**
+     * Derived capability: the profile carries managed provisioning records
+     * (created databases or users) — the durable step-3 facts.
+     */
+    public boolean hasProvisioningRecords() {
+        return !createdDatabases.isEmpty() || !createdUsers.isEmpty();
     }
 
-    public boolean isReady() {
-        return isReady;
+    /**
+     * Derived capability: the server can be started (installed and
+     * initialized). Provisioning completion is deliberately not required
+     * (redesign plan §5.1: startability is not conflation with provisioning).
+     */
+    public boolean isStartable() {
+        return isInstalled() && instanceInitialized;
     }
 
     public String getPort() {
@@ -555,30 +604,13 @@ public class MariadbProfile {
         this.binaryFolderName = binaryFolderName;
     }
 
-    public void setStep1Completed(boolean step1Completed) {
-        this.step1Completed = step1Completed;
-        if (!step1Completed) {
-            this.step2Completed = false;
-            this.step3Completed = false;
-        }
-        updateReadiness();
-    }
-
-    public void setStep2Completed(boolean step2Completed) {
-        this.step2Completed = step2Completed && this.step1Completed;
-        if (!this.step2Completed) {
-            this.step3Completed = false;
-        }
-        updateReadiness();
-    }
-
-    public void setStep3Completed(boolean step3Completed) {
-        this.step3Completed = step3Completed && this.step2Completed;
-        updateReadiness();
-    }
-
-    public void setReady(boolean ready) {
-        isReady = ready;
+    /**
+     * Records a successful database initialization as the durable step-2 fact.
+     * Call only after the initialization operation has actually succeeded
+     * (partial failures must keep the prior state).
+     */
+    public void setInstanceInitialized(boolean instanceInitialized) {
+        this.instanceInitialized = instanceInitialized;
     }
 
     public void setPort(String port) {
@@ -595,6 +627,65 @@ public class MariadbProfile {
 
     public void setAdminPassword(String adminPassword) {
         this.adminPassword = adminPassword;
+    }
+
+    /** Reloads only the saved administrator credentials and their conflict baseline. */
+    public synchronized void reloadSavedAdminCredentials() throws IOException {
+        if (profileRootPath == null) throw new IOException("Profile path is unavailable.");
+        JsonObject saved = ProfileMetadataStore.read(profileRootPath.resolve("profile.json"));
+        String username;
+        String password;
+        try {
+            username = getString(saved, "adminUsername", "root");
+            password = getString(saved, "adminPassword", "");
+        } catch (IllegalStateException | UnsupportedOperationException e) {
+            throw new IOException("Invalid saved administrator credentials.", e);
+        }
+        for (String key : Set.of("adminUsername", "adminPassword")) {
+            if (saved.has(key)) metadataBaseline.add(key, saved.get(key).deepCopy());
+            else metadataBaseline.remove(key);
+        }
+        adminUsername = username;
+        adminPassword = password;
+    }
+
+    /**
+     * Adopts fields committed by another editor of this same profile without
+     * changing unrelated baselines or pending initialization settings.
+     */
+    public synchronized void acceptCommittedProvisioningMetadata(MariadbProfile source, Set<String> keys) {
+        if (source == null || !Objects.equals(profileRootPath, source.profileRootPath)) {
+            throw new IllegalArgumentException("The committed metadata belongs to another profile.");
+        }
+        if (source == this) return;
+        for (String key : keys) {
+            switch (key) {
+                case "adminUsername" -> adminUsername = source.adminUsername;
+                case "adminPassword" -> adminPassword = source.adminPassword;
+                case "createdDatabases" -> {
+                    createdDatabases.clear();
+                    for (DatabaseInfo db : source.createdDatabases) {
+                        createdDatabases.add(new DatabaseInfo(db.id, db.name, db.user, db.permissions));
+                    }
+                }
+                case "createdUsers" -> {
+                    createdUsers.clear();
+                    for (UserInfo user : source.createdUsers) {
+                        UserInfo copy = new UserInfo(user.id, user.username, user.password, user.host);
+                        for (UserGrant grant : user.grants) {
+                            copy.grants.add(new UserGrant(grant.databaseId, grant.permissions));
+                        }
+                        createdUsers.add(copy);
+                    }
+                }
+                default -> { continue; }
+            }
+            if (source.metadataBaseline.has(key)) {
+                metadataBaseline.add(key, source.metadataBaseline.get(key).deepCopy());
+            } else {
+                metadataBaseline.remove(key);
+            }
+        }
     }
 
     public void setAppUsername(String appUsername) {
@@ -649,12 +740,22 @@ public class MariadbProfile {
 
         if (existingDb.isPresent()) {
             DatabaseInfo dbInfo = existingDb.get();
+            String previousName = dbInfo.name;
+            String previousUser = dbInfo.user;
+            String previousPermissions = dbInfo.permissions;
             dbInfo.name = newName; // Update name
             dbInfo.user = newUser; // Update user
             dbInfo.permissions = newPermissions; // Update permissions
             Map<String, Object> updates = new HashMap<>();
             updates.put("createdDatabases", this.createdDatabases); // Save the whole list
-            saveToProfileJson(updates);
+            try {
+                saveToProfileJson(updates);
+            } catch (IOException | RuntimeException e) {
+                dbInfo.name = previousName;
+                dbInfo.user = previousUser;
+                dbInfo.permissions = previousPermissions;
+                throw e;
+            }
             LOG.info("Database ID '{}' (Name: '{}') updated to Name: '{}' in profile '{}'.", id, oldName, newName,
                     profileName);
         } else {
@@ -670,10 +771,16 @@ public class MariadbProfile {
 
         if (dbToRemove.isPresent()) {
             String dbName = dbToRemove.get().name;
+            int previousIndex = createdDatabases.indexOf(dbToRemove.get());
             createdDatabases.removeIf(db -> db.id.equals(id));
             Map<String, Object> updates = new HashMap<>();
             updates.put("createdDatabases", this.createdDatabases); // Save the whole list
-            saveToProfileJson(updates);
+            try {
+                saveToProfileJson(updates);
+            } catch (IOException | RuntimeException e) {
+                createdDatabases.add(previousIndex, dbToRemove.get());
+                throw e;
+            }
             LOG.info("Database ID '{}' (Name: '{}') removed from profile '{}'.", id, dbName, profileName);
         }
     }
@@ -686,6 +793,7 @@ public class MariadbProfile {
 
     public void addCreatedUser(String username, String password, String host, List<UserGrant> grants)
             throws IOException {
+        List<UserInfo> previous = new ArrayList<>(createdUsers);
         // Ensure uniqueness by username@host
         createdUsers.removeIf(u -> u.username.equalsIgnoreCase(username) && u.host.equalsIgnoreCase(host));
         UserInfo newUser = new UserInfo(UUID.randomUUID().toString().substring(0, 8), username, password, host);
@@ -699,7 +807,13 @@ public class MariadbProfile {
         createdUsers.add(newUser);
         Map<String, Object> updates = new HashMap<>(); // Save immediately to profile.json
         updates.put("createdUsers", this.createdUsers);
-        saveToProfileJson(updates);
+        try {
+            saveToProfileJson(updates);
+        } catch (IOException | RuntimeException e) {
+            createdUsers.clear();
+            createdUsers.addAll(previous);
+            throw e;
+        }
     }
 
     /** Replaces a recorded user's direct grants without changing its identity or password. */
@@ -743,13 +857,18 @@ public class MariadbProfile {
         command.add("--host=127.0.0.1");
         command.add("--port=" + getPort());
         command.add("-u" + getAdminUsername());
+        // The password travels through the environment (MYSQL_PWD, below) so it
+        // never appears in the process command line — the OS process list and
+        // shell error messages would otherwise expose it.
         String pwd = getAdminPassword();
-        if (pwd != null && !pwd.isEmpty()) {
-            command.add("-p" + pwd);
-        }
         command.add("shutdown");
 
-        DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "MariaDB Stop", listener);
+        Map<String, String> extraEnv = new HashMap<>();
+        if (pwd != null && !pwd.isEmpty()) {
+            extraEnv.put("MYSQL_PWD", pwd);
+        }
+        DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "MariaDB Stop",
+                listener, extraEnv);
 
         // Wait loop for shutdown confirmation
         for (int i = 0; i < 20; i++) {
@@ -787,20 +906,45 @@ public class MariadbProfile {
         };
     }
 
+    /**
+     * Wraps a listener so that every log line it receives has the given secret
+     * masked (defense in depth: a client's error output or an exception message
+     * must never echo the administrator password into the console, search or
+     * application log). A null/empty secret returns the original listener.
+     *
+     * @param listener the delegate (may be null — a null-safe wrapper is still
+     *                 returned so the caller can use one code path)
+     * @param secret   the credential to mask (null/empty = no redaction)
+     * @return a listener that redacts {@code secret} from log lines (never null)
+     */
+    private static ProgressListener redactingListener(ProgressListener listener, String secret) {
+        return new ProgressListener() {
+            @Override
+            public void onProgress(String message, int percent) {
+                if (listener != null) listener.onProgress(message, percent);
+            }
+
+            @Override
+            public void onLog(String line) {
+                if (listener != null) listener.onLog(DatabaseConfigurationUtils.redactSecret(line, secret));
+            }
+
+            @Override
+            public void onDaemonLog(String line) {
+                if (listener != null) listener.onDaemonLog(DatabaseConfigurationUtils.redactSecret(line, secret));
+            }
+        };
+    }
+
     public void removeUser(String id) throws IOException {
         Optional<UserInfo> userToRemove = createdUsers.stream().filter(u -> u.id.equals(id)).findFirst();
         if (userToRemove.isPresent()) {
             int index = createdUsers.indexOf(userToRemove.get());
-            boolean previousStep3 = step3Completed;
-            boolean previousReady = isReady;
             createdUsers.remove(index);
-            if (createdUsers.isEmpty()) setStep3Completed(false);
             try {
                 saveToProfileJson(Map.of("createdUsers", createdUsers));
             } catch (IOException | RuntimeException ex) {
                 createdUsers.add(index, userToRemove.get());
-                step3Completed = previousStep3;
-                isReady = previousReady;
                 throw ex;
             }
             LOG.info("User ID '{}' removed from profile '{}'.", id, profileName);
@@ -808,36 +952,56 @@ public class MariadbProfile {
     }
 
     public void updateUserPassword(String userId, String newPassword) throws IOException {
-        createdUsers.stream().filter(u -> u.id.equals(userId)).findFirst().ifPresent(u -> {
-            u.password = newPassword;
-            // TODO: Also execute ALTER USER ... IDENTIFIED BY in MariaDB
-        });
+        UserInfo user = createdUsers.stream().filter(u -> u.id.equals(userId)).findFirst().orElse(null);
+        String previousPassword = user == null ? null : user.password;
+        if (user != null) {
+            user.password = newPassword;
+        }
         Map<String, Object> updates = new HashMap<>();
         updates.put("createdUsers", this.createdUsers);
-        saveToProfileJson(updates);
+        try {
+            saveToProfileJson(updates);
+        } catch (IOException | RuntimeException e) {
+            if (user != null) user.password = previousPassword;
+            throw e;
+        }
         LOG.info("Password for user ID '{}' updated in profile '{}'.", userId, profileName);
     }
 
     public void addUserGrant(String userId, String dbId, String permissions) throws IOException {
-        createdUsers.stream().filter(u -> u.id.equals(userId)).findFirst().ifPresent(u -> {
-            u.grants.removeIf(g -> g.databaseId.equals(dbId));
-            u.grants.add(new UserGrant(dbId, permissions));
-        });
+        UserInfo user = createdUsers.stream().filter(u -> u.id.equals(userId)).findFirst().orElse(null);
+        List<UserGrant> previous = user == null ? null : new ArrayList<>(user.grants);
+        if (user != null) {
+            user.grants.removeIf(g -> g.databaseId.equals(dbId));
+            user.grants.add(new UserGrant(dbId, permissions));
+        }
         Map<String, Object> updates = new HashMap<>();
         updates.put("createdUsers", this.createdUsers);
-        saveToProfileJson(updates);
+        try {
+            saveToProfileJson(updates);
+        } catch (IOException | RuntimeException e) {
+            if (user != null) user.grants = previous;
+            throw e;
+        }
         LOG.info("Grant for user ID '{}' on DB '{}' with permissions '{}' added/updated in profile '{}'.", userId,
                 dbId, permissions, profileName);
     }
 
     public void removeUserGrant(String userId, String dbId) throws IOException {
-        createdUsers.stream().filter(u -> u.id.equals(userId)).findFirst().ifPresent(u -> {
-            u.grants.removeIf(g -> g.databaseId.equals(dbId));
-            LOG.info("Grant for user ID '{}' on DB '{}' removed from profile '{}'.", userId, dbId, profileName);
-        });
+        UserInfo user = createdUsers.stream().filter(u -> u.id.equals(userId)).findFirst().orElse(null);
+        List<UserGrant> previous = user == null ? null : new ArrayList<>(user.grants);
+        if (user != null) {
+            user.grants.removeIf(g -> g.databaseId.equals(dbId));
+        }
         Map<String, Object> updates = new HashMap<>();
         updates.put("createdUsers", this.createdUsers);
-        saveToProfileJson(updates);
+        try {
+            saveToProfileJson(updates);
+        } catch (IOException | RuntimeException e) {
+            if (user != null) user.grants = previous;
+            throw e;
+        }
+        LOG.info("Grant for user ID '{}' on DB '{}' removed from profile '{}'.", userId, dbId, profileName);
     }
 
     // Helper to map permission string to SQL — the SSOT lives in
@@ -849,20 +1013,34 @@ public class MariadbProfile {
 
     // --- Utility methods ---
     public boolean isDownloadAndInstallNeeded() {
-        return !step1Completed;
+        return !isInstalled();
     }
 
     public boolean isInitializationNeeded() {
-        return step1Completed && !step2Completed;
+        return isInstalled() && !instanceInitialized;
     }
 
     public boolean isSetupNeeded() {
-        return step2Completed && !step3Completed;
+        return instanceInitialized && !hasProvisioningRecords();
     }
 
-    public void uninstall() throws IOException {
+    public synchronized void uninstall() throws IOException {
         if (this.profileRootPath == null)
             return;
+        Map<String, Object> updates = new HashMap<>();
+        updates.put("installedVersion", null);
+        updates.put("downloadedVersion", null);
+        updates.put("downloadedOs", null);
+        updates.put("downloadedArch", null);
+        updates.put("binaryFolderName", null);
+        updates.put("instanceInitialized", false);
+        updates.put("configFilePath", null);
+        updates.put("adminUsername", "root");
+        updates.put("adminPassword", "");
+        updates.put("appUsername", null);
+        updates.put("createdDatabases", new ArrayList<>());
+        updates.put("createdUsers", new ArrayList<>());
+        verifyMetadataBaseline(updates.keySet());
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(this.profileRootPath)) {
             for (Path entry : stream) {
                 if (!entry.getFileName().toString().equals("profile.json")) {
@@ -878,72 +1056,102 @@ public class MariadbProfile {
         this.downloadedVersion = null;
         this.downloadedOs = null;
         this.downloadedArch = null;
-        this.step1Completed = false;
-        this.step2Completed = false;
-        this.step3Completed = false;
-        this.isReady = false;
+        this.binaryFolderName = null;
+        this.instanceInitialized = false;
         this.adminUsername = "root"; // Reset admin credentials to default
         this.adminPassword = "";
         this.appUsername = null; // Clear deprecated app user
 
-        Map<String, Object> updates = new HashMap<>();
-        updates.put("installedVersion", null);
-        updates.put("downloadedVersion", null);
-        updates.put("downloadedOs", null);
-        updates.put("downloadedArch", null);
-        updates.put("binaryFolderName", null);
-        updates.put("step1Completed", false);
-        updates.put("step2Completed", false);
-        updates.put("step3Completed", false);
-        updates.put("configFilePath", null);
-        updates.put("adminUsername", "root");
-        updates.put("adminPassword", "");
-        updates.put("appUsername", null);
-        updates.put("isReady", false);
-        updates.put("createdDatabases", new ArrayList<>());
-        updates.put("createdUsers", new ArrayList<>());
         saveToProfileJson(updates);
         keysInFile.clear();
     }
 
+    void verifyMetadataBaseline(Set<String> keys) throws IOException {
+        Path metadata = profileRootPath.resolve("profile.json");
+        verifyMetadataBaseline(keys, ProfileMetadataStore.read(metadata), metadata);
+    }
+
+    private void verifyMetadataBaseline(Set<String> keys, JsonObject current, Path metadata) throws IOException {
+        if (!metadataBaselineValid) {
+            throw new IOException("Cannot modify profile without a valid metadata baseline: " + metadata);
+        }
+        for (String key : keys) {
+            if (!Objects.equals(metadataBaseline.get(key), current.get(key))) {
+                throw new application.module.database.utils.ProfileMetadataConflictException(metadata);
+            }
+        }
+    }
+
     /**
      * Updates specified key-value pairs in the profile.json file, or creates them
-     * if they do not exist.
-     * All other settings remain unchanged. This method replaces the previous
-     * saveAdmin(Path, String, String) implementation.
+     * if they do not exist. All unrelated fields already present in the file
+     * remain unchanged — including fields owned by other writers (the generic
+     * server-database wizard, the logging profile, ...) that share the document.
+     * <p>
+     * The write runs through the shared metadata coordinator: serialized per
+     * profile, merged onto a fresh read of the current document, conflict-
+     * checked against this instance's baseline and atomically replaced (redesign plan §5.3).
+     * A stale edit to an updated field is rejected; unrelated external changes are
+     * preserved without updating this instance's baseline for those fields. Only the intended
+     * {@code updates} are merged onto an existing file — the full in-memory
+     * snapshot is deliberately NOT overlaid on one, because it may be stale
+     * relative to a concurrent writer and would otherwise clobber that writer's
+     * unrelated changes. For a brand-new (empty) file the snapshot seeds the
+     * initial baseline, since there is nothing in the file to preserve.
+     * </p>
      *
-     * @param profileRootPath The root directory of the profile.
-     * @param updates         A Map containing the key-value pairs to be updated.
-     * @throws IOException If an I/O error occurs during file reading or writing.
+     * @param updates a Map containing the key-value pairs to be updated
+     *                (null values are persisted as JSON null)
+     * @throws IOException If an I/O error occurs during file reading or writing,
+     *                     or the file changed concurrently
      */
-    public void saveToProfileJson(Map<String, Object> updates) throws IOException {
+    public synchronized void saveToProfileJson(Map<String, Object> updates) throws IOException {
         if (profileRootPath == null || updates == null) {
             return;
         }
 
-        Files.createDirectories(profileRootPath); // Ensure directory exists
         Path profileJson = profileRootPath.resolve("profile.json");
-        JsonObject json;
-
-        if (Files.exists(profileJson)) {
-            try (BufferedReader reader = Files.newBufferedReader(profileJson, StandardCharsets.UTF_8)) {
-                json = GSON.fromJson(reader, JsonObject.class);
-                if (json == null)
-                    json = new JsonObject();
-            }
-        } else {
-            json = new JsonObject();
+        if (!metadataBaselineValid) {
+            throw new IOException("Cannot save profile metadata without a valid baseline: " + profileJson);
         }
-
+        Map<String, com.google.gson.JsonElement> expected = new HashMap<>();
+        for (String key : updates.keySet()) {
+            com.google.gson.JsonElement value = metadataBaseline.get(key);
+            expected.put(key, value == null ? null : value.deepCopy());
+        }
         JsonObject snapshot = toJsonObject();
-        for (Map.Entry<String, JsonElement> entry : snapshot.entrySet()) {
-            json.add(entry.getKey(), entry.getValue());
+        boolean[] seeded = {false};
+        JsonObject committed = ProfileMetadataStore.update(profileJson, expected, current -> {
+            JsonObject merged = new JsonObject();
+            // Preserve every field already present in the file (unrelated keys,
+            // other writers' fields, wizard-added fields, ...).
+            current.entrySet().forEach(e -> merged.add(e.getKey(), e.getValue()));
+            // Only a brand-new (empty) file has nothing to preserve: seed the
+            // full baseline there. For an existing file, overlaying the
+            // (possibly stale) snapshot would clobber a concurrent writer's
+            // unrelated changes, so merge ONLY the intended updates (plan §5.3).
+            if (current.size() == 0) {
+                seeded[0] = true;
+                snapshot.entrySet().forEach(e -> merged.add(e.getKey(), e.getValue()));
+            }
+            if (profileName != null && !merged.has("profileName")) {
+                merged.addProperty("profileName", profileName);
+            }
+            applyUpdates(merged, updates);
+            return merged;
+        });
+        if (seeded[0]) {
+            metadataBaseline = committed.deepCopy();
+        } else {
+            for (String key : updates.keySet()) {
+                metadataBaseline.add(key, committed.get(key).deepCopy());
+            }
         }
+        LOG.info("Partial profile update for profile '{}'. Keys updated: {}", profileName,
+                String.join(", ", updates.keySet()));
+    }
 
-        if (profileName != null && !json.has("profileName")) {
-            json.addProperty("profileName", profileName);
-        }
-
+    private static void applyUpdates(JsonObject json, Map<String, Object> updates) {
         for (Map.Entry<String, Object> entry : updates.entrySet()) {
             String key = entry.getKey();
             Object val = entry.getValue();
@@ -959,10 +1167,6 @@ public class MariadbProfile {
                 json.add(key, GSON.toJsonTree(val));
             }
         }
-
-        writeProfileJson(json);
-        LOG.info("Partial profile update for profile '{}'. Keys updated: {}", profileName,
-                String.join(", ", updates.keySet()));
     }
 
     /**
@@ -1020,8 +1224,9 @@ public class MariadbProfile {
                 downloadedOs = staged.downloadedOs;
                 downloadedArch = staged.downloadedArch;
                 binaryFolderName = staged.binaryFolderName;
-                step1Completed = staged.step1Completed;
-                isReady = staged.isReady;
+                instanceInitialized = staged.instanceInitialized;
+                metadataBaseline = staged.metadataBaseline.deepCopy();
+                metadataBaselineValid = staged.metadataBaselineValid;
                 deferNewProfileCreation = false;
             }
         } finally {
@@ -1072,15 +1277,11 @@ public class MariadbProfile {
         String previousInstalledVersion = this.installedVersion;
         String previousDownloadedOs = this.downloadedOs;
         String previousDownloadedArch = this.downloadedArch;
-        boolean previousStep1Completed = this.step1Completed;
-        boolean previousReadiness = this.isReady;
 
         this.downloadedVersion = version;
         this.installedVersion = version;
         this.downloadedOs = currentOsName;
         this.downloadedArch = arch;
-        this.step1Completed = true;
-        this.updateReadiness();
 
         Map<String, Object> updates = new HashMap<>();
         updates.put("downloadedVersion", this.downloadedVersion);
@@ -1088,8 +1289,6 @@ public class MariadbProfile {
         updates.put("downloadedOs", this.downloadedOs);
         updates.put("downloadedArch", this.downloadedArch);
         updates.put("binaryFolderName", this.binaryFolderName);
-        updates.put("step1Completed", this.step1Completed);
-        updates.put("isReady", this.isReady);
         try {
             saveToProfileJson(updates);
         } catch (IOException | RuntimeException e) {
@@ -1098,8 +1297,6 @@ public class MariadbProfile {
             this.downloadedOs = previousDownloadedOs;
             this.downloadedArch = previousDownloadedArch;
             this.binaryFolderName = previousBinaryFolderName;
-            this.step1Completed = previousStep1Completed;
-            this.isReady = previousReadiness;
             throw e;
         }
     }
@@ -1130,6 +1327,12 @@ public class MariadbProfile {
      * @throws IOException If an I/O error occurs during file writing.
      */
     public void writeConfigFile() throws IOException {
+        synchronized (CONFIG_WRITE_LOCK) {
+            writeEntireConfigFile();
+        }
+    }
+
+    private void writeEntireConfigFile() throws IOException {
         Path configPath = getConfigPath();
         if (configPath == null)
             return;
@@ -1179,6 +1382,14 @@ public class MariadbProfile {
      * The replacement is written to a sibling file before replacing the original.
      */
     public void updateConfigFileValues(Map<String, String> updates) throws IOException {
+        updateConfigFileValues(updates, null);
+    }
+
+    /**
+     * Updates settings only if their on-disk values still match the editor's baseline.
+     * A null expected value means that the key was absent from the file.
+     */
+    public void updateConfigFileValues(Map<String, String> updates, Map<String, String> expected) throws IOException {
         Path path = getConfigPath();
         if (path == null || path.getParent() == null) throw new IOException("Configuration path is unavailable");
         if (updates == null || updates.isEmpty()) return;
@@ -1193,34 +1404,63 @@ public class MariadbProfile {
                         + " contains an unquoted comment marker; quote the value before saving.");
             }
         }
-        writeConfigFileValues(updates);
+        writeConfigFileValues(updates, expected);
     }
 
     /**
      * Removes a single mysqld setting while retaining the rest of the configuration file.
      */
     public void removeConfigFileValue(String key) throws IOException {
+        removeConfigFileValue(key, null, false);
+    }
+
+    /** Removes a setting only if its on-disk value still matches the editor's baseline. */
+    public void removeConfigFileValue(String key, String expected) throws IOException {
+        removeConfigFileValue(key, expected, true);
+    }
+
+    private void removeConfigFileValue(String key, String expected, boolean checkExpected) throws IOException {
         if (key == null || !key.matches("[A-Za-z0-9_.-]+")) {
             throw new IOException("Invalid MariaDB configuration parameter: " + key);
         }
         Path path = getConfigPath();
         if (path == null || path.getParent() == null) throw new IOException("Configuration path is unavailable");
-        if (!Files.exists(path)) return;
-        writeConfigFileValues(Collections.singletonMap(key, null));
+        if (!Files.exists(path) && !checkExpected) return;
+        writeConfigFileValues(Collections.singletonMap(key, null),
+                checkExpected ? Collections.singletonMap(key, expected) : null);
     }
 
-    private void writeConfigFileValues(Map<String, String> updates) throws IOException {
+    private void writeConfigFileValues(Map<String, String> updates, Map<String, String> expected) throws IOException {
+        synchronized (CONFIG_WRITE_LOCK) {
+            writeConfigFileValuesLocked(updates, expected);
+        }
+    }
+
+    private void writeConfigFileValuesLocked(Map<String, String> updates, Map<String, String> expected)
+            throws IOException {
         Path path = getConfigPath();
         if (path == null || path.getParent() == null) throw new IOException("Configuration path is unavailable");
-        String original = Files.exists(path) ? Files.readString(path, StandardCharsets.UTF_8) : "";
+        boolean existed = Files.exists(path);
+        String original = existed ? Files.readString(path, StandardCharsets.UTF_8) : "";
+        if (expected != null) {
+            Map<String, String> disk = parseConfigValues(original);
+            for (String key : updates.keySet()) {
+                if (!expected.containsKey(key) || !java.util.Objects.equals(expected.get(key), disk.get(key))) {
+                    throw new IOException("The my.ini setting '" + key
+                            + "' changed outside this editor. Reopen the profile before saving.");
+                }
+            }
+        }
+        if (!existed && updates.values().stream().allMatch(java.util.Objects::isNull)) return;
         String updated = updateConfigContent(original, updates);
-        writeFilePreservingAttributes(path, updated);
+        writeFilePreservingAttributes(path, updated, existed, original);
         configFilePath = path.toAbsolutePath().toString();
         keysInFile.clear();
         keysInFile.addAll(configKeys(updated));
     }
 
-    private static void writeFilePreservingAttributes(Path path, String content) throws IOException {
+    private static void writeFilePreservingAttributes(Path path, String content, boolean existed, String original)
+            throws IOException {
         Path target = Files.isSymbolicLink(path) ? path.toRealPath() : path;
         Files.createDirectories(target.getParent());
         PosixFileAttributeView existingView = Files.exists(target)
@@ -1252,6 +1492,10 @@ public class MariadbProfile {
                     temporaryAclView.setOwner(existingOwner);
                 }
                 temporaryAclView.setAcl(existingAcl);
+            }
+            if (Files.exists(target) != existed
+                    || existed && !original.equals(Files.readString(target, StandardCharsets.UTF_8))) {
+                throw new IOException("my.ini changed during the save. Reopen the profile before retrying.");
             }
             try {
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -1493,6 +1737,37 @@ public class MariadbProfile {
 
     private void initializeInstance(ProgressListener listener, boolean preserveConfig)
             throws IOException, InterruptedException {
+        if (profileRootPath == null) {
+            throw new IOException("Cannot initialize a MariaDB instance without a profile directory.");
+        }
+        Path metadata = profileRootPath.toAbsolutePath().normalize().resolve("profile.json");
+        synchronized (INITIALIZATION_LOCKS.computeIfAbsent(metadata, ignored -> new Object())) {
+            initializeInstanceLocked(listener, preserveConfig, metadata);
+        }
+    }
+
+    private void initializeInstanceLocked(ProgressListener listener, boolean preserveConfig, Path metadata)
+            throws IOException, InterruptedException {
+        if (instanceInitialized) {
+            throw new IOException("This MariaDB instance has already been initialized; reinitialization is not allowed.");
+        }
+        JsonObject saved;
+        try {
+            saved = ProfileMetadataStore.read(metadata);
+            if (saved.has("instanceInitialized") && !saved.get("instanceInitialized").isJsonNull()) {
+                if (!saved.get("instanceInitialized").isJsonPrimitive()
+                        || !saved.getAsJsonPrimitive("instanceInitialized").isBoolean()) {
+                    throw new IOException("Invalid initialization state in " + metadata);
+                }
+                if (saved.get("instanceInitialized").getAsBoolean()) {
+                    throw new IOException("This MariaDB instance has already been initialized; reinitialization is not allowed.");
+                }
+            }
+        } catch (java.nio.file.NoSuchFileException e) {
+            saved = new JsonObject();
+        }
+        verifyMetadataBaseline(Set.of("adminUsername", "adminPassword", "configFilePath", "instanceInitialized"),
+                saved, metadata);
         Path baseDir = getBaseDir();
         Path dataPath = getDataPath();
         Path configPath = getConfigPath();
@@ -1501,8 +1776,12 @@ public class MariadbProfile {
                 baseDir.toAbsolutePath(), dataPath.toAbsolutePath(), configPath.toAbsolutePath());
 
         listener.onProgress("Preparing data directory...", 10);
-        if (Files.exists(dataPath) && Files.isDirectory(dataPath) && Files.list(dataPath).findFirst().isPresent()) {
-            DatabaseConfigurationUtils.deleteDirectoryRecursively(dataPath);
+        if (Files.isDirectory(dataPath)) {
+            try (java.util.stream.Stream<Path> entries = Files.list(dataPath)) {
+                if (entries.findAny().isPresent()) {
+                    throw new IOException("The MariaDB data directory is not empty; existing data was not modified.");
+                }
+            }
         }
         Files.createDirectories(dataPath);
 
@@ -1532,15 +1811,15 @@ public class MariadbProfile {
             this.adminPassword = "";
         }
 
-        this.step2Completed = true;
-        this.updateReadiness();
+        // Record the durable step-2 fact only after the initialization command
+        // succeeded (redesign plan §5.1: facts update after success).
+        this.instanceInitialized = true;
 
         Map<String, Object> updates = new HashMap<>();
         updates.put("adminUsername", this.adminUsername);
         updates.put("adminPassword", this.adminPassword);
         updates.put("configFilePath", this.configFilePath);
-        updates.put("step2Completed", this.step2Completed);
-        updates.put("isReady", this.isReady);
+        updates.put("instanceInitialized", this.instanceInitialized);
         saveToProfileJson(updates);
     }
 
@@ -1750,45 +2029,26 @@ public class MariadbProfile {
         command.add("--host=127.0.0.1");
         command.add("--port=" + getPort());
         command.add("-u" + getAdminUsername());
-        if (getAdminPassword() != null && !getAdminPassword().isEmpty()) {
-            command.add("-p" + getAdminPassword());
-        }
+        // The password travels through the environment (MYSQL_PWD) instead of
+        // the -p command-line argument: the OS process list, the client's error
+        // output and exception messages must not echo it.
+        String pwd = getAdminPassword();
         command.add("-e");
         command.add(cmd);
 
-        try {
-            DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "SQL", listener);
-        } catch (Exception e) {
-            if (listener != null)
-                listener.onLog("Command failed: " + e.getMessage());
+        Map<String, String> extraEnv = new HashMap<>();
+        if (pwd != null && !pwd.isEmpty()) {
+            extraEnv.put("MYSQL_PWD", pwd);
         }
-    }
+        ProgressListener safeListener = redactingListener(listener, pwd);
 
-    public void changeAdminCredentials(String oldUser, String oldPass, String newUser,
-            String newPass, ProgressListener listener) throws Exception {
-        ensureInstanceRunning(listener);
-
-        listener.onProgress("Connecting to database...", 50);
-        String url = "jdbc:mariadb://127.0.0.1:" + getPort() + "/mysql";
-
-        try (Connection conn = DriverManager.getConnection(url, oldUser, oldPass);
-                Statement stmt = conn.createStatement()) {
-
-            listener.onProgress("Updating credentials...", 70);
-            if (!oldUser.equals(newUser)) {
-                stmt.execute(String.format("RENAME USER '%s'@'localhost' TO '%s'@'localhost'", oldUser, newUser));
-            }
-            stmt.execute(String.format("ALTER USER '%s'@'localhost' IDENTIFIED BY '%s'", newUser, newPass));
-            stmt.execute("FLUSH PRIVILEGES");
-
-            listener.onProgress("Credentials updated successfully.", 100);
-            this.adminUsername = newUser;
-            this.adminPassword = newPass;
-
-            Map<String, Object> updates = new HashMap<>();
-            updates.put("adminUsername", this.adminUsername);
-            updates.put("adminPassword", this.adminPassword);
-            saveToProfileJson(updates);
+        try {
+            DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "SQL",
+                    safeListener, extraEnv);
+        } catch (Exception e) {
+            if (safeListener != null)
+                safeListener.onLog("Command failed: "
+                        + DatabaseConfigurationUtils.redactSecret(e.getMessage(), pwd));
         }
     }
 
@@ -1815,12 +2075,8 @@ public class MariadbProfile {
             if (exists) {
                 listener.onLog("Database '" + dbName + "' already exists.");
                 addCreatedDatabase(dbName, appUser, permissions);
-                this.step3Completed = true;
-                this.updateReadiness();
                 Map<String, Object> updates = new HashMap<>();
                 updates.put("createdDatabases", this.createdDatabases);
-                updates.put("step3Completed", this.step3Completed);
-                updates.put("isReady", this.isReady);
                 saveToProfileJson(updates);
                 return false;
             }
@@ -1830,13 +2086,8 @@ public class MariadbProfile {
             stmt.execute("CREATE DATABASE `" + dbName + "`");
 
             addCreatedDatabase(dbName, appUser, permissions);
-            this.step3Completed = true;
-            this.updateReadiness();
-
             Map<String, Object> updates = new HashMap<>();
             updates.put("createdDatabases", this.createdDatabases);
-            updates.put("step3Completed", this.step3Completed);
-            updates.put("isReady", this.isReady);
             saveToProfileJson(updates);
             return true;
         }
@@ -1899,16 +2150,12 @@ public class MariadbProfile {
             listener.onProgress("User and grant setup complete.", 100);
         }
 
-        this.step3Completed = true;
-        this.updateReadiness();
-
-        // After successful setup, update the profile.json
-        // The createdDatabases and createdUsers lists are already updated by their
-        // respective add/remove methods
-        // This ensures the step3Completed flag is persisted.
+        // After a successful setup, persist the provisioning records — the
+        // createdDatabases/createdUsers lists are the durable step-3 facts
+        // (no separate step flag is stored; see redesign plan §5.2).
         Map<String, Object> updates = new HashMap<>();
-        updates.put("step3Completed", this.step3Completed);
-        updates.put("isReady", this.isReady);
+        updates.put("createdDatabases", this.createdDatabases);
+        updates.put("createdUsers", this.createdUsers);
         saveToProfileJson(updates);
     }
 
@@ -1920,17 +2167,6 @@ public class MariadbProfile {
                 .orElseThrow(() -> new IllegalArgumentException("Database with ID " + dbId + " not found."));
     }
 
-    /**
-     * Updates the overall readiness state of the profile based on completed steps.
-     * This method is called internally or by the GUI controller after a successful
-     * operation.
-     */
-    public void updateReadiness() {
-        // Profile is considered ready when all mandatory steps have been successfully
-        // completed
-        this.isReady = step1Completed && step2Completed && step3Completed;
-    }
-
     @Override
     public boolean equals(Object o) {
         if (this == o)
@@ -1938,10 +2174,7 @@ public class MariadbProfile {
         if (o == null || getClass() != o.getClass())
             return false;
         MariadbProfile that = (MariadbProfile) o;
-        return step1Completed == that.step1Completed &&
-                step2Completed == that.step2Completed &&
-                step3Completed == that.step3Completed &&
-                isReady == that.isReady &&
+        return instanceInitialized == that.instanceInitialized &&
                 Objects.equals(profileName, that.profileName) &&
                 Objects.equals(installedVersion, that.installedVersion) &&
                 Objects.equals(downloadedOs, that.downloadedOs) &&
@@ -1958,8 +2191,8 @@ public class MariadbProfile {
 
     @Override
     public int hashCode() {
-        return Objects.hash(profileName, installedVersion, downloadedOs, downloadedArch, step1Completed, step2Completed,
-                step3Completed, isReady, binaryFolderName, adminUsername, adminPassword, appUsername,
+        return Objects.hash(profileName, installedVersion, downloadedOs, downloadedArch, instanceInitialized,
+                binaryFolderName, adminUsername, adminPassword, appUsername,
                 appUserPassword, appUserPermissions, configuration, visibleProperties);
     }
 
@@ -1968,10 +2201,7 @@ public class MariadbProfile {
         return "MariadbProfile{" +
                 "profileName='" + profileName + '\'' +
                 ", installedVersion='" + installedVersion + '\'' +
-                ", step1Completed=" + step1Completed +
-                ", step2Completed=" + step2Completed +
-                ", step3Completed=" + step3Completed +
-                ", isReady=" + isReady +
+                ", instanceInitialized=" + instanceInitialized +
                 '}';
     }
 }

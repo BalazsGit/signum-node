@@ -72,7 +72,7 @@ class MariaDBServerTasksTest {
     @Test
     void refreshDerivesReadyWhenInstalled() throws Exception {
         MariadbProfile profile = profile("golden-ready");
-        when(profile.isReady()).thenReturn(true);
+        when(profile.isStartable()).thenReturn(true);
         MariaDBServerTasks tasks = new MariaDBServerTasks(profile);
         tasks.refresh();
         assertEquals(State.READY, tasks.getState());
@@ -185,7 +185,7 @@ class MariaDBServerTasksTest {
         java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
         when(profile.inspectInstance()).thenAnswer(invocation -> running.get()
                 ? MariadbProfile.InstanceStatus.RUNNING : MariadbProfile.InstanceStatus.STOPPED);
-        when(profile.isReady()).thenReturn(true);
+        when(profile.isStartable()).thenReturn(true);
         doAnswer(invocation -> {
             running.set(false);
             return null;

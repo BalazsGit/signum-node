@@ -30,7 +30,7 @@ final class MariaDBLogFollower implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(MariaDBLogFollower.class);
     private static final int TAIL_BYTES = 1024 * 1024;
     private static final int MAX_LINE_BYTES = 1024 * 1024;
-    private final MariadbProfile profile;
+    private volatile MariadbProfile profile;
     private final Consumer<String> output;
     private final Map<Path, Cursor> cursors = new HashMap<>();
     private final ScheduledExecutorService executor;
@@ -50,6 +50,10 @@ final class MariaDBLogFollower implements AutoCloseable {
         output.accept("[log] Following profile log files. Existing lines may be from earlier runs; "
                 + "externally started servers must write to a configured log file for their output to appear.");
         executor.scheduleWithFixedDelay(this::poll, 0, 500, TimeUnit.MILLISECONDS);
+    }
+
+    void setProfile(MariadbProfile profile) {
+        this.profile = profile;
     }
 
     private void poll() {
@@ -74,6 +78,7 @@ final class MariaDBLogFollower implements AutoCloseable {
     }
 
     private Map<Path, String> sources() throws IOException {
+        MariadbProfile profile = this.profile;
         Map<Path, String> sources = new LinkedHashMap<>();
         Path data = profile.getDataPath();
         if (data == null) return sources;

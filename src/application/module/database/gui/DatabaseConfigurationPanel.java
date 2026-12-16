@@ -272,11 +272,25 @@ public class DatabaseConfigurationPanel extends JPanel {
         // tabs.
         SQLiteConfigurationPanel sqliteConfig = new SQLiteConfigurationPanel();
         PostgreSQLConfigurationPanel postgresqlConfig = new PostgreSQLConfigurationPanel();
-        MariaDBPanel mariadbConfig = new MariaDBPanel();
+        MariaDBPanel mariadbProfiles = new MariaDBPanel();
+        MariaDBAssignmentsPanel mariadbAssignments = new MariaDBAssignmentsPanel(confFolder);
 
         tabbedPane.addTab("SQLite", sqliteConfig);
         tabbedPane.addTab("PostgreSQL", postgresqlConfig);
-        tabbedPane.addTab("MariaDB", mariadbConfig);
+
+        // MariaDB: engine-level "Profiles | Assignments" split (mirrors the SQLite
+        // engine tab). Profiles = the per-profile browser strip; Assignments = the
+        // read-only resolver-driven table (redesign plan §4).
+        JTabbedPane mariadbTabs = new JTabbedPane();
+        GuiUtils.applyDefaultTabLayoutPolicy(mariadbTabs);
+        mariadbTabs.addTab("Profiles", mariadbProfiles);
+        mariadbTabs.addTab("Assignments", mariadbAssignments);
+        mariadbTabs.addChangeListener(e -> {
+            if (mariadbTabs.getSelectedComponent() == mariadbAssignments) {
+                mariadbAssignments.refresh();
+            }
+        });
+        tabbedPane.addTab("MariaDB", mariadbTabs);
 
         add(tabbedPane, BorderLayout.CENTER);
     }

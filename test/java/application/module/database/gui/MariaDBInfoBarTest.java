@@ -87,9 +87,20 @@ class MariaDBInfoBarTest {
         return holder[0];
     }
 
-    /** The n-th chip label of the bar (chips and separators alternate: 0, 2, 4, ...). */
-    private static JLabel chipAt(MariaDBInfoBar bar, int chipIndex) {
-        return (JLabel) bar.getComponent(chipIndex * 2);
+    /**
+     * The identity chip carrying the given key (e.g. "Profile", "Host"). Key-based
+     * lookup is robust to chip reordering (the bar also carries a status icon
+     * label that is not an identity chip).
+     */
+    private static JLabel chipWithKey(MariaDBInfoBar bar, String key) {
+        for (int i = 0; i < bar.getComponentCount(); i++) {
+            if (bar.getComponent(i) instanceof JLabel label
+                    && label.getText() != null
+                    && label.getText().contains("<b>" + key + ":</b>")) {
+                return label;
+            }
+        }
+        throw new AssertionError("no chip with key '" + key + "' in the info bar");
     }
 
     @Test
@@ -99,15 +110,15 @@ class MariaDBInfoBarTest {
 
         try {
             // Chip order: Profile, Host, Port, Version, State.
-            assertTrue(chipAt(bar, 0).getText().contains(PROFILE_A),
-                    "Profile chip should show the profile name, was: " + chipAt(bar, 0).getText());
-            assertTrue(chipAt(bar, 1).getText().contains("127.0.0.1"),
-                    "Host chip should show the default bind address, was: " + chipAt(bar, 1).getText());
-            assertTrue(chipAt(bar, 2).getText().contains("33901"),
-                    "Port chip should show the profile port, was: " + chipAt(bar, 2).getText());
-            assertTrue(chipAt(bar, 3).getText().contains("11.8.1"),
-                    "Version chip should show the installed version, was: " + chipAt(bar, 3).getText());
-            assertNotNull(chipAt(bar, 4).getText(), "State chip must be present");
+            assertTrue(chipWithKey(bar, "Profile").getText().contains(PROFILE_A),
+                    "Profile chip should show the profile name, was: " + chipWithKey(bar, "Profile").getText());
+            assertTrue(chipWithKey(bar, "Host").getText().contains("127.0.0.1"),
+                    "Host chip should show the default bind address, was: " + chipWithKey(bar, "Host").getText());
+            assertTrue(chipWithKey(bar, "Port").getText().contains("33901"),
+                    "Port chip should show the profile port, was: " + chipWithKey(bar, "Port").getText());
+            assertTrue(chipWithKey(bar, "Version").getText().contains("11.8.1"),
+                    "Version chip should show the installed version, was: " + chipWithKey(bar, "Version").getText());
+            assertNotNull(chipWithKey(bar, "State").getText(), "State chip must be present");
         } finally {
             bar.dispose();
         }

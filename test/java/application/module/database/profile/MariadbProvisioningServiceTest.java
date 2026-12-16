@@ -1,9 +1,14 @@
 package application.module.database.profile;
 
+import application.module.database.utils.DatabaseConfigurationUtils;
+import application.utils.io.PathUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -32,6 +37,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
 
 /**
  * Behavior tests for {@link MariadbProvisioningService} against a fake
@@ -62,6 +70,7 @@ class MariadbProvisioningServiceTest {
         when(profile.getAdminPassword()).thenReturn(ADMIN_PASSWORD);
         doNothing().when(profile).ensureInstanceRunning(any());
         when(connection.createStatement()).thenReturn(statement);
+        when(connection.isValid(5)).thenReturn(true);
         service = new MariadbProvisioningService(profile, (url, user, password) -> connection);
     }
 
@@ -79,6 +88,90 @@ class MariadbProvisioningServiceTest {
         PreparedStatement ps = mock(PreparedStatement.class);
         when(ps.executeQuery()).thenReturn(result);
         return ps;
+    }
+
+    private void allowSafeAdminChange() throws Exception {
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.RUNNING);
+        when(statement.executeQuery("SELECT @@SESSION.sql_mode"))
+                .thenAnswer(inv -> resultSet("NO_AUTO_CREATE_USER"));
+        when(connection.prepareStatement("SET SESSION sql_mode = ?")).thenReturn(mock(PreparedStatement.class));
+    }
+
+    @Test
+    void changesAdminOnlyAfterSafeSessionAndPersistsAfterServerSuccess() throws Exception {
+        allowSafeAdminChange();
+        String password = "new'\\password";
+        var result = service.changeAdminCredentials("new_admin", password);
+        assertFalse(result.isFailure());
+        var order = inOrder(statement, profile);
+        order.verify(statement).execute("RENAME USER 'root'@'localhost' TO 'new_admin'@'localhost'");
+        order.verify(statement).execute("ALTER USER 'new_admin'@'localhost' IDENTIFIED BY 'new\\'\\\\password'");
+        order.verify(profile).saveToProfileJson(Map.of("adminUsername", "new_admin", "adminPassword", password));
+        order.verify(profile).setAdminUsername("new_admin");
+        order.verify(profile).setAdminPassword(password);
+        verify(profile, never()).ensureInstanceRunning(any());
+    }
+
+    @Test
+    void adminChangeRefusesStoppedServerAndStaleMetadataWithoutSql() throws Exception {
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.STOPPED);
+        assertFalse(service.changeAdminCredentials("root", "new").serverMayHaveChanged());
+        doThrow(new java.io.IOException("metadata changed")).when(profile)
+                .verifyMetadataBaseline(Set.of("adminUsername", "adminPassword"));
+        assertFalse(service.changeAdminCredentials("root", "new").serverMayHaveChanged());
+        verify(connection, never()).createStatement();
+        verify(profile, never()).ensureInstanceRunning(any());
+    }
+
+    @Test
+    void invalidAdminConnectionDoesNotSaveCredentials() throws Exception {
+        when(connection.isValid(5)).thenReturn(false);
+        assertTrue(service.testAdminAccess(null).isFailure());
+        verify(profile, never()).saveToProfileJson(anyMap());
+    }
+
+    @Test
+    void adminChangeReportsUncertainServerAndMetadataFailuresWithoutLeakingSecrets() throws Exception {
+        allowSafeAdminChange();
+        String password = "new'\\password";
+        doThrow(new SQLException("failed SQL " + password)).when(statement)
+                .execute(contains("ALTER USER"));
+        var failed = service.changeAdminCredentials("new_admin", password);
+        assertTrue(failed.isFailure());
+        assertTrue(failed.serverMayHaveChanged());
+        assertFalse(failed.error().contains(password));
+        verify(profile, never()).saveToProfileJson(anyMap());
+
+        org.mockito.Mockito.reset(statement);
+        when(statement.executeQuery("SELECT @@SESSION.sql_mode"))
+                .thenAnswer(inv -> resultSet("NO_AUTO_CREATE_USER"));
+        doThrow(new java.io.IOException("cannot save " + password)).when(profile).saveToProfileJson(anyMap());
+        var unsaved = service.changeAdminCredentials("new_admin", password);
+        assertTrue(unsaved.isFailure());
+        assertTrue(unsaved.serverMayHaveChanged());
+        assertTrue(unsaved.error().contains("server credentials changed"));
+        assertFalse(unsaved.error().contains(password));
+        verify(profile, never()).setAdminPassword(anyString());
+    }
+
+    @Test
+    void committedProvisioningUpdatesTheHostingProfileWithoutAdoptingUnrelatedChanges(@TempDir Path root)
+            throws Exception {
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
+            MariadbProfile host = new MariadbProfile("committed-test");
+            MariadbProfile editor = spy(new MariadbProfile("committed-test"));
+            MariadbProfile external = new MariadbProfile("committed-test");
+            external.saveToProfileJson(Map.of("installedVersion", "11.4"));
+            doNothing().when(editor).ensureInstanceRunning(any());
+            when(statement.executeQuery("SHOW DATABASES")).thenAnswer(inv -> resultSet());
+            MariadbProvisioningService synced = new MariadbProvisioningService(
+                    editor, (url, user, password) -> connection, host::acceptCommittedProvisioningMetadata);
+            assertFalse(synced.createDatabase("test_db", null).isFailure());
+            assertEquals("test_db", host.getCreatedDatabases().get(0).name);
+            host.verifyMetadataBaseline(Set.of("createdDatabases"));
+            assertThrows(java.io.IOException.class, () -> host.verifyMetadataBaseline(Set.of("installedVersion")));
+        }
     }
 
     @Test
@@ -142,7 +235,6 @@ class MariadbProvisioningServiceTest {
         order.verify(statement).execute("CREATE DATABASE IF NOT EXISTS `signum`");
         order.verify(profile).addCreatedDatabase("signum", "", "");
         order.verify(profile).saveToProfileJson(anyMap());
-        verify(profile).setStep3Completed(true);
     }
 
     @Test
@@ -303,7 +395,31 @@ class MariadbProvisioningServiceTest {
         assertEquals(1, grants.getValue().size());
         assertEquals("signum", grants.getValue().get(0).databaseId);
         assertEquals("ALL", grants.getValue().get(0).permissions);
-        verify(profile).saveToProfileJson(anyMap());
+    }
+
+    @Test
+    void createdDatabaseAndVerifiedCredentialsSurviveReload(@TempDir Path databaseDir) throws Exception {
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                    .thenReturn(databaseDir);
+            MariadbProfile savedProfile = spy(new MariadbProfile("persisted"));
+            doNothing().when(savedProfile).ensureInstanceRunning(any());
+            savedProfile.setAdminUsername("administrator");
+            savedProfile.setAdminPassword("new-password");
+            ResultSet databases = resultSet("mysql");
+            when(statement.executeQuery("SHOW DATABASES")).thenReturn(databases);
+            MariadbProvisioningService savedService =
+                    new MariadbProvisioningService(savedProfile, (url, user, password) -> connection);
+
+            assertEquals(MariadbProvisioningService.Status.CREATED,
+                    savedService.createDatabase("signum", null).status());
+            assertEquals(MariadbProvisioningService.Status.EXISTED, savedService.testAdminAccess(null).status());
+
+            MariadbProfile reloaded = new MariadbProfile("persisted");
+            assertEquals("signum", reloaded.getCreatedDatabases().get(0).name);
+            assertEquals("administrator", reloaded.getAdminUsername());
+            assertEquals("new-password", reloaded.getAdminPassword());
+        }
     }
 
     @Test
@@ -534,6 +650,29 @@ class MariadbProvisioningServiceTest {
         MariadbProvisioningService.ProvisioningResult ok = service.testAdminAccess(null);
         assertEquals(MariadbProvisioningService.Status.EXISTED, ok.status());
         verify(profile).saveToProfileJson(anyMap());
+    }
+
+    @Test
+    @DisplayName("requireInstanceRunning: RUNNING passes; STOPPED/PORT_IN_USE/UNVERIFIED fail — never starting the server")
+    void requireInstanceRunningGatesAttachServerOps() throws Exception {
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.RUNNING);
+        MariadbProvisioningService.ProvisioningResult running = service.requireInstanceRunning(null);
+        assertFalse(running.isFailure());
+        assertFalse(running.serverMayHaveChanged());
+
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.STOPPED);
+        MariadbProvisioningService.ProvisioningResult stopped = service.requireInstanceRunning(null);
+        assertTrue(stopped.isFailure());
+        assertFalse(stopped.serverMayHaveChanged());
+        assertTrue(stopped.error().contains("not running"));
+
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.PORT_IN_USE);
+        assertTrue(service.requireInstanceRunning(null).isFailure());
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.UNVERIFIED);
+        assertTrue(service.requireInstanceRunning(null).isFailure());
+
+        // The gate is a pure read: it must never auto-start the server.
+        verify(profile, never()).ensureInstanceRunning(any());
     }
 
     @Test

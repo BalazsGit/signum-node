@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Collections;
+import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -280,7 +281,32 @@ public class DatabaseConfigurationUtils {
     public static void executeExternalProcess(List<String> command, File workingDir, String logPrefix,
             ProgressListener listener)
             throws IOException, InterruptedException {
-        Process process = new ProcessBuilder(command).directory(workingDir).redirectErrorStream(true).start();
+        executeExternalProcess(command, workingDir, logPrefix, listener, null);
+    }
+
+    /**
+     * Runs an external process, streaming its combined output to the listener,
+     * with extra environment variables (used to pass credentials via the
+     * environment instead of the command line, so they never appear in the
+     * OS process list or in error messages).
+     *
+     * @param command           the executable and its arguments (never null)
+     * @param workingDir        the working directory (may be null)
+     * @param logPrefix         the SLF4J log prefix identifying the operation
+     * @param listener          the progress/log listener (may be null)
+     * @param extraEnvironment  extra environment variables for the child process
+     *                          (may be null or empty)
+     * @throws IOException            if the process cannot be started
+     * @throws InterruptedException if the wait for the process is interrupted
+     */
+    public static void executeExternalProcess(List<String> command, File workingDir, String logPrefix,
+            ProgressListener listener, Map<String, String> extraEnvironment)
+            throws IOException, InterruptedException {
+        ProcessBuilder builder = new ProcessBuilder(command).directory(workingDir).redirectErrorStream(true);
+        if (extraEnvironment != null) {
+            builder.environment().putAll(extraEnvironment);
+        }
+        Process process = builder.start();
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
@@ -294,6 +320,22 @@ public class DatabaseConfigurationUtils {
         if (exitCode != 0) {
             throw new IOException(logPrefix + " failed with exit code " + exitCode);
         }
+    }
+
+    /**
+     * Replaces every occurrence of the given secret in the text with a mask,
+     * so listener/log lines that would otherwise echo a credential (e.g. a
+     * client's error message quoting its arguments) are safe to display.
+     *
+     * @param text   the text to redact (null-safe)
+     * @param secret the secret to mask (an empty/null secret means no-op)
+     * @return the redacted text (null when the input is null)
+     */
+    public static String redactSecret(String text, String secret) {
+        if (text == null || secret == null || secret.isEmpty()) {
+            return text;
+        }
+        return text.replace(secret, "********");
     }
 
     /**
@@ -761,29 +803,28 @@ public class DatabaseConfigurationUtils {
 
             // Handle new MariaDB portable profile format
             if (engine.equalsIgnoreCase("MariaDB") && (json.has("createdDatabases") || json.has("createdUsers"))) {
-                try {
-                    MariadbProfile mProfile = new MariadbProfile(profileName);
-                    for (MariadbProfile.DatabaseInfo dbInfo : mProfile.getCreatedDatabases()) {
-                        DbInstance instance = new DbInstance();
-                        instance.name = dbInfo.name;
-                        instance.url = "jdbc:mariadb://127.0.0.1:" + mProfile.getPort() + "/" + dbInfo.name;
+                MariadbProfile mProfile = MariadbProfile.fromMetadataSnapshot(profileName, json);
+                if (!json.equals(ProfileMetadataStore.read(jsonPath))) {
+                    throw new IOException("MariaDB profile metadata changed while loading.");
+                }
+                for (MariadbProfile.DatabaseInfo dbInfo : mProfile.getCreatedDatabases()) {
+                    DbInstance instance = new DbInstance();
+                    instance.name = dbInfo.name;
+                    instance.url = "jdbc:mariadb://127.0.0.1:" + mProfile.getPort() + "/" + dbInfo.name;
 
-                        for (MariadbProfile.UserInfo uInfo : mProfile.getCreatedUsers()) {
-                            for (MariadbProfile.UserGrant grant : uInfo.grants) {
-                                if (grant.databaseId.equals("global") || grant.databaseId.equals(dbInfo.id)) {
-                                    DbUser user = new DbUser();
-                                    user.username = uInfo.username;
-                                    user.password = uInfo.password;
-                                    user.host = uInfo.host;
-                                    user.permissions = grant.permissions;
-                                    instance.users.add(user);
-                                }
+                    for (MariadbProfile.UserInfo uInfo : mProfile.getCreatedUsers()) {
+                        for (MariadbProfile.UserGrant grant : uInfo.grants) {
+                            if (grant.databaseId.equals("global") || grant.databaseId.equals(dbInfo.id)) {
+                                DbUser user = new DbUser();
+                                user.username = uInfo.username;
+                                user.password = uInfo.password;
+                                user.host = uInfo.host;
+                                user.permissions = grant.permissions;
+                                instance.users.add(user);
                             }
                         }
-                        profile.databases.add(instance);
                     }
-                } catch (Exception e) {
-                    logger.warn("Could not parse MariaDB profile '{}': {}", profileName, e.getMessage());
+                    profile.databases.add(instance);
                 }
             } else if (engine.equalsIgnoreCase("SQLite") && (json.has("DB.Url")
                     || json.has(SQLiteProfile.CFG_JOURNAL_MODE)
@@ -817,7 +858,9 @@ public class DatabaseConfigurationUtils {
                 }
             }
             return profile;
-        } catch (Exception e) {
+        } catch (IOException | RuntimeException e) {
+            logger.warn("Could not load {} database profile '{}' ({})",
+                    engine, profileName, e.getClass().getSimpleName());
             return null;
         }
     }

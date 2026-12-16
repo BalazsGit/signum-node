@@ -10,7 +10,6 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import java.awt.BorderLayout;
 import java.util.List;
@@ -18,8 +17,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * MariaDB per-profile panel — the new composed panel that took over the name
- * of the original monolith (redesign plan decision D3, P2).
+ * MariaDB per-profile panel with the shared lifecycle toolbar and configuration.
  * <p>
  * Composition (node {@code NodeProfilePanel} pattern, plan §3.3):
  * </p>
@@ -30,21 +28,18 @@ import java.util.function.Supplier;
  *   <li><b>Console tab</b> — {@link MariaDBConsolePanel}: the
  *       {@link MariaDBServerTasks} lifecycle output sink + daemon log tail +
  *       command input,</li>
- *   <li><b>Configuration tab</b> — the legacy monolith's content (steps 1-3:
- *       download/install/initialize, databases, users + property rows) in
- *       headerless mode; dedicated section panels (Connection / Properties /
- *       Server / Databases &amp; Users) replace it in P3.</li>
+ *   <li><b>Configuration tab</b> — the section-stacked editor.</li>
  * </ul>
  * <p>
  * The facade keeps the container ({@link MariaDBPanel}) contract — every
- * method the container calls is delegated to the legacy content, so the
- * swap is transparent.
+ * method the container calls is delegated to the corresponding editor.
  * </p>
  */
 public class MariaDBProfilePanel extends JPanel {
 
     private final String profileName;
-    private final MariaDBLegacyProfilePanel configuration;
+    private final MariadbProfile profile;
+    private final MariaDBConfigurationPanel configuration;
     private final MariaDBInfoBar infoBar;
     private final MariaDBServerTasks.Listener infoBarStateListener;
     private final MariaDBToolbar toolbar;
@@ -63,13 +58,14 @@ public class MariaDBProfilePanel extends JPanel {
      * @param mariadbProfileName the database profile this panel manages
      */
     public MariaDBProfilePanel(String mariadbProfileName) {
-        super(new BorderLayout());
-        this.profileName = mariadbProfileName;
+        this(new MariadbProfile(mariadbProfileName != null && !mariadbProfileName.trim().isEmpty()
+                ? mariadbProfileName.trim() : null));
+    }
 
-        // The legacy monolith renders ONLY its configuration content
-        // (headerless mode — this facade owns the control surface).
-        this.configuration = new MariaDBLegacyProfilePanel(mariadbProfileName, false);
-        MariadbProfile profile = configuration.getProfile();
+    MariaDBProfilePanel(MariadbProfile profile) {
+        super(new BorderLayout());
+        this.profile = java.util.Objects.requireNonNull(profile, "profile");
+        this.profileName = profile.getProfileName();
 
         // P1 control surface + non-modal lifecycle bridge.
         this.tasks = new MariaDBServerTasks(profile);
@@ -83,10 +79,11 @@ public class MariaDBProfilePanel extends JPanel {
         // The console includes the MariaDB server's own output.
         this.console = new MariaDBConsolePanel(profile);
         this.console.attach(tasks);
-
         this.tabs = new JTabbedPane();
         this.tabs.addTab("Console", console);
-        this.tabs.addTab("Configuration", new JScrollPane(configuration));
+        this.configuration = new MariaDBConfigurationPanel(profile, tasks);
+        this.configuration.setProfileProgressSink(console::appendLine);
+        this.tabs.addTab("Configuration", this.configuration);
 
         JPanel north = new JPanel(new BorderLayout());
         north.add(infoBar, BorderLayout.NORTH);
@@ -100,8 +97,8 @@ public class MariaDBProfilePanel extends JPanel {
 
     // ── composition accessors ───────────────────────────────────────────────
 
-    /** The legacy configuration content (the monolith in headerless mode). */
-    public MariaDBLegacyProfilePanel getConfigurationContent() {
+    /** The section-stacked configuration content. */
+    public MariaDBConfigurationPanel getConfigurationContent() {
         return configuration;
     }
 
@@ -132,34 +129,38 @@ public class MariaDBProfilePanel extends JPanel {
 
     /** The database profile name this panel manages. */
     public String getMariaDBProfileName() {
-        return configuration.getMariaDBProfileName();
+        return profileName;
     }
 
     /** The {@link MariadbProfile} owned by this panel. */
     public MariadbProfile getProfile() {
-        return configuration.getProfile();
+        return profile;
     }
 
-    // ── host contract (DatabaseEnginePanel) — delegated to the legacy ──────
+    // ── host contract (DatabaseEnginePanel) ────────────────────────────────
 
-    /** @see MariaDBLegacyProfilePanel#getUnsavedChangesReport() */
-    public String getUnsavedChangesReport() {
-        return configuration.getUnsavedChangesReport();
-    }
-
-    /** @see MariaDBLegacyProfilePanel#hasUnsavedChanges() */
+    /**
+     * The host unsaved-changes contract includes all section editor drafts.
+     */
     public boolean hasUnsavedChanges() {
         return configuration.hasUnsavedChanges();
     }
 
+    /**
+     * The host unsaved-changes report.
+     */
+    public String getUnsavedChangesReport() {
+        return configuration.getUnsavedChangesReport();
+    }
+
     /** @see MariaDBLegacyProfilePanel#getCurrentProfileSettings() */
     public JsonObject getCurrentProfileSettings() {
-        return configuration.getCurrentProfileSettings();
+        return configuration.initializationEditor().getCurrentProfileSettings();
     }
 
     /** @see MariaDBLegacyProfilePanel#setAppliedProfileSettings(JsonObject) */
     public void setAppliedProfileSettings(JsonObject settings) {
-        configuration.setAppliedProfileSettings(settings);
+        configuration.initializationEditor().setAppliedProfileSettings(settings);
     }
 
     /** @see MariaDBLegacyProfilePanel#setOnDirtyStatusChanged(Runnable) */
@@ -169,52 +170,52 @@ public class MariaDBProfilePanel extends JPanel {
 
     /** @see MariaDBLegacyProfilePanel#getAllPropertyRows() */
     public List<PropertyRow> getAllPropertyRows() {
-        return configuration.getAllPropertyRows();
+        return configuration.initializationEditor().getAllPropertyRows();
     }
 
     /** @see MariaDBLegacyProfilePanel#getPropertyComponents() */
     public Map<String, JComponent> getPropertyComponents() {
-        return configuration.getPropertyComponents();
+        return configuration.initializationEditor().getPropertyComponents();
     }
 
     /** @see MariaDBLegacyProfilePanel#getValueSuppliers() */
     public Map<String, Supplier<String>> getValueSuppliers() {
-        return configuration.getValueSuppliers();
+        return configuration.initializationEditor().getValueSuppliers();
     }
 
     /** @see MariaDBLegacyProfilePanel#getHelpTexts() */
     public Map<String, String> getHelpTexts() {
-        return configuration.getHelpTexts();
+        return configuration.initializationEditor().getHelpTexts();
     }
 
     /** @see MariaDBLegacyProfilePanel#getDefaultValues() */
     public Map<String, String> getDefaultValues() {
-        return configuration.getDefaultValues();
+        return configuration.initializationEditor().getDefaultValues();
     }
 
     /** @see MariaDBLegacyProfilePanel#setPathLabel(JLabel) */
     public void setPathLabel(JLabel label) {
-        configuration.setPathLabel(label);
+        configuration.installationEditor().setPathLabel(label);
     }
 
     /** @see MariaDBLegacyProfilePanel#setDownloadDatabaseBtn(JButton) */
     public void setDownloadDatabaseBtn(JButton button) {
-        configuration.setDownloadDatabaseBtn(button);
+        configuration.installationEditor().setDownloadDatabaseBtn(button);
     }
 
     /** @see MariaDBLegacyProfilePanel#setDownloadStatusLabel(JLabel) */
     public void setDownloadStatusLabel(JLabel label) {
-        configuration.setDownloadStatusLabel(label);
+        configuration.installationEditor().setDownloadStatusLabel(label);
     }
 
     /** @see MariaDBLegacyProfilePanel#setStep1StatusIcon(JLabel) */
     public void setStep1StatusIcon(JLabel label) {
-        configuration.setStep1StatusIcon(label);
+        configuration.installationEditor().setStep1StatusIcon(label);
     }
 
     /** @see MariaDBLegacyProfilePanel#setStep2StatusIcon(JLabel) */
     public void setStep2StatusIcon(JLabel label) {
-        configuration.setStep2StatusIcon(label);
+        configuration.initializationEditor().setStep2StatusIcon(label);
     }
 
     /** @see MariaDBLegacyProfilePanel#setGlobalSettings(GlobalSettings) */
@@ -229,7 +230,7 @@ public class MariaDBProfilePanel extends JPanel {
 
     /**
      * Refreshes all UI colors (appearance change) — the header, the tabs and
-     * the legacy content.
+     * the embedded editors.
      */
     public void refreshUIColors() {
         configuration.refreshUIColors();
@@ -308,6 +309,7 @@ public class MariaDBProfilePanel extends JPanel {
      * the profile tab is removed.
      */
     public void dispose() {
+        configuration.dispose();
         toolbar.dispose();
         console.dispose();
         infoBar.dispose();

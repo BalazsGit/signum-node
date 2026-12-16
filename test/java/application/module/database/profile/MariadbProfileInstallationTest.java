@@ -54,13 +54,16 @@ class MariadbProfileInstallationTest {
             assertThrows(IOException.class, () -> profile.install("https://example.invalid/mariadb.zip",
                     "11.4", "x64", null, cancelled));
             assertFalse(Files.exists(target), "a cancelled installation must not create a profile");
-            assertFalse(profile.isStep1Completed());
+            assertFalse(profile.isInstalled());
 
             profile.install("https://example.invalid/mariadb.zip", "11.4", "x64", null);
             assertTrue(Files.isRegularFile(target.resolve("profile.json")));
-            assertTrue(profile.isStep1Completed());
-            assertTrue(new MariadbProfile("new-profile").isStep1Completed());
+            assertTrue(profile.isInstalled());
+            assertTrue(new MariadbProfile("new-profile").isInstalled());
             assertEquals(target, profile.getProfileRootPath());
+            profile.saveToProfileJson(Map.of("instanceInitialized", true));
+            assertTrue(new MariadbProfile("new-profile").isInstanceInitialized(),
+                    "the published profile retains the staged metadata baseline");
             try (java.util.stream.Stream<Path> entries = Files.list(databaseDir)) {
                 assertFalse(entries.anyMatch(path -> path.getFileName().toString().startsWith(".mariadb-install-")),
                         "temporary installation directories must be cleaned up");
@@ -95,7 +98,7 @@ class MariadbProfileInstallationTest {
             assertThrows(IOException.class,
                     () -> profile.install("https://example.invalid/mariadb.zip", "11.4", "x64", null));
             assertEquals("existing", Files.readString(target.resolve("owner.txt")));
-            assertFalse(profile.isStep1Completed());
+            assertFalse(profile.isInstalled());
         }
     }
 
@@ -117,8 +120,8 @@ class MariadbProfileInstallationTest {
             }
 
             assertThrows(IOException.class, () -> failing.install("https://example.invalid/mariadb.zip", "11.4", "x64", null));
-            assertFalse(failing.isStep1Completed());
-            assertFalse(failing.isReady());
+            assertFalse(failing.isInstalled());
+            assertFalse(failing.isStartable());
             assertNull(failing.getInstalledVersion());
             assertNull(failing.getDownloadedVersion());
             assertNull(failing.getDownloadedOs());
@@ -126,10 +129,10 @@ class MariadbProfileInstallationTest {
             assertNull(failing.getBinaryFolderName());
 
             MariadbProfile retry = new MariadbProfile("test-profile");
-            assertFalse(retry.isStep1Completed());
+            assertFalse(retry.isInstalled());
             retry.install("https://example.invalid/mariadb.zip", "11.4", "x64", null);
             MariadbProfile reloaded = new MariadbProfile("test-profile");
-            assertTrue(reloaded.isStep1Completed());
+            assertTrue(reloaded.isInstalled());
             assertEquals("11.4", reloaded.getInstalledVersion());
         }
     }

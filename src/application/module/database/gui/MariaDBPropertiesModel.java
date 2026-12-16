@@ -111,14 +111,14 @@ public class MariaDBPropertiesModel {
                 return profile.getDownloadedOs();
             case "downloadedArch":
                 return profile.getDownloadedArch();
-            case "step1Completed":
-                return String.valueOf(profile.isStep1Completed());
-            case "step2Completed":
-                return String.valueOf(profile.isStep2Completed());
-            case "step3Completed":
-                return String.valueOf(profile.isStep3Completed());
-            case "isReady":
-                return String.valueOf(profile.isReady());
+            case "installed":
+                return String.valueOf(profile.isInstalled());
+            case "instanceInitialized":
+                return String.valueOf(profile.isInstanceInitialized());
+            case "provisioned":
+                return String.valueOf(profile.hasProvisioningRecords());
+            case "startable":
+                return String.valueOf(profile.isStartable());
             case "adminUsername":
                 return profile.getAdminUsername();
             case "adminPassword":
@@ -171,17 +171,13 @@ public class MariaDBPropertiesModel {
             case "downloadedArch":
                 profile.setDownloadedArch(value);
                 break;
-            case "step1Completed":
-                profile.setStep1Completed(Boolean.parseBoolean(value));
-                break;
-            case "step2Completed":
-                profile.setStep2Completed(Boolean.parseBoolean(value));
-                break;
-            case "step3Completed":
-                profile.setStep3Completed(Boolean.parseBoolean(value));
-                break;
-            case "isReady":
-                profile.setReady(Boolean.parseBoolean(value));
+            // Derived/persisted facts (installed, instanceInitialized,
+            // provisioned, startable) are managed by the install/init/
+            // provisioning operations — property editing is a no-op for them.
+            case "installed":
+            case "instanceInitialized":
+            case "provisioned":
+            case "startable":
                 break;
             case "adminUsername":
                 profile.setAdminUsername(value);

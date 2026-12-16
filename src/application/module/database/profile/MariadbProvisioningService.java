@@ -75,6 +75,7 @@ public final class MariadbProvisioningService {
 
     private final MariadbProfile profile;
     private final ConnectionFactory connections;
+    private final java.util.function.BiConsumer<MariadbProfile, Set<String>> committed;
 
     /**
      * @param profile     the profile to provision (must not be null)
@@ -82,6 +83,11 @@ public final class MariadbProvisioningService {
      * @throws IllegalArgumentException when a dependency is null
      */
     public MariadbProvisioningService(MariadbProfile profile, ConnectionFactory connections) {
+        this(profile, connections, (saved, keys) -> { });
+    }
+
+    MariadbProvisioningService(MariadbProfile profile, ConnectionFactory connections,
+            java.util.function.BiConsumer<MariadbProfile, Set<String>> committed) {
         if (profile == null) {
             throw new IllegalArgumentException("The profile must not be null.");
         }
@@ -90,6 +96,7 @@ public final class MariadbProvisioningService {
         }
         this.profile = profile;
         this.connections = connections;
+        this.committed = committed;
     }
 
     /**
@@ -100,6 +107,13 @@ public final class MariadbProvisioningService {
      */
     public static MariadbProvisioningService production(MariadbProfile profile) {
         return new MariadbProvisioningService(profile, DriverManager::getConnection);
+    }
+
+    /** Creates a service that reports fields actually committed by this editor. */
+    public static MariadbProvisioningService production(MariadbProfile profile,
+            java.util.function.BiConsumer<MariadbProfile, Set<String>> committed) {
+        return new MariadbProvisioningService(profile, DriverManager::getConnection,
+                java.util.Objects.requireNonNull(committed, "committed"));
     }
 
     /** The profile being provisioned (steps read its port, version and created items). */
@@ -217,6 +231,71 @@ public final class MariadbProvisioningService {
     }
 
     /**
+     * Changes the saved administrator account on the running instance.
+     * A failure after a server statement is attempted requires manual verification:
+     * MariaDB account DDL and the profile metadata write are not transactional.
+     */
+    public ProvisioningResult changeAdminCredentials(String newUsername, String newPassword) {
+        String oldUser = MariadbSqlIdentifiers.requireUserName(profile.getAdminUsername());
+        String newUser = MariadbSqlIdentifiers.requireUserName(newUsername);
+        if (newPassword == null) {
+            throw new IllegalArgumentException("The new admin password must not be null.");
+        }
+        String oldPassword = profile.getAdminPassword();
+        if (oldPassword == null) {
+            throw new IllegalStateException("The saved admin password is unavailable.");
+        }
+        try {
+            profile.verifyMetadataBaseline(Set.of("adminUsername", "adminPassword"));
+            if (profile.inspectInstance() != MariadbProfile.InstanceStatus.RUNNING) {
+                return new ProvisioningResult(newUser, Status.FAILED,
+                        "Start the profile's MariaDB server and verify the saved admin access first.", false);
+            }
+        } catch (IOException e) {
+            LOG.warn("Cannot verify admin change prerequisites for profile '{}': {}",
+                    profile.getProfileName(), e.getClass().getSimpleName());
+            return new ProvisioningResult(newUser, Status.FAILED,
+                    "Cannot verify the profile or its saved credentials. Reopen the profile and check access.", false);
+        }
+
+        boolean attempted = false;
+        try (Connection conn = openAdmin()) {
+            setSafeSqlMode(conn);
+            try (Statement stmt = conn.createStatement()) {
+                String host = MariadbSqlIdentifiers.quoteString("localhost");
+                String oldAccount = MariadbSqlIdentifiers.quoteString(oldUser) + "@" + host;
+                String newAccount = MariadbSqlIdentifiers.quoteString(newUser) + "@" + host;
+                if (!oldUser.equals(newUser)) {
+                    attempted = true;
+                    stmt.execute("RENAME USER " + oldAccount + " TO " + newAccount);
+                }
+                attempted = true;
+                stmt.execute("ALTER USER " + newAccount + " IDENTIFIED BY "
+                        + MariadbSqlIdentifiers.quoteString(newPassword));
+            }
+        } catch (SQLException e) {
+            LOG.warn("Admin credential change failed for profile '{}' (server change attempted: {}).",
+                    profile.getProfileName(), attempted);
+            String message = attempted
+                    ? "The server may have changed the admin account. Verify the username and password before retrying."
+                    : "Could not connect or configure a safe SQL session. The admin account was not changed.";
+            return new ProvisioningResult(newUser, Status.FAILED, message, attempted);
+        }
+        try {
+            profile.saveToProfileJson(Map.of("adminUsername", newUser, "adminPassword", newPassword));
+        } catch (IOException e) {
+            LOG.warn("Admin credentials changed on the server but could not be saved for profile '{}'.",
+                    profile.getProfileName());
+            return new ProvisioningResult(newUser, Status.FAILED,
+                    "The server credentials changed, but the profile could not be saved. "
+                    + "Reopen the profile and test access using the new credentials.", true);
+        }
+        profile.setAdminUsername(newUser);
+        profile.setAdminPassword(newPassword);
+        return new ProvisioningResult(newUser, Status.EXISTED, null, false);
+    }
+
+    /**
      * Tests the profile's admin access: ensures the instance is running, then
      * opens a connection with the stored admin credentials. A successful test
      * persists those credentials in the profile metadata (the verified pair).
@@ -236,9 +315,9 @@ public final class MariadbProvisioningService {
         try {
             profile.ensureInstanceRunning(listener);
             try (Connection conn = openAdmin()) {
-                conn.isValid(5);
+                if (!conn.isValid(5)) throw new SQLException("The admin connection is not valid.");
             }
-            persistProfile();
+            persistProfile(Map.of("adminUsername", user, "adminPassword", password));
             progress(listener, "Admin access verified.", 100);
             return new ProvisioningResult(user, Status.EXISTED, null);
         } catch (Exception ex) {
@@ -247,6 +326,52 @@ public final class MariadbProvisioningService {
                     profile.getProfileName(), user, detail);
             return new ProvisioningResult(user, Status.FAILED, detail);
         }
+    }
+
+    /**
+     * Attach-session server-state gate (follow-up plan §2.3): verifies the
+     * local MariaDB instance is {@link MariadbProfile.InstanceStatus#RUNNING}
+     * <b>without starting it</b>. In an attach session the wizard must never
+     * auto-install or auto-start the server — a stopped, port-conflicted or
+     * unverifiable instance is an explicit error so the user starts the server
+     * in the Database module instead. This is a pure read: unlike
+     * {@link #testAdminAccess} it never calls {@code ensureInstanceRunning}.
+     *
+     * @param listener progress callback (may be null)
+     * @return {@code EXISTED} when the instance is running, {@code FAILED}
+     *         with a sanitized reason otherwise; {@code serverMayHaveChanged}
+     *         is always {@code false} (the gate never touches the server)
+     */
+    public ProvisioningResult requireInstanceRunning(ProgressListener listener) {
+        String name = profile.getProfileName();
+        MariadbProfile.InstanceStatus status;
+        try {
+            status = profile.inspectInstance();
+        } catch (Exception ex) {
+            return new ProvisioningResult(name, Status.FAILED, userFacing(ex), false);
+        }
+        if (status == MariadbProfile.InstanceStatus.RUNNING) {
+            if (listener != null) {
+                listener.onProgress("MariaDB is running.", 100);
+            }
+            return new ProvisioningResult(name, Status.EXISTED, null);
+        }
+        String reason;
+        switch (status) {
+            case STOPPED:
+                reason = "The MariaDB instance is not running. Start it in the Database module — "
+                        + "the attach wizard never installs or starts it.";
+                break;
+            case PORT_IN_USE:
+                reason = "Port " + profile.getPort()
+                        + " is used by a different MariaDB data directory.";
+                break;
+            case UNVERIFIED:
+            default:
+                reason = "Cannot verify the MariaDB instance on port " + profile.getPort()
+                        + ". Check the profile configuration and administrator credentials.";
+        }
+        return new ProvisioningResult(name, Status.FAILED, reason, false);
     }
 
     // ------------------------------------------------------------------
@@ -447,15 +572,15 @@ public final class MariadbProvisioningService {
                 .findFirst().orElse(null);
         if (existing == null) {
             profile.addCreatedDatabase(to, "", "");
+            persistProfile(Map.of("createdDatabases", profile.getCreatedDatabases()));
         } else {
             try {
                 profile.updateDatabase(existing.id, from, to, existing.user, existing.permissions);
+                committed.accept(profile, Set.of("createdDatabases"));
             } catch (IOException e) {
                 throw new IllegalStateException("Could not save the profile metadata.", e);
             }
         }
-        markStep3Completed();
-        persistProfile();
     }
 
     /**
@@ -1092,6 +1217,7 @@ public final class MariadbProvisioningService {
             }
             try {
                 profile.updateUserGrants(saved.username, saved.host, grants);
+                committed.accept(profile, Set.of("createdUsers"));
             } catch (IOException ex) {
                 throw new SQLException("Could not save server privileges to the profile.", ex);
             }
@@ -1275,6 +1401,7 @@ public final class MariadbProvisioningService {
                 }
                 metadataRemovalAttempted = true;
                 profile.removeUser(saved.id);
+                committed.accept(profile, Set.of("createdUsers"));
                 metadataRemoved = true;
             }
             return new ProvisioningResult(account, Status.EXISTED, null, false);
@@ -1351,40 +1478,33 @@ public final class MariadbProvisioningService {
         }
     }
 
-    /** Records a successfully created database (model + profile.json + step flags). */
+    /** Records a successfully created database (model + profile.json; the record itself is the durable step-3 fact). */
     private void persistCreatedDatabase(String name) {
         profile.addCreatedDatabase(name, "", "");
-        markStep3Completed();
-        persistProfile();
+        persistProfile(Map.of("createdDatabases", profile.getCreatedDatabases()));
         LOG.info("Database '{}' recorded in profile '{}'.", name, profile.getProfileName());
     }
 
-    /** Records a successfully created user with its grants (model + profile.json + step flags). */
+    /** Records a successfully created user with its grants (model + profile.json; the record itself is the durable step-3 fact). */
     private void persistCreatedUser(String user, String host, String password,
             List<MariadbProfile.UserGrant> grants) {
         try {
             profile.addCreatedUser(user, password, host, grants);
+            committed.accept(profile, Set.of("createdUsers"));
         } catch (IOException e) {
             LOG.error("The user was created on the server but could not be saved to profile '{}'",
                     profile.getProfileName(), e);
             throw new IllegalStateException("The user was created on the server but could not be "
                     + "saved to the profile metadata.", e);
         }
-        markStep3Completed();
-        persistProfile();
         LOG.info("User '{}'@'{}' recorded in profile '{}'.", user, host, profile.getProfileName());
     }
 
-    /** Step-3 (databases + users configured) complete, readiness refreshed. */
-    private void markStep3Completed() {
-        profile.setStep3Completed(true);
-        profile.updateReadiness();
-    }
-
-    /** Writes the current profile snapshot to profile.json (atomic in MariadbProfile). */
-    private void persistProfile() {
+    /** Writes the fields changed by this operation without replacing unrelated metadata. */
+    private void persistProfile(Map<String, Object> updates) {
         try {
-            profile.saveToProfileJson(Map.of());
+            profile.saveToProfileJson(updates);
+            committed.accept(profile, updates.keySet());
         } catch (IOException e) {
             LOG.error("Could not persist the profile metadata for '{}'", profile.getProfileName(), e);
             throw new IllegalStateException("Could not save the profile metadata.", e);

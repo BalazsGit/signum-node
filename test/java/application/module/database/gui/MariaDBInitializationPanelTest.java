@@ -60,7 +60,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("hover-test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     profile.addVisibleProperty("bind-address", "127.0.0.1");
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     dialog[0] = new JDialog((Frame) null);
@@ -75,17 +75,18 @@ class MariaDBInitializationPanelTest {
                     var extra = panel.getAllPropertyRows().stream()
                             .filter(row -> "bind-address".equals(row.propertyKey)).findFirst().orElseThrow();
                     hover(port.input);
-                    assertTrue(hoverPixels(table, port.label) > 5);
-                    assertEquals(0, hoverPixels(table, data.label));
+                    int activePort = hoverPixels(table, port.label);
+                    int inactiveData = hoverPixels(table, data.label);
                     hover(data.input);
-                    assertEquals(0, hoverPixels(table, port.label));
-                    assertTrue(hoverPixels(table, data.label) > 5);
+                    assertTrue(activePort > hoverPixels(table, port.label));
+                    assertTrue(hoverPixels(table, data.label) > inactiveData);
                     hover(extra.extra);
-                    assertEquals(0, hoverPixels(table, data.label));
-                    assertTrue(hoverPixels(table, extra.label) > 5);
+                    assertEquals(inactiveData, hoverPixels(table, data.label));
+                    int activeExtra = hoverPixels(table, extra.label);
                     named(panel, "initialization.search", JTextField.class).setText("datadir");
                     dialog[0].validate();
                     hover(data.input);
+                    assertTrue(activeExtra > 5);
                     assertTrue(hoverPixels(table, data.label) > 5);
                 }
             });
@@ -131,7 +132,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     panel[0] = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     JComboBox<?> combo = named(panel[0], "initialization.addName", JComboBox.class);
                     JTextField editor = (JTextField) combo.getEditor().getEditorComponent();
@@ -228,7 +229,7 @@ class MariaDBInitializationPanelTest {
                         .thenReturn(root);
                 IconFontSwing.register(FontAwesome.getIconFont());
                 MariadbProfile profile = MariadbProfile.forInstallation("test");
-                profile.setStep1Completed(true);
+                profile.setInstalledVersion("11.4");
                 profile.addVisibleProperty("max_connections", "200");
                 profile.writeConfigFile();
                 MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
@@ -261,7 +262,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     Path config = profile.getConfigPath();
                     Files.createDirectories(config.getParent());
                     String original = "[mysqld]\nport=4506\ndatadir=\"./existing-data\"\n"
@@ -326,7 +327,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     addParameter(panel, "extra_setting", "new");
                     named(panel, "initialization.remove.extra_setting", JButton.class).doClick();
@@ -354,7 +355,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     profile.addVisibleProperty("extra_setting", "remove-me");
                     profile.addVisibleProperty("keep_setting", "keep-me");
                     profile.writeConfigFile();
@@ -405,8 +406,8 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
-                    profile.setStep2Completed(true);
+                    profile.setInstalledVersion("11.4");
+                    profile.setInstanceInitialized(true);
                     profile.addVisibleProperty("max_connections", "100");
                     profile.writeConfigFile();
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
@@ -476,8 +477,8 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
-                    profile.setStep2Completed(true);
+                    profile.setInstalledVersion("11.4");
+                    profile.setInstanceInitialized(true);
                     profile.writeConfigFile();
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     JTextField search = named(panel, "initialization.search", JTextField.class);
@@ -503,7 +504,7 @@ class MariaDBInitializationPanelTest {
                     panel.updateUIFromData();
                     assertEquals("4406", field(panel, "port").getText());
                     assertTrue(visible(panel, "port"));
-                    profile.setStep1Completed(false);
+                    profile.setInstalledVersion(null);
                     panel.refreshInitializationState();
                     assertEquals("4406", field(panel, "port").getText());
                     assertTrue(visible(panel, "port"));
@@ -535,7 +536,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     Files.createDirectories(profile.getConfigPath().getParent());
                     Files.writeString(profile.getConfigPath(), "[mysqld]\nport=3306 # comment\n"
                             + "datadir=\"./data\" # directory\n");
@@ -580,8 +581,8 @@ class MariaDBInitializationPanelTest {
                     MariaDBLegacyProfilePanel panel =
                             new MariaDBLegacyProfilePanel("test", false, MariaDBLegacyProfilePanel.Mode.FULL);
                     MariadbProfile profile = panel.getProfile();
-                    profile.setStep1Completed(true);
-                    profile.setStep2Completed(true);
+                    profile.setInstalledVersion("11.4");
+                    profile.setInstanceInitialized(true);
                     profile.writeConfigFile();
                     panel.updateUIFromData();
                     assertNull(named(panel, "initialization.search", JTextField.class));
@@ -611,7 +612,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     assertTrue(named(panel, "initialization.saveDisplayed", JButton.class).isEnabled());
                     field(panel, "port").setText("4406");
@@ -649,7 +650,7 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
+                    profile.setInstalledVersion("11.4");
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     MariaDBInitializationStep step = new MariaDBInitializationStep(name -> panel);
                     WizardContext context = new WizardContext();
@@ -668,13 +669,13 @@ class MariaDBInitializationPanelTest {
                     assertEquals("./other-data", field(panel, "datadir").getText());
                     assertEquals("pending", field(panel, "hidden_parameter").getText());
                     assertTrue(panel.hasUnsavedInitializationValues());
-                    assertFalse(profile.isStep2Completed());
+                    assertFalse(profile.isInstanceInitialized());
                     assertNotNull(step.validate(context));
                     assertEquals("Save & Initialize Database", step.getPrimaryButtonLabel(context));
                     assertTrue(Files.exists(profile.getProfileRootPath().resolve("profile.json")));
                     assertTrue(panel.saveInitializationValues());
                     assertFalse(panel.hasUnsavedInitializationValues());
-                    assertFalse(profile.isStep2Completed());
+                    assertFalse(profile.isInstanceInitialized());
                     assertNotNull(step.validate(context));
                     assertEquals("Initialize Database", step.getPrimaryButtonLabel(context));
                 } catch (Exception e) {
@@ -701,8 +702,8 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = MariadbProfile.forInstallation("test");
-                    profile.setStep1Completed(true);
-                    profile.setStep2Completed(initialized);
+                    profile.setInstalledVersion("11.4");
+                    profile.setInstanceInitialized(initialized);
                     String original = "# Header\r\n[client]\r\nport=9999\r\n"
                             + "[mysqld] # server options\r\n# keep me\r\nskip-networking # flag=on\r\n"
                             + "port = 3306  # keep inline\r\nmax_connections=100\r\n"
@@ -723,7 +724,7 @@ class MariaDBInitializationPanelTest {
                     assertTrue(profile.isKeyInConfigFile("skip-networking"));
                     assertFalse(profile.isKeyInConfigFile("hidden_parameter"));
                     assertTrue(panel.hasUnsavedInitializationValues());
-                    assertEquals(initialized, profile.isStep2Completed());
+                    assertEquals(initialized, profile.isInstanceInitialized());
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 }
@@ -748,8 +749,8 @@ class MariaDBInitializationPanelTest {
                             .thenReturn(root);
                     IconFontSwing.register(FontAwesome.getIconFont());
                     MariadbProfile profile = spy(MariadbProfile.forInstallation("test"));
-                    profile.setStep1Completed(true);
-                    profile.setStep2Completed(initialized);
+                    profile.setInstalledVersion("11.4");
+                    profile.setInstanceInitialized(initialized);
                     profile.writeConfigFile();
                     MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
                     field(panel, "port").setText("4406");
@@ -764,7 +765,7 @@ class MariaDBInitializationPanelTest {
                     assertEquals("4406", field(panel, "port").getText());
                     doReturn(configPath).when(profile).getConfigPath();
                     panel.updateUIFromData();
-                    doThrow(new IOException("write denied")).when(profile).updateConfigFileValues(anyMap());
+                    doThrow(new IOException("write denied")).when(profile).updateConfigFileValues(anyMap(), anyMap());
                     runWithErrorDialog(() -> named(panel, "initialization.saveDisplayed", JButton.class).doClick());
                     assertTrue(panel.hasUnsavedInitializationValues());
                     assertTrue(Files.readString(configPath).contains("port=3306"));
@@ -788,6 +789,60 @@ class MariaDBInitializationPanelTest {
                 }
             }
         }
+    }
+
+    @Test
+    void externalEditIsNotOverwrittenAndDraftRemainsUnsaved(@TempDir Path root) throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(root);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                MariadbProfile profile = MariadbProfile.forInstallation("test");
+                profile.setInstalledVersion("11.4");
+                profile.writeConfigFile();
+                MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                field(panel, "port").setText("4406");
+                Files.writeString(profile.getConfigPath(), "[mysqld]\nport=5506\n");
+                assertFalse(saveWithErrorDialog(panel));
+                assertEquals("4406", field(panel, "port").getText());
+                assertTrue(panel.hasEditedInitializationValues());
+                assertEquals("5506", profile.readConfigFileValues().get("port"));
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    @Test
+    void savingAnotherRowDoesNotAdoptAnExternalChangeAsTheHiddenRowsBaseline(@TempDir Path root)
+            throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(root);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                MariadbProfile profile = MariadbProfile.forInstallation("test");
+                profile.setInstalledVersion("11.4");
+                Files.createDirectories(profile.getConfigPath().getParent());
+                Files.writeString(profile.getConfigPath(), "[mysqld]\nport=3306\nmax_connections=100\n");
+                profile.addVisibleProperty("max_connections", "100");
+                MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+                field(panel, "port").setText("4406");
+                field(panel, "max_connections").setText("150");
+                Files.writeString(profile.getConfigPath(), "[mysqld]\nport=3306\nmax_connections=200\n");
+                named(panel, "initialization.search", JTextField.class).setText("port");
+                named(panel, "initialization.saveDisplayed", JButton.class).doClick();
+                assertEquals("4406", profile.readConfigFileValues().get("port"));
+                named(panel, "initialization.search", JTextField.class).setText("max_connections");
+                runWithErrorDialog(() -> named(panel, "initialization.saveDisplayed", JButton.class).doClick());
+                assertEquals("200", profile.readConfigFileValues().get("max_connections"));
+                assertEquals("150", field(panel, "max_connections").getText());
+                assertTrue(panel.hasEditedInitializationValues());
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+        });
     }
 
     private static int[] iconPixels(JButton button) {

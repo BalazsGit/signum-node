@@ -51,11 +51,13 @@ class DatabaseActionIconTest {
                 DatabaseActionIcon.VALIDATION_SUCCESS.icon(15));
         assertSame(IconFontCache.buildIcon(FontAwesome.TIMES_CIRCLE, 15, GuiColors.getContrastRed()),
                 DatabaseActionIcon.VALIDATION_ERROR.icon(15));
-        assertSame(IconFontCache.buildIcon(FontAwesome.PLAY, 15, GuiColors.getApplied()),
+        // Node toolbar parity: START is the start green PLAY; STOP is the red
+        // POWER_OFF shutdown control; RESTART is the neutral REFRESH.
+        assertSame(IconFontCache.buildIcon(FontAwesome.PLAY, 15, GuiColors.getPeerActive()),
                 DatabaseActionIcon.START.icon(15));
-        assertSame(IconFontCache.buildIcon(FontAwesome.STOP, 15, GuiColors.getContrastRed()),
+        assertSame(IconFontCache.buildIcon(FontAwesome.POWER_OFF, 15, GuiColors.getContrastRed()),
                 DatabaseActionIcon.STOP.icon(15));
-        assertSame(IconFontCache.buildIcon(FontAwesome.REFRESH, 15, GuiColors.getSaved()),
+        assertSame(IconFontCache.buildIcon(FontAwesome.REFRESH, 15, GuiColors.getButtonIcon()),
                 DatabaseActionIcon.RESTART.icon(15));
     }
 }

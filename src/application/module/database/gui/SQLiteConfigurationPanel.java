@@ -234,7 +234,8 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         profileComboBox.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
         profileComboBox.setRenderer(
                 ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName,
-                        () -> activeProfileName, () -> unsavedProfiles, () -> initialProfileName));
+                        () -> activeProfileName, () -> unsavedProfiles, () -> initialProfileName,
+                        profileComboBox));
         profileComboBox.addActionListener(e -> {
             if (isInitialized)
                 loadProfileInternal((String) profileComboBox.getSelectedItem());
@@ -1487,11 +1488,13 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
     private JPanel addProfileHelpReadingCues() {
         JPanel content = HelpDialog.tabContent();
         HelpDialog.addSubsection(content, "Color descriptions");
-        JLabel selectedSquare = new JLabel("■");
-        selectedSquare.setForeground(GuiColors.getSelected());
-        content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "The profile selected in the editor (loaded), but not currently applied."));
-        HelpDialog.addRowGap(content);
+        if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR) {
+            JLabel selectedSquare = new JLabel("■");
+            selectedSquare.setForeground(GuiColors.getSelected());
+            content.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                    "The profile selected in the editor, but not currently applied."));
+            HelpDialog.addRowGap(content);
+        }
         JLabel appliedSquare = new JLabel("■");
         appliedSquare.setForeground(GuiColors.getApplied());
         content.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,

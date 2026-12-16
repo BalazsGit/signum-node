@@ -356,6 +356,9 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
                     actualPanel.dispose();
                     return; // Tab was removed in the meantime
                 }
+                if (globalSettings != null) {
+                    actualPanel.setGlobalSettings(globalSettings);
+                }
                 loadedProfilePanels.put(profileName, actualPanel);
                 actualPanel.getTabs().addChangeListener(e -> refreshProfiles());
 

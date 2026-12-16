@@ -1,133 +1,129 @@
 package application.module.database.gui;
 
 import application.module.database.profile.MariadbProfile;
+import application.module.database.utils.DatabaseConfigurationUtils;
+import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
-import javax.swing.JComponent;
+import javax.swing.JComboBox;
+import javax.swing.JCheckBox;
+import javax.swing.JFrame;
 import javax.swing.JScrollPane;
-import javax.swing.JTabbedPane;
 import javax.swing.SwingUtilities;
-import java.util.concurrent.atomic.AtomicReference;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Point;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
-/**
- * Tests for the new composed {@link MariaDBProfilePanel} (P2, plan §5/§3.3):
- * the tab composition and order (Console / Configuration), the
- * control-surface wiring (info bar over toolbar, both bound to the shared
- * {@link MariaDBServerTasks} bridge), the headerless legacy content inside
- * the Configuration tab, and the host-contract delegation (D3 name takeover).
- */
-@DisplayName("MariaDBProfilePanel composition (P2)")
 class MariaDBProfilePanelSectionsTest {
 
-    private static final String PROFILE_NAME = "p2-sections";
-
-    private static MariaDBProfilePanel panel;
-
-    @BeforeAll
-    static void setUp() throws Exception {
-        AtomicReference<Throwable> error = new AtomicReference<>();
+    @Test
+    void oneConfigurationTabSharesProfileAndReportsInstanceEdits(@TempDir Path root) throws Exception {
+        AtomicInteger notifications = new AtomicInteger();
         SwingUtilities.invokeAndWait(() -> {
-            try {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
                 IconFontSwing.register(FontAwesome.getIconFont());
-                panel = new MariaDBProfilePanel(PROFILE_NAME);
-            } catch (Throwable t) {
-                error.set(t);
+                MariadbProfile profile = spy(MariadbProfile.forInstallation("sections-test"));
+                doReturn(MariadbProfile.InstanceStatus.STOPPED).when(profile).inspectInstance();
+                MariaDBProfilePanel panel = new MariaDBProfilePanel(profile);
+                try {
+                    assertEquals(2, panel.getTabs().getTabCount());
+                    assertEquals("Console", panel.getTabs().getTitleAt(0));
+                    assertEquals("Configuration", panel.getTabs().getTitleAt(1));
+                    assertSame(panel.getConfigurationContent(), panel.getTabs().getComponentAt(1));
+                    assertSame(profile, panel.getProfile());
+                    assertSame(profile, panel.getTasks().getProfile());
+                    assertNotNull(panel.getCurrentProfileSettings());
+                    assertNotNull(panel.getAllPropertyRows());
+                    assertNotNull(panel.getHelpTexts());
+                    assertNotNull(panel.getDefaultValues());
+                    assertNotNull(panel.getValueSuppliers());
+                    assertFalse(panel.hasUnsavedChanges());
+                    panel.setOnDirtyStatusChanged(notifications::incrementAndGet);
+                    JComboBox<?> port = (JComboBox<?>) panel.getPropertyComponents().get(MariadbProfile.CFG_PORT);
+                    assertNotNull(port);
+                    port.setSelectedItem("4406");
+                    assertTrue(panel.hasUnsavedChanges());
+                    assertNotNull(panel.getUnsavedChangesReport());
+                    panel.refreshUIColors();
+                    panel.updateUIFromData();
+                    assertTrue(panel.hasUnsavedChanges(), "host refresh must preserve the instance draft");
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                } finally {
+                    panel.dispose();
+                    panel.dispose();
+                }
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
             }
         });
-        if (error.get() != null) {
-            throw new IllegalStateException("failed to construct the P2 panel", error.get());
-        }
-    }
-
-    @AfterAll
-    static void tearDown() {
-        if (panel != null) {
-            panel.dispose();
-        }
+        SwingUtilities.invokeAndWait(() -> { });
+        // The panel was disposed before queued callbacks could be delivered.
+        assertEquals(0, notifications.get());
     }
 
     @Test
-    @DisplayName("the panel has Console and Configuration tabs")
-    void tabsInOrder() {
-        JTabbedPane tabs = panel.getTabs();
-        assertEquals(2, tabs.getTabCount());
-        assertEquals("Console", tabs.getTitleAt(0));
-        assertEquals("Configuration", tabs.getTitleAt(1));
-        assertEquals(0, tabs.getSelectedIndex(), "the console opens first");
-    }
-
-    @Test
-    @DisplayName("info bar, tasks and facade all bind the SAME profile")
-    void controlSurfaceWiring() {
-        MariadbProfile profile = panel.getProfile();
-        assertNotNull(profile, "the facade owns a profile");
-        assertNotNull(panel.getInfoBar(), "the info bar is present");
-        assertSame(profile, panel.getTasks().getProfile(),
-                "the bridge drives the facade's profile");
-        assertEquals(PROFILE_NAME, panel.getMariaDBProfileName());
-    }
-
-    @Test
-    @DisplayName("the console tab is the MariaDBConsolePanel")
-    void tabComponentsAreTheP2Panels() {
-        JTabbedPane tabs = panel.getTabs();
-        assertTrue(tabs.getComponentAt(0) instanceof MariaDBConsolePanel, "tab 0 = console");
-    }
-
-    @Test
-    @DisplayName("the Configuration tab hosts the legacy content in headerless mode")
-    void configurationTabIsHeaderlessLegacyContent() {
-        JComponent tab1 = (JComponent) panel.getTabs().getComponentAt(1);
-        assertTrue(tab1 instanceof JScrollPane, "the tab is the scroll pane around the legacy content");
-        JComponent view = (JComponent) ((JScrollPane) tab1).getViewport().getView();
-        assertTrue(view instanceof MariaDBLegacyProfilePanel, "the scroll view is the legacy monolith");
-        assertSame(panel.getProfile(), ((MariaDBLegacyProfilePanel) view).getProfile(),
-                "legacy content and facade share the profile instance");
-    }
-
-    @Test
-    @DisplayName("the host contract delegates to the legacy content")
-    void facadeDelegatesHostContract() {
-        assertNotNull(panel.getAllPropertyRows());
-        assertNotNull(panel.getPropertyComponents());
-        assertNotNull(panel.getValueSuppliers());
-        assertNotNull(panel.getHelpTexts());
-        assertNotNull(panel.getDefaultValues());
-        assertNotNull(panel.getCurrentProfileSettings());
-        panel.refreshUIColors(); // appearance refresh must not throw
-        panel.updateUIFromData(); // data refresh must not throw
-    }
-
-    @Test
-    @DisplayName("dispose releases the children without error")
-    void disposeReleasesChildren() throws Exception {
-        // A throwaway panel: the shared one stays alive for the other tests.
-        AtomicReference<MariaDBProfilePanel> holder = new AtomicReference<>();
-        AtomicReference<Throwable> error = new AtomicReference<>();
+    void configurationToolbarStaysVisibleWhileSectionsScroll(@TempDir Path root) throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            try {
-                holder.set(new MariaDBProfilePanel("p2-dispose"));
-            } catch (Throwable t) {
-                error.set(t);
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                MariadbProfile profile = spy(MariadbProfile.forInstallation("scroll-test"));
+                doReturn(MariadbProfile.InstanceStatus.STOPPED).when(profile).inspectInstance();
+                MariaDBProfilePanel panel = new MariaDBProfilePanel(profile);
+                JFrame frame = new JFrame();
+                try {
+                    frame.setContentPane(panel);
+                    frame.setSize(650, 400);
+                    panel.getTabs().setSelectedIndex(1);
+                    frame.setVisible(true);
+                    frame.validate();
+                    MariaDBConfigurationPanel config = panel.getConfigurationContent();
+                    JScrollPane scroll = find(config, "configuration.sectionsScroll", JScrollPane.class);
+                    JCheckBox filter = find(config, "configuration.showUnsaved", JCheckBox.class);
+                    assertNotNull(scroll);
+                    assertNotNull(filter);
+                    assertTrue(config.getSearchPanel().isShowing());
+                    assertTrue(filter.isShowing());
+                    Point searchPosition = config.getSearchPanel().getLocationOnScreen();
+                    Point filterPosition = filter.getLocationOnScreen();
+                    int maximum = scroll.getVerticalScrollBar().getMaximum()
+                            - scroll.getVerticalScrollBar().getVisibleAmount();
+                    assertTrue(maximum > 0, "the sections must actually be scrollable");
+                    scroll.getVerticalScrollBar().setValue(maximum);
+                    assertTrue(scroll.getVerticalScrollBar().getValue() > 0);
+                    assertEquals(searchPosition, config.getSearchPanel().getLocationOnScreen());
+                    assertEquals(filterPosition, filter.getLocationOnScreen());
+                    assertTrue(config.getSearchPanel().isShowing());
+                    assertTrue(filter.isShowing());
+                } finally {
+                    frame.dispose();
+                    panel.dispose();
+                }
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
             }
         });
-        if (error.get() != null) {
-            throw new IllegalStateException(error.get());
+    }
+
+    private static <T extends Component> T find(Container root, String name, Class<T> type) {
+        for (Component component : root.getComponents()) {
+            if (type.isInstance(component) && name.equals(component.getName())) return type.cast(component);
+            if (component instanceof Container child) {
+                T found = find(child, name, type);
+                if (found != null) return found;
+            }
         }
-        MariaDBProfilePanel disposable = holder.get();
-        disposable.dispose();
-        disposable.dispose(); // idempotent
-        SwingUtilities.invokeAndWait(() -> {
-        });
+        return null;
     }
 }

@@ -35,6 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Shows the per-profile identity chips in a horizontal strip:
  * <ul>
  *   <li><b>Profile</b> — the profile name</li>
+ *   <li><b>Status icon</b> — the instance lifecycle state via the
+ *       {@link MariaDBStateIcon} SSOT (next to the profile name, node parity)</li>
  *   <li><b>Host</b> — the bind address (default {@code 127.0.0.1})</li>
  *   <li><b>Port</b> — the instance port (red conflict chip when another
  *       MariaDB profile is configured with the same port)</li>
@@ -60,6 +62,7 @@ public class MariaDBInfoBar extends JPanel {
 
     private final MariadbProfile profile;
     private JLabel profileNameLabel;
+    private JLabel statusIconLabel;
     private JLabel hostLabel;
     private JLabel portLabel;
     private JLabel versionLabel;
@@ -95,6 +98,14 @@ public class MariaDBInfoBar extends JPanel {
 
         profileNameLabel = createInfoChip("Profile", "--",
                 GuiIcons.build(FontAwesome.DATABASE, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
+
+        // Status icon next to the profile name (node parity): the same SSOT icon
+        // as the State chip, so the profile's lifecycle state is visible at a
+        // glance even before scanning the chips.
+        statusIconLabel = new JLabel();
+        statusIconLabel.setBorder(BorderFactory.createEmptyBorder(2, 4, 2, 4));
+        GuiFontManager.applyDefaultFont(statusIconLabel);
+
         hostLabel = createInfoChip("Host", "--",
                 GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
         portLabel = createInfoChip("Port", "--",
@@ -104,6 +115,7 @@ public class MariaDBInfoBar extends JPanel {
         stateLabel = createInfoChip("State", "--", null);
 
         add(profileNameLabel);
+        add(statusIconLabel);
         add(createChipSeparator());
         add(hostLabel);
         add(createChipSeparator());
@@ -149,23 +161,19 @@ public class MariaDBInfoBar extends JPanel {
             String port = profile.getPort();
 
             updateLabel(profileNameLabel, "Profile", profile.getProfileName(),
-                    GuiIcons.build(FontAwesome.DATABASE, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
-                    null);
+                    FontAwesome.DATABASE, null);
             updateLabel(hostLabel, "Host", profile.getBindAddress(),
-                    GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
-                    null);
+                    FontAwesome.GLOBE, null);
 
             List<String> conflicts = computePortConflicts(port);
-            if (!conflicts.isEmpty()) {
-                updatePortConflict(port, conflicts);
-            } else {
-                updateLabel(portLabel, "Port", port,
-                        GuiIcons.build(FontAwesome.LINK, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
-                        null);
-            }
+            String conflictTooltip = conflicts.isEmpty() ? null
+                    : "Konfliktus: a port (\"" + port + "\") a(z) '"
+                        + String.join("' és '", conflicts)
+                        + "' profiléval ütközik.\n\nOldal: írd át a portot egyik profilon — a konfliktusos indítást a rendszer elutasítja.";
+            updateLabel(portLabel, "Port", port, FontAwesome.LINK, conflictTooltip);
 
             updateLabel(versionLabel, "Version", versionDisplay(),
-                    GuiIcons.database(GuiIcons.sizeSmall()), null);
+                    FontAwesome.DATABASE, null);
 
             revalidate();
             repaint();
@@ -205,6 +213,9 @@ public class MariaDBInfoBar extends JPanel {
                 case UNVERIFIED -> "Cannot verify the server identity. Check the port and administrator credentials.";
                 default -> res.label();
             });
+            // Status icon next to the profile name (node parity): same SSOT icon + tooltip.
+            statusIconLabel.setIcon(res.icon());
+            statusIconLabel.setToolTipText(res.label());
             refreshData();
         });
     }
@@ -234,25 +245,30 @@ public class MariaDBInfoBar extends JPanel {
         return conflicts;
     }
 
-    private void updateLabel(JLabel label, String key, String value, Icon icon, String conflictText) {
+    /**
+     * Updates a chip label. When {@code conflictText} is supplied the chip is
+     * flagged as a conflict: it KEEPS ITS OWN glyph — the icon is only
+     * re-tinted with the conflict color (the relevant color constant,
+     * {@link GuiColors#getContrastRed()}) — plus a red value and the detailed
+     * hover tooltip. The glyph is never swapped to a warning icon (node
+     * parity: a conflicted port chip stays a port chip).
+     *
+     * @param label        the chip label
+     * @param key          the chip key (rendered bold)
+     * @param value        the chip value
+     * @param glyph        the chip's FontAwesome glyph
+     * @param conflictText the conflict tooltip (null for a normal chip)
+     */
+    private void updateLabel(JLabel label, String key, String value, FontAwesome glyph, String conflictText) {
         if (conflictText != null) {
-            label.setIcon(GuiIcons.build(FontAwesome.EXCLAMATION_TRIANGLE,
-                    GuiIcons.sizeSmall(), GuiColors.getContrastRed()));
+            label.setIcon(GuiIcons.build(glyph, GuiIcons.sizeSmall(), GuiColors.getContrastRed()));
             label.setText(buildConflictText(key, value));
             label.setToolTipText(conflictText);
         } else {
-            label.setIcon(icon);
+            label.setIcon(GuiIcons.build(glyph, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()));
             label.setText(buildHtmlText(key, value));
             label.setToolTipText(null);
         }
-    }
-
-    /** Renders the red conflict chip (value + warning icon + tooltip). */
-    private void updatePortConflict(String port, List<String> conflictingProfiles) {
-        updateLabel(portLabel, "Port", port, null,
-                "Konfliktus: a port (\"" + port + "\") a(z) '"
-                        + String.join("' és '", conflictingProfiles)
-                        + "' profiléval ütközik.\n\nOldal: írd át a portot egyik profilon — a konfliktusos indítást a rendszer elutasítja.");
     }
 
     /** Builds red, highlighted conflict text for a chip value. */

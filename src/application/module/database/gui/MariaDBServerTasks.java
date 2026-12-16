@@ -208,7 +208,7 @@ public final class MariaDBServerTasks {
                 case RUNNING -> State.RUNNING;
                 case PORT_IN_USE -> State.PORT_IN_USE;
                 case UNVERIFIED -> State.UNVERIFIED;
-                case STOPPED -> profile.isReady() ? State.READY : State.STOPPED;
+                case STOPPED -> profile.isStartable() ? State.READY : State.STOPPED;
             };
         } catch (IOException e) {
             lastError = e.getMessage();

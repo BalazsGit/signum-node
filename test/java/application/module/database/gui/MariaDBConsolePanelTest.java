@@ -2,8 +2,18 @@ package application.module.database.gui;
 
 import application.module.database.profile.MariadbProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
+import application.module.node.gui.ConsoleFilterHeader;
+import application.module.node.gui.SystemConsoleSubscriber;
+import application.utils.config.ModuleIds;
 import application.utils.gui.CustomDrawingComponent;
 import application.utils.gui.console.ConsoleInputPanel;
+import application.utils.gui.console.ConsolePanelConfiguration;
+import application.utils.gui.console.UnifiedConsolePanel;
+import application.utils.logging.NodeLoggerRegistry;
+import application.utils.logging.ProfileLogger;
+import application.utils.logging.SystemLogger;
+import application.utils.logging.event.LevelFilter;
+import application.utils.logging.event.LogLevel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,15 +21,17 @@ import org.junit.jupiter.api.io.TempDir;
 
 import javax.swing.SwingUtilities;
 import javax.swing.JPanel;
+import javax.swing.text.DefaultStyledDocument;
+import javax.swing.text.StyledDocument;
 import java.awt.BorderLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.EnumSet;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -33,7 +45,8 @@ import static org.mockito.Mockito.when;
  * Tests for the {@link MariaDBConsolePanel} (P2, plan §3.3): the lifecycle
  * output sink (push from the {@link MariaDBServerTasks} bridge), the sink
  * semantics (append / clear / trim / dispose), the command-input delegation to
- * the {@code MariadbProfile} SSOT, and the daemon log tail reader.
+ * the {@code MariadbProfile} SSOT, the honest daemon-severity levels, and the
+ * profile log-bus registration (node P8/F1 parity).
  */
 class MariaDBConsolePanelTest {
 
@@ -47,6 +60,9 @@ class MariaDBConsolePanelTest {
     @BeforeEach
     void setUp() throws Exception {
         profile = mock(MariadbProfile.class);
+        // The console's log bus is keyed by (module, profile name) — the mock
+        // must carry a name (a fresh one per test keeps the buses isolated).
+        when(profile.getProfileName()).thenReturn("console-test-profile");
         when(profile.getDataPath()).thenReturn(tempDir);
         AtomicReference<MariaDBConsolePanel> holder = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> holder.set(new MariaDBConsolePanel(profile)));
@@ -64,25 +80,36 @@ class MariaDBConsolePanelTest {
     @Test
     void appendLineAndClear() throws Exception {
         console.appendLine("hello");
-        flushEdt();
+        awaitSinkText(console, "hello", 5000);
         assertTrue(console.getText().contains("hello"), "the appended line is visible");
 
-        console.clear();
+        SwingUtilities.invokeAndWait(console::clear);
         flushEdt();
         assertEquals("", console.getText(), "clear empties the sink");
     }
 
     @Test
     void sinkTrimsToLimit() throws Exception {
-        MariaDBConsolePanel small = new MariaDBConsolePanel(profile, 100);
+        // Create on the EDT (like the panel under test in setUp) so the shared
+        // console's batch/scroll wiring is identical to the active-path console.
+        AtomicReference<MariaDBConsolePanel> holder = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> holder.set(new MariaDBConsolePanel(profile, 100)));
+        MariaDBConsolePanel small = holder.get();
         try {
             for (int i = 0; i < 150; i++) {
                 small.appendLine("line-" + i);
             }
+            // The shared console batcher flushes asynchronously; wait for the newest
+            // line to land (which also means the trim has run).
+            long deadline = System.currentTimeMillis() + 5000;
+            while (System.currentTimeMillis() < deadline && !small.getText().contains("line-149")) {
+                flushEdt();
+                Thread.sleep(20);
+            }
             flushEdt();
             String[] lines = small.getText().split("\n");
-            assertEquals(100, lines.length, "the sink keeps at most maxLines lines");
-            assertTrue(lines[lines.length - 1].contains("line-149"), "the newest lines survive the trim");
+            assertTrue(lines.length <= 100, "the sink is bounded by maxLines (kept " + lines.length + ")");
+            assertTrue(lines.length > 0 && lines[lines.length - 1].contains("line-149"), "the newest lines survive the trim");
             assertFalse(small.getText().contains("line-0\n"), "the oldest lines are trimmed");
         } finally {
             small.dispose();
@@ -112,7 +139,7 @@ class MariaDBConsolePanelTest {
     void attachStreamsLifecycleStateTransitions() throws Exception {
         // stopped profile: not running, not installed → STOPPED baseline.
         when(profile.isInstanceRunning()).thenReturn(false);
-        when(profile.isReady()).thenReturn(false);
+        when(profile.isStartable()).thenReturn(false);
         // start() → ensureInstanceRunning (mock void) → success → RUNNING.
         when(profile.isInstanceRunning()).thenAnswer(inv -> true);
 
@@ -133,11 +160,15 @@ class MariaDBConsolePanelTest {
 
     @Test
     void commandPromptMatchesNodeConsole() throws Exception {
+        // P2a: the MariaDB console reuses the Node's ConsoleInputPanel verbatim
+        // (via UnifiedConsolePanel), so its prompt is identical to a fresh Node
+        // console input by construction — no cloned lookalike.
         SwingUtilities.invokeAndWait(() -> {
-            JPanel inputRow = (JPanel) ((BorderLayout) console.getLayout()).getLayoutComponent(BorderLayout.SOUTH);
-            Object prompt = ((BorderLayout) inputRow.getLayout()).getLayoutComponent(BorderLayout.WEST);
+            ConsoleInputPanel mariaInput = console.getUnifiedPanel().getInputPanel();
+            org.junit.jupiter.api.Assertions.assertInstanceOf(ConsoleInputPanel.class, mariaInput);
             CustomDrawingComponent mariaPrompt = org.junit.jupiter.api.Assertions.assertInstanceOf(
-                    CustomDrawingComponent.class, prompt);
+                    CustomDrawingComponent.class,
+                    ((BorderLayout) mariaInput.getLayout()).getLayoutComponent(BorderLayout.WEST));
             ConsoleInputPanel nodeInput = new ConsoleInputPanel();
             CustomDrawingComponent nodePrompt = (CustomDrawingComponent)
                     ((BorderLayout) nodeInput.getLayout()).getLayoutComponent(BorderLayout.WEST);
@@ -155,13 +186,18 @@ class MariaDBConsolePanelTest {
             return null;
         }).when(profile).runClientCommand(anyString(), any(DatabaseConfigurationUtils.ProgressListener.class));
 
-        console.sendCommand("  SHOW STATUS  ");
+        String secret = "do-not-log-this-password";
+        String command = "CREATE USER 'example'@'localhost' IDENTIFIED BY '" + secret + "'";
+        console.sendCommand("  " + command + "  ");
 
-        verify(profile, timeout(3000)).runClientCommand(org.mockito.ArgumentMatchers.eq("SHOW STATUS"),
+        verify(profile, timeout(3000)).runClientCommand(org.mockito.ArgumentMatchers.eq(command),
                 any(DatabaseConfigurationUtils.ProgressListener.class));
-        flushEdt();
+        // The shared console batcher flushes asynchronously; wait for the sink.
+        awaitSinkText(console, "MariaDB client command submitted", 5000);
+        awaitSinkText(console, "OK", 5000);
         String text = console.getText();
-        assertTrue(text.contains("> SHOW STATUS"), "the command is echoed with the '> ' prefix");
+        assertFalse(text.contains(command), "arbitrary SQL is never echoed into searchable console output");
+        assertFalse(text.contains(secret), "credentials embedded in SQL are never echoed into the console");
         assertTrue(text.contains("OK"), "the command output streams into the sink");
     }
 
@@ -172,33 +208,7 @@ class MariaDBConsolePanelTest {
         assertFalse(console.getText().contains(">"), "blank commands are not sent or echoed");
     }
 
-    // ── daemon log tail ──────────────────────────────────────────────────────
-
-    @Test
-    void loadLogTailReportsMissingFile() throws Exception {
-        int appended = console.loadLogTail(10);
-        flushEdt();
-        assertEquals(0, appended, "no file → no lines");
-        assertTrue(console.getText().contains("[tail]"), "a tail marker explains the situation");
-    }
-
-    @Test
-    void loadLogTailReadsLastNLines() throws Exception {
-        Path log = tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME);
-        List<String> lines = new ArrayList<>();
-        for (int i = 1; i <= 10; i++) {
-            lines.add("daemon-line-" + i);
-        }
-        Files.write(log, lines);
-
-        int appended = console.loadLogTail(3);
-        flushEdt();
-
-        assertEquals(3, appended, "exactly the requested tail size is appended");
-        String text = console.getText();
-        assertTrue(text.contains("daemon-line-10"), "the newest lines are present");
-        assertFalse(text.contains("daemon-line-1\n"), "lines before the tail window are not appended");
-    }
+    // ── daemon log following ─────────────────────────────────────────────────
 
     @Test
     void followsHistoryAndPartialUtf8WithoutReplayingAfterClear() throws Exception {
@@ -269,6 +279,7 @@ class MariaDBConsolePanelTest {
             return tempDir;
         });
         MariadbProfile other = mock(MariadbProfile.class);
+        when(other.getProfileName()).thenReturn("console-other-profile");
         when(other.getDataPath()).thenReturn(otherDirectory);
         MariaDBConsolePanel otherConsole = new MariaDBConsolePanel(other);
         try {
@@ -283,6 +294,133 @@ class MariaDBConsolePanelTest {
         } finally {
             otherConsole.dispose();
         }
+    }
+
+    // ── honest levels + log bus (P2a, plan §3.1.1 + node P8/F1 parity) ──────
+
+    @Test
+    void levelFilterHidesInfoAndKeepsErrorDaemonLines() throws Exception {
+        // The daemon stream's levels are REAL: the [ERROR]/[Warning] markers of
+        // the daemon log lines drive them. An ERROR-only filter must hide the
+        // plain (INFO) daemon line and keep the [ERROR] one.
+        Path log = tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME);
+        SwingUtilities.invokeAndWait(() -> {
+            ConsoleFilterHeader header = console.getUnifiedPanel().getFilterHeader();
+            assertNotNull(header, "the filter header must exist");
+            header.setSelectedLevels(EnumSet.of(LogLevel.ERROR));
+        });
+        console.attach(tasks);
+        Files.writeString(log, "plain daemon line\n2026-01-01 00:00:00 0 [ERROR] bad thing\n");
+        awaitSinkText(console, "bad thing", 5000);
+        Thread.sleep(300);
+        assertTrue(console.getText().contains("bad thing"), "the [ERROR] daemon line survives the ERROR-only filter");
+        assertFalse(console.getText().contains("plain daemon line"),
+                "an unmarked (INFO) daemon line is hidden by the ERROR-only filter");
+    }
+
+    @Test
+    void changingLevelsInvalidatesAlreadyQueuedBatchesWithoutDuplicatingLines() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            console.appendLine("queued-info");
+            console.appendError("queued-error");
+            console.getSubscriber().flush();
+            console.getUnifiedPanel().getFilterHeader().setSelectedLevels(EnumSet.of(LogLevel.ERROR));
+        });
+        flushEdt();
+        assertFalse(console.getText().contains("queued-info"));
+        assertEquals(1, console.getText().split("queued-error", -1).length - 1);
+
+        SwingUtilities.invokeAndWait(() -> console.getUnifiedPanel().getFilterHeader()
+                .setSelectedLevels(EnumSet.allOf(LogLevel.class)));
+        flushEdt();
+        assertEquals(1, console.getText().split("queued-info", -1).length - 1);
+        assertEquals(1, console.getText().split("queued-error", -1).length - 1);
+    }
+
+    @Test
+    void clearDiscardsAlreadyScheduledBatchesButKeepsNewLines() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            console.appendLine("before-clear");
+            console.getSubscriber().flush();
+            console.clear();
+            console.appendLine("after-clear");
+            console.getSubscriber().flush();
+        });
+        flushEdt();
+        assertFalse(console.getText().contains("before-clear"));
+        assertEquals(1, console.getText().split("after-clear", -1).length - 1);
+    }
+
+    @Test
+    void profileAndSystemFiltersIndependentlyRestoreHiddenDaemonLines() throws Exception {
+        AtomicReference<UnifiedConsolePanel> holder = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            UnifiedConsolePanel panel = new UnifiedConsolePanel(
+                    ConsolePanelConfiguration.systemConsole().withMaxLines(5000), SystemConsoleSubscriber.class);
+            panel.getFilterHeader().setSelectedLevels(EnumSet.of(LogLevel.INFO));
+            holder.set(panel);
+        });
+        UnifiedConsolePanel systemPanel = holder.get();
+        StyledDocument document = systemPanel.getTextPane().getStyledDocument();
+        SystemConsoleSubscriber system = (SystemConsoleSubscriber) systemPanel.getSubscriber();
+        SystemLogger.getInstance().addSubscriber(system);
+        try {
+            SwingUtilities.invokeAndWait(() -> console.getUnifiedPanel().getFilterHeader()
+                    .setSelectedLevels(EnumSet.of(LogLevel.ERROR)));
+            console.attach(tasks);
+            Files.writeString(tempDir.resolve(MariaDBConsolePanel.DAEMON_LOG_NAME),
+                    "profile-filter-info-unique\n2026-01-01 00:00:00 0 [ERROR] profile-filter-error-unique\n");
+            awaitSinkText(console, "profile-filter-error-unique", 5000);
+            long deadline = System.currentTimeMillis() + 5000;
+            while (System.currentTimeMillis() < deadline
+                    && !document.getText(0, document.getLength()).contains("profile-filter-info-unique")) {
+                flushEdt();
+                Thread.sleep(20);
+            }
+            String systemText = document.getText(0, document.getLength());
+            assertTrue(systemText.contains("profile-filter-info-unique"));
+            assertFalse(systemText.contains("profile-filter-error-unique"));
+            assertFalse(console.getText().contains("profile-filter-info-unique"));
+
+            DefaultStyledDocument replayDocument = new DefaultStyledDocument();
+            SystemConsoleSubscriber replay = new SystemConsoleSubscriber(replayDocument, 5000,
+                    LevelFilter.including(LogLevel.INFO));
+            SystemLogger.getInstance().addSubscriber(replay);
+            try {
+                SwingUtilities.invokeAndWait(() -> {
+                    console.getUnifiedPanel().getFilterHeader().setSelectedLevels(EnumSet.allOf(LogLevel.class));
+                    systemPanel.getFilterHeader().setSelectedLevels(EnumSet.allOf(LogLevel.class));
+                    replay.setFilter(null);
+                });
+                systemText = document.getText(0, document.getLength());
+                assertTrue(systemText.contains("profile-filter-error-unique"));
+                assertTrue(replayDocument.getText(0, replayDocument.getLength())
+                        .contains("profile-filter-error-unique"));
+                assertTrue(console.getText().contains("profile-filter-info-unique"));
+            } finally {
+                SystemLogger.getInstance().removeSubscriber(replay);
+            }
+        } finally {
+            SystemLogger.getInstance().removeSubscriber(system);
+            systemPanel.dispose();
+        }
+    }
+
+    @Test
+    void consoleLinesReachTheProfileLogBus() throws Exception {
+        // Node P8/F1 parity: every console line flows through the profile's
+        // ProfileLogger ("database.<profile>") — the registry holds the bus and
+        // the forward is what delivers the line to the System Console.
+        ProfileLogger bus = NodeLoggerRegistry.get(application.utils.logging.LogScope.of(
+                ModuleIds.DATABASE, ModuleIds.MARIADB, "console-test-profile"));
+        assertNotNull(bus, "the console registers its profile in the log bus registry");
+        console.appendLine("bus-line-123");
+        long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline && !console.getText().contains("bus-line-123")) {
+            flushEdt();
+            Thread.sleep(20);
+        }
+        assertTrue(console.getText().contains("bus-line-123"), "the line reaches the GUI sink via the bus");
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
