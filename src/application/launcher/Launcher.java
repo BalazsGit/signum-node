@@ -28,6 +28,7 @@ import java.awt.GraphicsEnvironment;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Date;
@@ -40,6 +41,22 @@ import java.util.Scanner;
 public class Launcher {
 
     private static Logger logger;
+
+    /**
+     * Marker file (inside the conf root's ownership lock directory) that tells
+     * the replacement process a restart is in flight, so it takes ownership in
+     * wait-mode instead of failing as a duplicate.
+     */
+    private static final String RESTART_HANDOFF_MARKER = "restart-handoff-marker";
+    /** Max age of a handoff marker: covers the 5 s shutdown watchdog plus the replacement's JVM boot. */
+    private static final long RESTART_HANDOFF_MARKER_TTL_MS = 60_000L;
+    /** Wait budget for the replacement process to take ownership after the old owner exits. */
+    private static final Duration RESTART_HANDOFF_WAIT_BUDGET = Duration.ofSeconds(10);
+    /** Process exit code used when ownership cannot be established. */
+    private static final int EXIT_OWNERSHIP_DENIED = 2;
+
+    /** The resolved configuration root (set once in main(), used by restart()). */
+    private static volatile Path resolvedConfPath;
 
     // Globális CLI opciók definíciója
     private static final Options BASE_OPTIONS = new Options()
@@ -83,9 +100,14 @@ public class Launcher {
         boolean headless = false;
         String orderArg = null;
         String runTarget = null; // set when "profile run <name>" is requested
+        String[] positional = new String[0];
 
         try {
             CommandLine cmd = new DefaultParser().parse(BASE_OPTIONS, args, true);
+            if (cmd.hasOption("h")) {
+                new HelpFormatter().printHelp("signum-node [options] [profile command]", BASE_OPTIONS);
+                return;
+            }
             if (cmd.hasOption("c")) {
                 confFolder = cmd.getOptionValue("c");
             }
@@ -95,20 +117,62 @@ public class Launcher {
             if (cmd.hasOption("o")) {
                 orderArg = cmd.getOptionValue("o");
             }
-            // ── profile subcommand (Phase 0 + Phase 3) ──
-            int profileCode = ProfileCli.tryHandleProfileCommand(cmd.getArgs());
-            if (profileCode == ProfileCli.RUN_REQUESTED) {
-                // "profile run <name>": boot the node for that profile (headless). Handled
-                // after logging init below; the node's non-daemon threads keep the JVM alive.
-                runTarget = ProfileCli.getRunTarget(cmd.getArgs());
-            } else if (profileCode != ProfileCli.NOT_A_PROFILE_COMMAND) {
-                System.exit(profileCode);
-            }
+            positional = cmd.getArgs();
+            runTarget = ProfileCli.getRunTarget(positional);
+            // The profile command itself runs below — after ownership is acquired,
+            // because create/rename/delete mutate the shared configuration root.
         } catch (ParseException e) {
             System.err.println("Error parsing early arguments: " + e.getMessage());
+            new HelpFormatter().printHelp("signum-node [options] [profile command]", BASE_OPTIONS);
+            System.exit(EXIT_OWNERSHIP_DENIED);
+            return;
         }
 
         Path confPath = PathUtils.resolvePath(confFolder);
+        resolvedConfPath = confPath;
+
+        // ── P2 (GUI redesign plan): process ownership over the shared managed roots ──
+        // A JCEF subprocess must NOT take ownership: it enters the CEF process loop
+        // in JcefProcessBootstrap below and terminates there. Every other
+        // main-process entry point (profile CLI, logging migration, the JCEF guard
+        // writes, node boot, database module) mutates the shared roots, so all of
+        // them run under ownership.
+        if (!JcefProcessBootstrap.isSubprocess(args)) {
+            boolean handoff = isFreshRestartHandoffMarker(confPath);
+            try {
+                List<Path> managedRoots = ManagedRoots.forConfRoot(confPath);
+                if (handoff) {
+                    // Restart replacement: the previous owner is still shutting down
+                    // (5 s watchdog) — grant it the wait budget before failing.
+                    ProcessOwnership.acquire(managedRoots, RESTART_HANDOFF_WAIT_BUDGET);
+                } else {
+                    ProcessOwnership.acquire(managedRoots);
+                }
+            } catch (OwnershipAcquisitionException e) {
+                System.err.println("Ownership of the managed roots could not be established:\n  "
+                        + e.getMessage());
+                if (handoff) {
+                    System.err.println("The previous Signum Node instance did not release its roots "
+                            + "within the restart handoff window.");
+                } else {
+                    System.err.println("Another Signum Node instance is already running against this "
+                            + "configuration/database directory.");
+                }
+                System.exit(EXIT_OWNERSHIP_DENIED);
+            }
+            deleteRestartHandoffMarker(confPath); // we own the conf root now: consume the marker
+        }
+
+        // ── profile subcommand (Phase 0 + Phase 3) — runs under ownership ──
+        if (positional.length >= 1 && "profile".equalsIgnoreCase(positional[0])) {
+            int profileCode = ProfileCli.tryHandleProfileCommand(positional);
+            if (profileCode == ProfileCli.RUN_REQUESTED) {
+                // "profile run <name>": boot the node for that profile (headless). Handled
+                // after logging init below; the node's non-daemon threads keep the JVM alive.
+            } else if (profileCode != ProfileCli.NOT_A_PROFILE_COMMAND) {
+                System.exit(profileCode);
+            }
+        }
 
         // P3.5: the legacy SystemLoggerJulHandler (JUL -> SystemLogger/ProfileLogger bridge)
         // is no longer installed here. After the log4j binding swap, SLF4J/JUL events route
@@ -222,6 +286,73 @@ public class Launcher {
     }
 
     /**
+     * @return the resolved configuration root (falls back to the default
+     *         {@code conf} directory if main() has not run yet)
+     */
+    private static Path confPath() {
+        Path path = resolvedConfPath;
+        return path != null ? path : PathUtils.resolvePath("conf");
+    }
+
+    /**
+     * @param confPath the resolved configuration root
+     * @return the restart handoff marker location inside the conf root's
+     *         ownership lock directory
+     */
+    private static Path restartHandoffMarker(Path confPath) {
+        return ProcessOwnership.lockDirectory(confPath).resolve(RESTART_HANDOFF_MARKER);
+    }
+
+    /**
+     * Whether a restart handoff marker exists in the conf root and is still
+     * within its TTL (a marker written by {@link #restart()} shortly before the
+     * replacement's boot).
+     *
+     * @param confPath the resolved configuration root
+     * @return {@code true} when this process should take ownership in wait-mode
+     */
+    private static boolean isFreshRestartHandoffMarker(Path confPath) {
+        try {
+            Path marker = restartHandoffMarker(confPath);
+            if (!Files.isRegularFile(marker)) {
+                return false;
+            }
+            long age = System.currentTimeMillis() - Files.getLastModifiedTime(marker).toMillis();
+            return age >= 0 && age <= RESTART_HANDOFF_MARKER_TTL_MS;
+        } catch (IOException e) {
+            return false; // an unreadable marker means "no handoff" — fail fast later
+        }
+    }
+
+    /**
+     * Writes the restart handoff marker so the replacement process waits for
+     * this process's shutdown instead of being rejected as a duplicate.
+     *
+     * @param oldPid the pid of the process that is shutting down (diagnostic)
+     */
+    private static void writeRestartHandoffMarker(long oldPid) throws IOException {
+        Path marker = restartHandoffMarker(confPath());
+        Files.createDirectories(marker.getParent());
+        Files.writeString(marker, "old-pid=" + oldPid + "\nat=" + System.currentTimeMillis() + "\n");
+    }
+
+    /**
+     * Removes the restart handoff marker. Best-effort: a leftover marker simply
+     * expires through {@link #RESTART_HANDOFF_MARKER_TTL_MS} and can only cost
+     * the next start one wait-mode attempt.
+     *
+     * @param confPath the resolved configuration root
+     */
+    private static void deleteRestartHandoffMarker(Path confPath) {
+        try {
+            Files.deleteIfExists(restartHandoffMarker(confPath));
+        } catch (IOException e) {
+            // TTL backstop above: a stale marker cannot cause a wrong decision
+            // after RESTART_HANDOFF_MARKER_TTL_MS.
+        }
+    }
+
+    /**
      * Restarts the application by spawning a new process and exiting the current
      * one.
      * This ensures a full reload of the Node and GUI components.
@@ -231,10 +362,19 @@ public class Launcher {
      * both from a fat jar and from a class directory (IDE/Gradle) and never
      * fails silently: if the replacement cannot be started, the failure is
      * reported to both the log and the console.
+     * <p>
+     * Before spawning, a handoff marker is published in the conf root so the
+     * replacement process takes ownership in wait-mode; the OS releases the
+     * previous owner's locks when that process exits (5 s watchdog backstop).
      */
     public static void restart() {
         logger.info("Initiating application restart...");
         try {
+            // Publish the handoff marker BEFORE spawning: if it were written after,
+            // a fast replacement could read an absent marker, fail fast as a
+            // duplicate, and the restart would look like a plain shutdown.
+            writeRestartHandoffMarker(ProcessHandle.current().pid());
+
             // Spawn the replacement first: if this fails, nothing below runs and
             // the current process keeps running (no "restart" that is a plain
             // shutdown).
@@ -263,6 +403,9 @@ public class Launcher {
         } catch (Exception e) {
             logger.error("Failed to restart application: {}", e.getMessage(), e);
             System.err.println("Failed to restart application: " + e.getMessage());
+            // The replacement never started: do not leave a fresh handoff marker
+            // behind (it would push the next start into wait-mode for nothing).
+            deleteRestartHandoffMarker(confPath());
         }
     }
 
