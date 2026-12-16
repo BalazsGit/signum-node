@@ -1125,4 +1125,16 @@ class MariaDBDatabasesStepTest {
         assertEquals(PROFILE_NAME, context.getDatabasesDraft().get(0).name());
         assertEquals("", context.getDatabasesDraft().get(0).description());
     }
+
+    @Test
+    @DisplayName("confirmExit allows leaving when there are no unsaved database rows (§2.2)")
+    void confirmExitAllowsLeavingWhenNoUnsavedRows() {
+        // After onEnter with no user databases, the only row is the untouched
+        // default (excluded by hasUnsavedChanges), so confirmExit allows the exit
+        // without showing a dialog.
+        assertFalse(step.hasUnsavedChanges(),
+                "the untouched default row is not a pending change");
+        assertTrue(step.confirmExit(null, null),
+                "confirmExit must allow leaving when there are no unsaved rows");
+    }
 }

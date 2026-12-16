@@ -1259,6 +1259,39 @@ public class MariaDBDatabasesStep implements WizardStep {
     }
 
     /**
+     * Guard for leaving this step with unsaved database rows (redesign plan §2.2).
+     * <p>
+     * When the step holds unsaved rows — a new database the user has not yet
+     * created, or an edit made after the last save — the user is offered
+     * Save / Discard / Cancel before the wizard navigates away. Save and Discard
+     * both allow the wizard to leave this step; only Cancel keeps it here.
+     * </p>
+     * <p>
+     * The untouched auto-generated default row is not a pending change
+     * ({@link #hasUnsavedChanges()} excludes it), so a fresh attach session that
+     * never edited a row never sees this dialog.
+     * </p>
+     *
+     * @param parent  the wizard dialog (the window parent for the prompt)
+     * @param context the current wizard context
+     * @return {@code true} when the wizard may leave this step; {@code false} to stay
+     */
+    @Override
+    public boolean confirmExit(java.awt.Window parent, WizardContext context) {
+        if (!hasUnsavedChanges()) {
+            return true;
+        }
+        Object[] choices = { "Save", "Discard", "Cancel" };
+        int result = JOptionPane.showOptionDialog(parent,
+                "You have unsaved database changes.\n\n"
+                        + "Save keeps them for the wizard; Discard reverts to the last saved state.",
+                "Unsaved changes", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                null, choices, choices[0]);
+        // Only Cancel (index 2) blocks the navigation; Save and Discard both allow it.
+        return result != 2;
+    }
+
+    /**
      * The untouched default database row (named after the profile, no
      * description, never created) that {@link #rebuildRows} auto-generates when
      * the profile has no saved databases. It is a UI affordance, not a user
