@@ -1767,6 +1767,34 @@ public class MariaDBUsersStep implements WizardStep {
         }
     }
 
+    /**
+     * Guard for leaving this step with pending user rows (redesign plan §2.2).
+     * <p>
+     * When the step holds users that are still pending — not yet created, or
+     * edited after the last save ({@link #hasUnsavedChanges()}) — the user is
+     * offered Save / Discard / Cancel before the wizard navigates away. Save and
+     * Discard both allow the wizard to leave this step; only Cancel keeps it here.
+     * </p>
+     *
+     * @param parent  the wizard dialog (the window parent for the prompt)
+     * @param context the current wizard context
+     * @return {@code true} when the wizard may leave this step; {@code false} to stay
+     */
+    @Override
+    public boolean confirmExit(java.awt.Window parent, WizardContext context) {
+        if (!hasUnsavedChanges()) {
+            return true;
+        }
+        Object[] choices = { "Save", "Discard", "Cancel" };
+        int result = JOptionPane.showOptionDialog(parent,
+                "You have unsaved user changes.\n\n"
+                        + "Save keeps them for the wizard; Discard reverts to the last saved state.",
+                "Unsaved changes", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                null, choices, choices[0]);
+        // Only Cancel (index 2) blocks the navigation; Save and Discard both allow it.
+        return result != 2;
+    }
+
     // Fields (declared after the helpers to keep the sections above readable)
 
     private final JPanel panel = new JPanel(new BorderLayout(0, 8)) {

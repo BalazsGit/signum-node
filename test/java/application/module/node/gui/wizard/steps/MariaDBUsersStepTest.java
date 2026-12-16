@@ -1246,4 +1246,16 @@ class MariaDBUsersStepTest {
                 "the preferred width must stay close to the narrow target (actual: "
                         + panel.getPreferredSize().width + " px)");
     }
+
+    @Test
+    @DisplayName("confirmExit allows leaving when the only row is the untouched default (§2.2)")
+    void confirmExitAllowsLeavingWhenOnlyDefaultRowPresent() {
+        // After onEnter with no saved users, the only row is the untouched
+        // default suggestion (excluded by hasUnsavedChanges), so confirmExit
+        // allows the exit without showing a dialog.
+        assertFalse(step.hasUnsavedChanges(),
+                "the untouched default user row is not a pending change");
+        assertTrue(step.confirmExit(null, null),
+                "confirmExit must allow leaving when there are no unsaved users");
+    }
 }
