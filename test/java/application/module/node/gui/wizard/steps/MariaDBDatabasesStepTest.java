@@ -37,6 +37,7 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Frame;
 import java.awt.Rectangle;
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -45,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -671,6 +673,88 @@ class MariaDBDatabasesStepTest {
     }
 
     @Test
+    void metadataLoadFailurePreservesDraftsAndBlocksSavingUntilRetry() throws Exception {
+        doThrow(new IOException("read failed")).when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel row = named(step.getPanel(), "databases.row", JPanel.class);
+            rowField(row, 1).setText("bad name");
+            rowField(row, 2).setText("pending description");
+            List<WizardContext.DatabaseDraft> original = List.of(
+                    new WizardContext.DatabaseDraft("previous", "unchanged"));
+            context.setDatabasesDraft(original);
+
+            step.onEnter(context);
+            assertTrue(named(step.getPanel(), "databases.loadError", JLabel.class).isVisible());
+            assertNotNull(step.validate(context));
+            assertFalse(named(row, "databases.row.save", JButton.class).isEnabled());
+            step.onExit(context);
+            assertEquals(original, context.getDatabasesDraft());
+            assertTrue(step.performPrimaryAction(null, context));
+
+            named(step.getPanel(), "databases.resetSaved", JButton.class).doClick();
+            assertEquals("bad name", rowField(row, 1).getText());
+            assertEquals("pending description", rowField(row, 2).getText());
+        });
+        verify(profile, never()).ensureInstanceRunning(any());
+        doNothing().when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            step.onEnter(context);
+            JPanel row = named(step.getPanel(), "databases.row", JPanel.class);
+            assertFalse(named(step.getPanel(), "databases.loadError", JLabel.class).isVisible());
+            assertEquals("bad name", rowField(row, 1).getText());
+            assertEquals("pending description", rowField(row, 2).getText());
+        });
+    }
+
+    @Test
+    void retryAfterProfileSwitchDoesNotReusePreviousProfileDrafts() throws Exception {
+        doThrow(new IOException("read failed")).when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            step.onExit(context);
+            assertEquals(PROFILE_NAME, context.getDatabasesDraft().get(0).name());
+            context.setName("other");
+            step.onEnter(context);
+            JPanel oldRow = named(step.getPanel(), "databases.row", JPanel.class);
+            assertFalse(oldRow.getParent().isVisible());
+            step.onExit(context);
+            assertEquals(PROFILE_NAME, context.getDatabasesDraft().get(0).name());
+        });
+        doNothing().when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            step.onEnter(context);
+            JPanel row = named(step.getPanel(), "databases.row", JPanel.class);
+            assertEquals("other", rowField(row, 1).getText());
+            step.onExit(context);
+            assertEquals("other", context.getDatabasesDraft().get(0).name());
+        });
+    }
+
+    @Test
+    void failedProfileSwitchPreservesSavedDescriptionBaseline() throws Exception {
+        when(profile.getCreatedDatabases()).thenReturn(List.of(
+                new MariadbProfile.DatabaseInfo("id", PROFILE_NAME, null, null)));
+        SwingUtilities.invokeAndWait(() -> {
+            context.setDatabasesDraft(List.of(new WizardContext.DatabaseDraft(PROFILE_NAME, "Original")));
+            step.onEnter(context);
+            rowField(named(step.getPanel(), "databases.row", JPanel.class), 2).setText("Changed");
+            step.onExit(context);
+        });
+        doThrow(new IOException("read failed")).when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            context.setName("other");
+            step.onEnter(context);
+        });
+        doNothing().when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            context.setName(PROFILE_NAME);
+            step.onEnter(context);
+            JTextField description = rowField(named(step.getPanel(), "databases.row", JPanel.class), 2);
+            assertEquals("Changed", description.getText());
+            assertEquals(GuiColors.getUnsaved(), description.getForeground());
+        });
+    }
+
+    @Test
     void searchNavigationFitsNarrowWindowAndScrollsToTheLastMatch() throws Exception {
         JDialog[] dialog = new JDialog[1];
         try {
@@ -1010,6 +1094,27 @@ class MariaDBDatabasesStepTest {
         boolean stay = step.performPrimaryAction(null, context);
         assertEquals(true, stay, "stay on the step when the admin test fails");
         verify(statement, never()).execute(anyString());
+    }
+
+    @Test
+    @DisplayName("attach session: a stopped server blocks the primary action without starting it (§2.3)")
+    void attachGateBlocksStoppedServer() throws Exception {
+        context.setAttachToExistingProfile(true);
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.STOPPED);
+        boolean stay = step.performPrimaryAction(null, context);
+        assertEquals(true, stay, "the attach gate must keep the user on the step");
+        verify(statement, never()).execute(anyString());
+        verify(profile, never()).ensureInstanceRunning(any());
+    }
+
+    @Test
+    @DisplayName("attach session: a running server passes the gate and creates the database (§2.3)")
+    void attachGatePassesRunningServer() throws Exception {
+        context.setAttachToExistingProfile(true);
+        when(profile.inspectInstance()).thenReturn(MariadbProfile.InstanceStatus.RUNNING);
+        boolean stay = step.performPrimaryAction(null, context);
+        assertEquals(false, stay, "a running server passes the attach gate and advances");
+        verify(statement).execute("CREATE DATABASE IF NOT EXISTS `signum`");
     }
 
     @Test

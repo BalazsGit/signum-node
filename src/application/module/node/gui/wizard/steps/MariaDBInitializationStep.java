@@ -165,9 +165,14 @@ public class MariaDBInitializationStep implements WizardStep {
         if (name == null || name.isBlank()) {
             return "The profile name is missing — go back and name the profile.";
         }
+        // Attach session (follow-up plan §2): the profile already exists — the
+        // initialization gate does not apply (we never initialize on selection).
+        if (context.isAttachToExistingProfile()) {
+            return null;
+        }
         if (!(embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel)
                 || !Objects.equals(builtForProfileName, name)
-                || mariaDBPanel.getProfile() == null || !mariaDBPanel.getProfile().isStep2Completed()) {
+                || mariaDBPanel.getProfile() == null || !mariaDBPanel.getProfile().isInstanceInitialized()) {
             return "Initialize the database before continuing.";
         }
         return null;
@@ -198,10 +203,15 @@ public class MariaDBInitializationStep implements WizardStep {
 
     @Override
     public String getPrimaryButtonLabel(WizardContext context) {
+        // Attach session (follow-up plan §2): no initialize action — the
+        // profile already exists, so normal navigation applies.
+        if (context != null && context.isAttachToExistingProfile()) {
+            return null;
+        }
         boolean unsaved = embeddedPanel instanceof MariaDBLegacyProfilePanel panel
                 && panel.getProfile() != null && panel.hasUnsavedInitializationValues();
         boolean initialized = embeddedPanel instanceof MariaDBLegacyProfilePanel panel
-                && panel.getProfile() != null && panel.getProfile().isStep2Completed();
+                && panel.getProfile() != null && panel.getProfile().isInstanceInitialized();
         if (!initialized) {
             return unsaved ? "Save & Initialize Database" : "Initialize Database";
         }
@@ -215,7 +225,7 @@ public class MariaDBInitializationStep implements WizardStep {
                 || mariaDBPanel.getProfile() == null) {
             return true;
         }
-        if (!mariaDBPanel.getProfile().isStep2Completed()) {
+        if (!mariaDBPanel.getProfile().isInstanceInitialized()) {
             mariaDBPanel.triggerInitialization();
             return true;
         }

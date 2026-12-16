@@ -75,6 +75,8 @@ import java.util.function.Function;
 public class MariaDBUsersStep implements WizardStep {
 
     private static final Logger LOG = LoggerFactory.getLogger(MariaDBUsersStep.class);
+    private JPanel header;
+    private JComponent heading;
     /** The primary button label while any user is still pending (D5). */
     public static final String PRIMARY_LABEL = "Create users & Next";
 
@@ -238,6 +240,16 @@ public class MariaDBUsersStep implements WizardStep {
         this(serviceFactory, MariaDbUserReferences::inspect);
     }
 
+    /**
+     * Creates a users editor with optional automatic refresh of saved grants.
+     * A configuration view can disable automatic server access independently of
+     * the installation wizard.
+     */
+    public MariaDBUsersStep(MariaDBDatabasesStep.ServiceFactory serviceFactory, boolean autoRefreshSavedGrants) {
+        this(serviceFactory, MariaDbUserReferences::inspect, MariaDbConnectionReferences::inspect,
+                autoRefreshSavedGrants);
+    }
+
     MariaDBUsersStep(MariaDBDatabasesStep.ServiceFactory serviceFactory,
             Function<String, MariaDbUserReferences.Inspection> nodeInspector) {
         this(serviceFactory, nodeInspector, MariaDbConnectionReferences::inspect);
@@ -246,9 +258,17 @@ public class MariaDBUsersStep implements WizardStep {
     MariaDBUsersStep(MariaDBDatabasesStep.ServiceFactory serviceFactory,
             Function<String, MariaDbUserReferences.Inspection> nodeInspector,
             Function<String, MariaDbConnectionReferences.Inspection> databaseInspector) {
+        this(serviceFactory, nodeInspector, databaseInspector, true);
+    }
+
+    private MariaDBUsersStep(MariaDBDatabasesStep.ServiceFactory serviceFactory,
+            Function<String, MariaDbUserReferences.Inspection> nodeInspector,
+            Function<String, MariaDbConnectionReferences.Inspection> databaseInspector,
+            boolean autoRefreshSavedGrants) {
         this.serviceFactory = serviceFactory;
         this.nodeInspector = nodeInspector;
         this.databaseInspector = databaseInspector;
+        this.autoRefreshSavedGrants = autoRefreshSavedGrants;
         buildUi();
     }
 
@@ -256,9 +276,9 @@ public class MariaDBUsersStep implements WizardStep {
         panel.setOpaque(false);
         panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
 
-        JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
+        header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
         header.setOpaque(false);
-        JComponent heading = WizardTexts.responsiveHeading("Users and permissions");
+        heading = WizardTexts.responsiveHeading("Users and permissions");
         heading.setMinimumSize(new Dimension(0, 0));
         header.add(heading, "growx");
         JComponent intro = WizardTexts.responsiveInfo(
@@ -275,6 +295,23 @@ public class MariaDBUsersStep implements WizardStep {
         panel.add(middle, BorderLayout.CENTER);
 
         panel.add(buildAddUserPanel(), BorderLayout.SOUTH);
+    }
+
+    /** Removes the wizard title when the editor is hosted in a titled section. */
+    public void hideEmbeddedHeading() {
+        header.remove(heading);
+        ((MigLayout) header.getLayout()).setRowConstraints("[]");
+        header.revalidate();
+    }
+
+    /** Applies the hosting configuration panel's state filter. */
+    public void setExternalStateFilter(boolean showUnsaved, boolean showSaved) {
+        externalStateFilter = true;
+        stateFilter.setVisible(false);
+        unsavedBox.setSelected(showUnsaved);
+        savedBox.setSelected(showSaved);
+        refreshUserList();
+        updateGrantIndicators();
     }
 
     private JPanel buildUserList() {
@@ -426,6 +463,7 @@ public class MariaDBUsersStep implements WizardStep {
         toolbar.add(actions, "growx");
 
         CheckboxGroupPanel states = new CheckboxGroupPanel("Show values");
+        stateFilter = states;
         unsavedBox = states.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         savedBox = states.addCheckbox("Saved", GuiColors.getSaved(), true);
         states.setChangeListener(button -> refreshUserList());
@@ -553,7 +591,8 @@ public class MariaDBUsersStep implements WizardStep {
         selected = user;
         refreshUserList();
         refreshGrantEditor();
-        if (changed && user != null && user.created && initialized && !user.deletionOutcomeUnknown) {
+        if (autoRefreshSavedGrants && changed && user != null && user.created && initialized && loadError == null
+                && !user.deletionOutcomeUnknown) {
             refreshServerGrants(user, false);
         }
     }
@@ -564,7 +603,8 @@ public class MariaDBUsersStep implements WizardStep {
         synchronized (users) {
             for (UserRow user : users) {
                 boolean pending = user.state != RowState.CREATED;
-                boolean visible = (pending ? unsavedBox.isSelected() : savedBox.isSelected())
+                boolean visible = ((externalStateFilter && user.state == RowState.FAILED)
+                        || (pending ? unsavedBox.isSelected() : savedBox.isSelected()))
                         && user.account().toLowerCase(Locale.ROOT).contains(query);
                 user.rowPanel.setVisible(visible);
                 user.rowPanel.setOpaque(user == selected);
@@ -755,6 +795,10 @@ public class MariaDBUsersStep implements WizardStep {
             boolean unsaved = selected.created
                     ? !java.util.Objects.equals(value, selected.savedGrants.get(db))
                     : hasPrivileges(value);
+            if (externalStateFilter) {
+                row.setVisible(unknown || (!selected.created && !unsaved)
+                        || (unsaved ? unsavedBox.isSelected() : savedBox.isSelected()));
+            }
             java.awt.Color color = unknown ? GuiColors.getContrastRed()
                     : unsaved ? GuiColors.getUnsaved()
                     : selected.created ? GuiColors.getSaved() : GuiColors.getFaintText();
@@ -768,6 +812,8 @@ public class MariaDBUsersStep implements WizardStep {
             label.setForeground(color);
             combo.setForeground(color);
         }
+        grantEditorPanel.revalidate();
+        grantEditorPanel.repaint();
     }
 
     /** The granular permission dialog (D4: the legacy checkbox set). */
@@ -912,6 +958,10 @@ public class MariaDBUsersStep implements WizardStep {
     }
 
     private void removeUser(UserRow user) {
+        if (loadError != null) {
+            showMessage(SwingUtilities.getWindowAncestor(panel), loadError);
+            return;
+        }
         if (user.created || user.saveAttempted || user.saveOutcomeUnknown || user.deletionOutcomeUnknown) {
             MariadbProvisioningService service;
             try {
@@ -1063,6 +1113,10 @@ public class MariaDBUsersStep implements WizardStep {
     }
 
     private void resetToSaved() {
+        if (loadError != null) {
+            showMessage(SwingUtilities.getWindowAncestor(panel), loadError);
+            return;
+        }
         if (users.stream().anyMatch(user -> user.saveOutcomeUnknown || user.deletionOutcomeUnknown)) {
             showMessage(SwingUtilities.getWindowAncestor(panel),
                     "A previous save failed and may have partially changed the server. "
@@ -1094,6 +1148,66 @@ public class MariaDBUsersStep implements WizardStep {
         user.grants.putAll(user.savedGrants);
         applyUserStateOnEdt(user, user.verificationFailed ? RowState.FAILED : RowState.CREATED,
                 user.verificationFailed ? "server refresh failed; retry" : "saved (profile; not checked)");
+    }
+
+    // ------------------------------------------------------------------
+    // Host dirty/close contract (redesign plan §3.4)
+    // ------------------------------------------------------------------
+
+    /**
+     * Whether any user row still has unsaved changes — a pending account, or a
+     * failed row whose creation/grants are not yet recorded as saved. The
+     * Configuration panel and the container's close-warn ask this before the
+     * editor is discarded.
+     * <p>
+     * The predicate mirrors the per-row {@code *} marker set in
+     * {@link #applyUserStateOnEdt}, so an unsaved row is exactly one the editor
+     * draws as unsaved — except the untouched auto-generated default suggestion
+     * row, which the wizard discards silently on close and the host contract has
+     * never warned about (see {@link #isUntouchedDefaultRow}).
+     * </p>
+     *
+     * @return {@code true} when at least one user row is unsaved
+     */
+    public boolean hasUnsavedChanges() {
+        synchronized (users) {
+            for (UserRow user : users) {
+                boolean unsaved = user.state == RowState.PENDING
+                        || (user.state == RowState.FAILED
+                            && (!user.created || user.saveOutcomeUnknown || !user.grants.equals(user.savedGrants)));
+                if (unsaved && !isUntouchedDefaultRow(user)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The untouched auto-generated default suggestion row ({@code signum@localhost},
+     * no password) that {@link #onEnter} creates when the profile has no saved
+     * users. The editor also seeds it with the {@code ALL} grant on the profile
+     * database (the wizard's starting point), so the untouched shape is:
+     * {@code signum@localhost}, empty password, and grants that are either empty
+     * or exactly {@code {<profile database> = ALL}}. It is a UI affordance, not a
+     * user change: the wizard discards it silently on close and the legacy host
+     * close-warn never counted it, so the host dirty contract must not warn about
+     * it either.
+     *
+     * @param user the row to test (never null)
+     * @return {@code true} when the row is exactly the untouched default
+     */
+    private boolean isUntouchedDefaultRow(UserRow user) {
+        if (!"signum".equals(user.name) || !"localhost".equalsIgnoreCase(user.host)
+                || (user.password != null && !user.password.isEmpty())) {
+            return false;
+        }
+        if (user.grants.isEmpty()) {
+            return true;
+        }
+        String profileDatabase = boundProfileName == null ? "" : boundProfileName.trim();
+        return profileDatabase.isEmpty()
+                || (user.grants.size() == 1 && "ALL".equals(user.grants.get(profileDatabase)));
     }
 
     // ------------------------------------------------------------------
@@ -1129,17 +1243,24 @@ public class MariaDBUsersStep implements WizardStep {
             if (selected != null && selected.created && !selected.deletionOutcomeUnknown) refreshOnEnter(selected);
             return;
         }
-        boolean profileChanged = initialized && context == boundContext
-                && !java.util.Objects.equals(boundProfileName, profileName);
-        synchronized (users) {
-            users.clear();
-        }
-        userListPanel.removeAll();
-        selected = null;
+        boolean sameRows = rowsContext == context && java.util.Objects.equals(rowsProfileName, profileName);
+        boolean profileChanged = rowsContext == context && rowsProfileName != null
+                && !java.util.Objects.equals(rowsProfileName, profileName);
         initialized = true;
         boundProfileName = profileName;
         boundContext = context;
         if (context == null) {
+            synchronized (users) {
+                users.clear();
+            }
+            userListPanel.removeAll();
+            selected = null;
+            rowsContext = null;
+            rowsProfileName = null;
+            loadError = null;
+            addStatus.setVisible(false);
+            userListPanel.setVisible(true);
+            grantEditorPanel.setVisible(true);
             refreshUserList();
             refreshGrantEditor();
             return;
@@ -1147,17 +1268,34 @@ public class MariaDBUsersStep implements WizardStep {
         MariadbProfile profile;
         try {
             profile = serviceFactory.create(context).getProfile();
+            profile.requireReadableMetadata();
         } catch (Exception ex) {
-            LOG.warn("Cannot load saved users for MariaDB profile '{}'.", profileName);
+            LOG.warn("Cannot load saved users for MariaDB profile '{}' ({})",
+                    profileName, ex.getClass().getSimpleName());
             loadError = "Cannot load saved users for this profile. Check the profile and retry.";
             addStatus.setForeground(GuiColors.getContrastRed());
             addStatus.setText(loadError);
             addStatus.setVisible(true);
-            refreshGrantEditor();
+            userListPanel.setVisible(sameRows);
+            grantEditorPanel.setVisible(sameRows);
             return;
         }
         loadError = null;
         addStatus.setVisible(false);
+        userListPanel.setVisible(true);
+        grantEditorPanel.setVisible(true);
+        if (sameRows) {
+            refreshUserList();
+            refreshGrantEditor();
+            return;
+        }
+        synchronized (users) {
+            users.clear();
+        }
+        userListPanel.removeAll();
+        selected = null;
+        rowsContext = context;
+        rowsProfileName = profileName;
         List<MariadbProfile.UserInfo> saved = new ArrayList<>(profile.getCreatedUsers());
         List<WizardContext.UserDraft> drafts = profileChanged ? List.of() : context.getUsersDraft();
         for (WizardContext.UserDraft draft : drafts) {
@@ -1186,14 +1324,17 @@ public class MariaDBUsersStep implements WizardStep {
     }
 
     private void refreshOnEnter(UserRow user) {
+        if (!autoRefreshSavedGrants) return;
         if (SwingUtilities.isEventDispatchThread() && panel.getParent() != null
                 && SwingUtilities.getWindowAncestor(panel) == null) {
             user.verificationPending = true;
             updateGrantIndicators();
             WizardContext context = boundContext;
+            String profileName = boundProfileName;
             SwingUtilities.invokeLater(() -> {
                 user.verificationPending = false;
-                if (boundContext == context && selected == user) refreshServerGrants(user, false);
+                if (boundContext == context && java.util.Objects.equals(boundProfileName, profileName)
+                        && loadError == null && selected == user) refreshServerGrants(user, false);
             });
         } else {
             refreshServerGrants(user, false);
@@ -1267,7 +1408,7 @@ public class MariaDBUsersStep implements WizardStep {
 
     @Override
     public void onExit(WizardContext context) {
-        if (context == null) {
+        if (context == null || loadError != null) {
             return;
         }
         List<WizardContext.UserDraft> drafts = new ArrayList<>();
@@ -1493,6 +1634,17 @@ public class MariaDBUsersStep implements WizardStep {
             showMessage(parent, "Cannot load the profile's provisioning service. Check the profile and retry.");
             return false;
         }
+        if (context.isAttachToExistingProfile()) {
+            // Attach-session gate (§2.3): the server must already be running —
+            // a stopped/unverified instance is an explicit error, never an
+            // auto-start (the attach wizard never installs or starts it).
+            MariadbProvisioningService.ProvisioningResult gate =
+                    service.requireInstanceRunning(null);
+            if (gate.isFailure()) {
+                showMessage(parent, gate.error());
+                return false;
+            }
+        }
         boolean allCreated;
         boolean flushed;
         try {
@@ -1630,6 +1782,7 @@ public class MariaDBUsersStep implements WizardStep {
     private final SearchMatchNavigator searchNavigator = new SearchMatchNavigator();
     private final List<java.util.function.Consumer<WizardContext>> changeListeners = new ArrayList<>();
     private final MariaDBDatabasesStep.ServiceFactory serviceFactory;
+    private final boolean autoRefreshSavedGrants;
     private final Function<String, MariaDbUserReferences.Inspection> nodeInspector;
     private final Function<String, MariaDbConnectionReferences.Inspection> databaseInspector;
 
@@ -1641,6 +1794,8 @@ public class MariaDBUsersStep implements WizardStep {
     private JPasswordField addPasswordField;
     private JCheckBox unsavedBox;
     private JCheckBox savedBox;
+    private CheckboxGroupPanel stateFilter;
+    private boolean externalStateFilter;
     private SearchMatchPanel search;
     private JLabel addStatus;
     private UserRow selected;
@@ -1648,4 +1803,6 @@ public class MariaDBUsersStep implements WizardStep {
     private String boundProfileName;
     private boolean initialized;
     private String loadError;
+    private WizardContext rowsContext;
+    private String rowsProfileName;
 }

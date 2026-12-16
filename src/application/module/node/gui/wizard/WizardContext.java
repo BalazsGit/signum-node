@@ -79,6 +79,15 @@ public class WizardContext {
      */
     private String name;
     /**
+     * Whether this wizard session operates on an <b>existing</b> MariaDB
+     * profile (the attach variant of the profile wizard, follow-up plan §2)
+     * instead of creating a new one. When {@code true}, the finish action
+     * merges the selected connection + account into the profile's existing
+     * metadata (a selective upsert) and never runs the fresh-installation
+     * gates. {@code false} (the default) is the original creation flow.
+     */
+    private boolean attachToExistingProfile;
+    /**
      * The wizard's <b>virtual in-memory profile</b> — the full property set of
      * the node profile being created, held in memory (a
      * {@link application.module.node.profile.NodeProfile} WITHOUT a file path)
@@ -209,6 +218,22 @@ public class WizardContext {
 
     public void setName(String name) {
         this.name = name;
+    }
+
+    /**
+     * @return whether this session attaches to an existing MariaDB profile
+     *         (the attach wizard variant) instead of creating a new one
+     */
+    public boolean isAttachToExistingProfile() {
+        return attachToExistingProfile;
+    }
+
+    /**
+     * @param attachToExistingProfile the session identity (see the
+     *        {@code attachToExistingProfile} field)
+     */
+    public void setAttachToExistingProfile(boolean attachToExistingProfile) {
+        this.attachToExistingProfile = attachToExistingProfile;
     }
 
     /**

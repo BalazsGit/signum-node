@@ -1,6 +1,8 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.node.gui.wizard.WizardContext;
+import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.GuiColors;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,7 +10,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.util.List;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -154,6 +162,61 @@ class LoggingSelectionStepTest {
         assertFalse(combo.getFont().isItalic(), "a real profile selection must read plain (collapsed)");
         combo.setSelectedItem(LoggingSelectionStep.DEFAULT_ENTRY);
         assertTrue(combo.getFont().isItalic(), "re-selecting (default) must restore the italic cue");
+    }
+
+    @Test
+    void selectedColorFollowsFlagSelectionAndControlState() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            boolean previous = ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR;
+            try {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                LoggingSelectionStep step = stubbedStep(List.of("verbose", "quiet"));
+                step.onEnter(new WizardContext());
+                JComboBox<String> combo = step.getProfileCombo();
+                JList<String> list = new JList<>();
+                list.setForeground(Color.BLACK);
+                list.setSelectionForeground(Color.MAGENTA);
+                assertEquals(GuiColors.getSelected(), combo.getForeground());
+                JLabel defaultCell = (JLabel) combo.getRenderer().getListCellRendererComponent(
+                        list, LoggingSelectionStep.DEFAULT_ENTRY, 0, false, false);
+                assertEquals(GuiColors.getSelected(), defaultCell.getForeground());
+                assertTrue(defaultCell.getFont().isItalic());
+                JLabel hovered = (JLabel) combo.getRenderer().getListCellRendererComponent(
+                        list, "verbose", 1, true, false);
+                assertEquals(Color.MAGENTA, hovered.getForeground());
+
+                combo.setSelectedItem("verbose");
+                assertFalse(combo.getFont().isItalic());
+                assertEquals(GuiColors.getSelected(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "verbose", 1, false, false).getForeground());
+                assertEquals(UIManager.getColor("List.foreground"), combo.getRenderer()
+                        .getListCellRendererComponent(list, LoggingSelectionStep.DEFAULT_ENTRY, 0, false, false)
+                        .getForeground());
+                combo.updateUI();
+                assertEquals(GuiColors.getSelected(), combo.getForeground());
+                assertEquals(GuiColors.getSelected(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "verbose", 1, false, false).getForeground());
+
+                combo.setEnabled(false);
+                assertEquals(UIManager.getColor("ComboBox.foreground"), combo.getForeground());
+                combo.setEnabled(true);
+                combo.setEditable(true);
+                assertEquals(UIManager.getColor("ComboBox.foreground"), combo.getForeground());
+                combo.setEditable(false);
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = false;
+                combo.setSelectedItem("quiet");
+                assertEquals(UIManager.getColor("ComboBox.foreground"), combo.getForeground());
+                assertEquals(Color.BLACK, combo.getRenderer()
+                        .getListCellRendererComponent(list, "quiet", 2, false, false).getForeground());
+                combo.setSelectedIndex(-1);
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                combo.setEnabled(false);
+                combo.setEnabled(true);
+                assertEquals(UIManager.getColor("ComboBox.foreground"), combo.getForeground());
+            } finally {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = previous;
+            }
+        });
     }
 
     @Test

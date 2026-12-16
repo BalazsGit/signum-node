@@ -105,7 +105,7 @@ public class MariaDBProfileWizard extends SetupWizardDialog {
         String name = context.getName().trim();
         Path metadata = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
                 .resolve("MariaDB").resolve(name).resolve("profile.json");
-        if (!Files.isRegularFile(metadata) || !MariadbProfile.forInstallation(name).isStep1Completed()) {
+        if (!Files.isRegularFile(metadata) || !MariadbProfile.forInstallation(name).isInstalled()) {
             throw new IllegalStateException("MariaDB must be installed for profile '" + name + "' before finishing.");
         }
         return ServerDatabaseProfileWizard.createProfile(

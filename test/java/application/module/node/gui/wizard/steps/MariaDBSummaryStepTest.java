@@ -1,13 +1,18 @@
 package application.module.node.gui.wizard.steps;
 
 import application.module.node.gui.wizard.WizardContext;
+import application.module.database.profile.MariadbProfile;
+import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.GuiColors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import java.util.List;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Color;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.sql.Connection;
@@ -17,8 +22,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JList;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -176,6 +183,68 @@ class MariaDBSummaryStepTest {
             assertTrue(MariaDBSummaryStep.usersWithGrantOn(ctx, "signum").isEmpty());
             assertNotNull(step.validate(ctx));
         });
+    }
+
+    @Test
+    void connectionSelectorsRespectSelectedColorFlagAndPreserveSelection() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            boolean previous = ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR;
+            try (MockedStatic<MariadbProfile> profiles = mockStatic(MariadbProfile.class)) {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                WizardContext ctx = completeContext();
+                ctx.setName("isolated-color-test");
+                MariaDBSummaryStep step = new MariaDBSummaryStep();
+                step.onEnter(ctx);
+                JComboBox<?> database = named(step.getPanel(), "summary.database", JComboBox.class);
+                JComboBox<?> user = named(step.getPanel(), "summary.user", JComboBox.class);
+                database.setSelectedItem("audit");
+                user.setSelectedItem("reader@%");
+                String tooltip = user.getToolTipText();
+                assertEquals(GuiColors.getSelected(), database.getForeground());
+                assertEquals(GuiColors.getSelected(), user.getForeground());
+                assertEquals(GuiColors.getSelected(), popupColor(database, database.getSelectedIndex(), false));
+                assertEquals(GuiColors.getSelected(), popupColor(user, user.getSelectedIndex(), false));
+                assertEquals(new JList<>().getSelectionForeground(), popupColor(database, 0, true));
+
+                database.updateUI();
+                assertEquals(GuiColors.getSelected(), database.getForeground());
+                assertEquals(GuiColors.getSelected(), popupColor(database, database.getSelectedIndex(), false));
+                database.setSelectedIndex(-1);
+                assertEquals(UIManager.getColor("ComboBox.foreground"), database.getForeground());
+                assertEquals(UIManager.getColor("ComboBox.foreground"), user.getForeground());
+                database.setSelectedItem("audit");
+                user.setSelectedItem("reader@%");
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = false;
+                step.onEnter(ctx);
+                assertEquals("audit", database.getSelectedItem());
+                assertEquals("reader@%", user.getSelectedItem());
+                assertEquals(UIManager.getColor("ComboBox.foreground"), database.getForeground());
+                assertEquals(UIManager.getColor("List.foreground"),
+                        popupColor(database, database.getSelectedIndex(), false));
+                assertEquals(tooltip, user.getToolTipText());
+
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                user.setEnabled(false);
+                assertEquals(UIManager.getColor("ComboBox.foreground"), user.getForeground());
+                assertEquals(UIManager.getColor("List.foreground"),
+                        popupColor(user, user.getSelectedIndex(), false));
+                user.setEnabled(true);
+                assertEquals(GuiColors.getSelected(), user.getForeground());
+                user.setEditable(true);
+                assertEquals(UIManager.getColor("ComboBox.foreground"), user.getForeground());
+                assertEquals(UIManager.getColor("List.foreground"),
+                        popupColor(user, user.getSelectedIndex(), false));
+                user.setEditable(false);
+                assertEquals(GuiColors.getSelected(), user.getForeground());
+            } finally {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = previous;
+            }
+        });
+    }
+
+    private static <T> Color popupColor(JComboBox<T> combo, int index, boolean highlighted) {
+        return combo.getRenderer().getListCellRendererComponent(
+                new JList<>(), combo.getItemAt(index), index, highlighted, false).getForeground();
     }
 
     @Test

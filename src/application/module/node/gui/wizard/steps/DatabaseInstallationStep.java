@@ -172,7 +172,10 @@ public class DatabaseInstallationStep implements WizardStep {
         // installed state — notify the wizard (via the registered change listeners) so
         // the primary button re-labels ("Download & Install" → "Next") immediately.
         if (content instanceof MariaDBLegacyProfilePanel mariaDBPanel) {
-            mariaDBPanel.setStateChangeCallback(this::fireChangeListeners);
+            mariaDBPanel.setStateChangeCallback(() -> {
+                updateMariaDbInstallationHeading();
+                fireChangeListeners();
+            });
         }
         JScrollPane scroll = new JScrollPane(content,
                 ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
@@ -222,6 +225,11 @@ public class DatabaseInstallationStep implements WizardStep {
     @Override
     public String validate(WizardContext context) {
         recordInstalledProfile();
+        // Attach session (follow-up plan §2): the profile already exists — the
+        // local install gate does not apply (we never install on selection).
+        if (context != null && context.isAttachToExistingProfile()) {
+            return null;
+        }
         DatabaseEngine engine = context.getEngine() == null ? DatabaseEngine.SQLITE : context.getEngine();
         if (engine == DatabaseEngine.SQLITE || skipCheck.isSelected()) {
             return null;
@@ -270,6 +278,7 @@ public class DatabaseInstallationStep implements WizardStep {
             ensureEmbeddedPanel();
             statusLabel.setText(WizardTexts.wrap(
                     "Select the " + engine.getDisplayName() + " version and download & install it into this profile."));
+            updateMariaDbInstallationHeading();
             panel.revalidate();
         } else {
             String status = installed
@@ -280,6 +289,16 @@ public class DatabaseInstallationStep implements WizardStep {
             if (!skipCheck.isSelected()) {
                 ensureEmbeddedPanel();
             }
+
+        }
+    }
+
+    private void updateMariaDbInstallationHeading() {
+        if (!showSkip) {
+            statusLabel.setVisible(!(embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel)
+                    || !mariaDBPanel.isEngineInstalledForProfile());
+            panel.revalidate();
+            panel.repaint();
         }
     }
 
@@ -301,6 +320,11 @@ public class DatabaseInstallationStep implements WizardStep {
      */
     @Override
     public String getPrimaryButtonLabel(WizardContext context) {
+        // Attach session (follow-up plan §2): no download/install action — the
+        // profile already exists, so normal navigation applies.
+        if (context != null && context.isAttachToExistingProfile()) {
+            return null;
+        }
         if (autoSkip(context)) {
             return null;
         }

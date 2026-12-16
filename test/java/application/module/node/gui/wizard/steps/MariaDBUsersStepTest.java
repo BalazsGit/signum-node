@@ -26,6 +26,7 @@ import javax.swing.JOptionPane;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Window;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,6 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -109,6 +113,88 @@ class MariaDBUsersStepTest {
     void defaultUserSeeded() {
         assertNull(step.validate(context));
         assertEquals(MariaDBUsersStep.PRIMARY_LABEL, step.getPrimaryButtonLabel(context));
+    }
+
+    @Test
+    void configurationEditorDoesNotRefreshSavedGrantsOnEntry() throws Exception {
+        MariadbProfile.UserInfo saved = new MariadbProfile.UserInfo("id", "node", "secret", "localhost");
+        when(profile.getCreatedUsers()).thenReturn(List.of(saved));
+        MariaDBUsersStep configurationEditor = new MariaDBUsersStep(ignored -> service, false);
+
+        configurationEditor.onEnter(context);
+        configurationEditor.onEnter(context);
+
+        verify(service, never()).refreshProfileDirectGrants(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void metadataFailurePreservesUsersAndBlocksExitUntilOriginalProfileIsReadable() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            assertTrue(step.addUser("draft", "%", "secret"));
+            step.onExit(context);
+            assertEquals(2, context.getUsersDraft().size());
+        });
+        doThrow(new IOException("read failed")).when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            context.setName("other");
+            step.onEnter(context);
+            assertNotNull(step.validate(context));
+            List<JPanel> rows = new ArrayList<>();
+            collectNamedPanels(step.getPanel(), "users.row", rows);
+            assertFalse(rows.get(0).getParent().isVisible());
+            step.onExit(context);
+            assertEquals(2, context.getUsersDraft().size());
+            assertFalse(step.addUser("blocked", "%", ""));
+        });
+        doNothing().when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            context.setName(PROFILE_NAME);
+            step.onEnter(context);
+            assertNull(step.validate(context));
+            step.onExit(context);
+            assertEquals(List.of("signum", "draft"),
+                    context.getUsersDraft().stream().map(WizardContext.UserDraft::name).toList());
+        });
+    }
+
+    @Test
+    void metadataRetryForDifferentProfileDoesNotCopyPreviousUserDrafts() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            assertTrue(step.addUser("draft", "%", "secret"));
+            step.onExit(context);
+        });
+        doThrow(new IOException("read failed")).when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            context.setName("other");
+            step.onEnter(context);
+        });
+        doNothing().when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            step.onEnter(context);
+            step.onExit(context);
+            assertEquals(List.of("signum"),
+                    context.getUsersDraft().stream().map(WizardContext.UserDraft::name).toList());
+        });
+    }
+
+    @Test
+    void firstMetadataLoadFailureKeepsContextDraftsForRetry() throws Exception {
+        doThrow(new IOException("read failed")).when(profile).requireReadableMetadata();
+        MariaDBUsersStep freshStep = new MariaDBUsersStep(ignored -> service, false);
+        context.setUsersDraft(List.of(new WizardContext.UserDraft("draft", "%", "secret", List.of())));
+        SwingUtilities.invokeAndWait(() -> {
+            freshStep.onEnter(context);
+            assertNotNull(freshStep.validate(context));
+            freshStep.onExit(context);
+            assertEquals("draft", context.getUsersDraft().get(0).name());
+        });
+        doNothing().when(profile).requireReadableMetadata();
+        SwingUtilities.invokeAndWait(() -> {
+            freshStep.onEnter(context);
+            freshStep.onExit(context);
+            assertEquals("draft", context.getUsersDraft().get(0).name());
+            assertEquals("secret", context.getUsersDraft().get(0).password());
+        });
     }
 
     @Test
@@ -213,6 +299,38 @@ class MariaDBUsersStepTest {
             assertEquals("", firstMarker.getText());
             assertEquals(GuiColors.getSaved(), firstName.getForeground());
             assertEquals("", findComponent(loaded.getPanel(), JLabel.class, "users.row.marker").getText());
+        });
+    }
+
+    @Test
+    void externalStateFilterTracksIndividualPermissionChanges() throws Exception {
+        MariadbProfile.DatabaseInfo firstDb = new MariadbProfile.DatabaseInfo("first-id", "signum", "", "");
+        MariadbProfile.DatabaseInfo secondDb = new MariadbProfile.DatabaseInfo("second-id", "archive", "", "");
+        MariadbProfile.UserInfo saved = new MariadbProfile.UserInfo("id", "signum", "", "localhost");
+        saved.grants.add(new MariadbProfile.UserGrant("first-id", "ALL"));
+        saved.grants.add(new MariadbProfile.UserGrant("second-id", "SELECT"));
+        when(profile.getCreatedDatabases()).thenReturn(List.of(firstDb, secondDb));
+        when(profile.getCreatedUsers()).thenReturn(List.of(saved));
+        SwingUtilities.invokeAndWait(() -> {
+            context.setDatabasesDraft(List.of(new WizardContext.DatabaseDraft("signum", ""),
+                    new WizardContext.DatabaseDraft("archive", "")));
+            MariaDBUsersStep loaded = new MariaDBUsersStep(ignored -> service, false);
+            loaded.onEnter(context);
+            JPanel first = grantRow(loaded.getPanel(), "signum");
+            JPanel second = grantRow(loaded.getPanel(), "archive");
+            JComboBox<?> firstCombo = findComponent(first, JComboBox.class, null);
+            loaded.setExternalStateFilter(true, false);
+            assertFalse(first.isVisible());
+            assertFalse(second.isVisible());
+            firstCombo.setSelectedItem(MariaDBUsersStep.PRESET_NONE);
+            assertTrue(first.isVisible());
+            assertFalse(second.isVisible());
+            loaded.setExternalStateFilter(false, false);
+            assertFalse(first.isVisible());
+            loaded.setExternalStateFilter(true, true);
+            assertTrue(first.isVisible());
+            assertTrue(second.isVisible());
+            assertEquals(MariaDBUsersStep.PRESET_NONE, firstCombo.getSelectedItem());
         });
     }
 
@@ -1098,6 +1216,21 @@ class MariaDBUsersStepTest {
                 anyString(), anyString(), org.mockito.ArgumentMatchers.eq(false),
                 org.mockito.ArgumentMatchers.anyMap(), any());
         assertNull(step.getPrimaryButtonLabel(context));
+    }
+
+    @Test
+    void externalStateFilterKeepsFailedAccountsVisible() throws Exception {
+        when(service.provisionUser(anyString(), anyString(), anyString(), org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.anyMap(), any()))
+                .thenReturn(new MariadbProvisioningService.ProvisioningResult(
+                        "signum", MariadbProvisioningService.Status.FAILED, "denied", true));
+        SwingUtilities.invokeAndWait(() -> step.setExternalStateFilter(false, false));
+        assertTrue(step.performPrimaryAction(null, context));
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel row = findComponent(step.getPanel(), JPanel.class, "users.row");
+            assertNotNull(row);
+            assertTrue(row.isVisible());
+        });
     }
 
     @Test

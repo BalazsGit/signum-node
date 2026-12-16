@@ -244,17 +244,23 @@ public class NodeConfigurationStep implements WizardStep {
         filters.setAlignmentX(0f);
         HelpButton help = new HelpButton();
         help.setToolTipText("Show values information");
-        help.addActionListener(e -> HelpDialog.showValues(help,
-                "The wizard keeps values in memory; the profile file is created only on Finish. "
-                        + "Edits immediately update the virtual profile. Save records the visible rows "
-                        + "as the session baseline used by Reset to Saved. Reset to Default restores "
-                        + "the visible rows' defaults without saving. The value dropdowns offer "
-                        + "the saved, initialized and default values where available; sensitive values "
-                        + "are not listed.",
-                List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
-                                "Differs from the saved session baseline; marked with *."),
-                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
-                                "Matches the saved session baseline, not a file on disk."))));
+        help.addActionListener(e -> {
+            List<HelpDialog.LegendItem> legend = new ArrayList<>(List.of(
+                    new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                            "Differs from the saved session baseline. Marked with *."),
+                    new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                            "Matches the saved session baseline, not a file on disk.")));
+            if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR) {
+                legend.add(new HelpDialog.LegendItem(GuiColors.getSelected(), "Selected",
+                        "Blue marks the selected unsaved value in supported dropdowns."));
+            }
+            HelpDialog.showValues(help,
+                    "The wizard keeps values in memory. The profile file is created on Finish. "
+                            + "Edits immediately update the virtual profile. Save records the visible rows "
+                            + "as the session baseline. Reset restores saved or default values. "
+                            + "Value dropdowns offer saved, initialized and default values where available.",
+                    legend);
+        });
         valueFilter.add(help);
         valueFilter.setChangeListener(button -> refreshValueRows());
         search.setSearchTextListener(text -> refreshValueRows());
@@ -627,7 +633,8 @@ public class NodeConfigurationStep implements WizardStep {
                     boolean initial = Objects.equals(initialValues.get(key), value) && initialValues.containsKey(key);
                     boolean defaultValue = row.defaultValue() != null
                             && Objects.equals(String.valueOf(row.defaultValue()), value);
-                    component.setForeground(saved ? GuiColors.getSaved() : GuiColors.getUnsaved());
+                    component.setForeground(ConfigurationUtils.selectedComboColor(combo, item,
+                            saved ? GuiColors.getSaved() : GuiColors.getUnsaved(), saved));
                     component.setFont(actualList.getFont().deriveFont(
                             ConfigurationUtils.valueStateStyle(initial, defaultValue)));
                     setToolTipText(valueChoiceTooltip(key, combo, item));

@@ -24,6 +24,8 @@ import application.utils.gui.SearchMatchPanel;
 import application.utils.gui.SearchValueHighlight;
 import jiconfont.icons.font_awesome.FontAwesome;
 import net.miginfocom.swing.MigLayout;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -81,6 +83,9 @@ import java.util.TreeSet;
  * </p>
  */
 public class MariaDBDatabasesStep implements WizardStep {
+
+    private static final Logger LOG = LoggerFactory.getLogger(MariaDBDatabasesStep.class);
+    private static final String LOAD_ERROR = "Cannot load saved databases. Check the profile and retry.";
 
     /** The primary button label while unsaved databases exist. */
     public static final String PRIMARY_LABEL = "Save & Next";
@@ -167,6 +172,8 @@ public class MariaDBDatabasesStep implements WizardStep {
     private final Map<String, String> savedDescriptions = new LinkedHashMap<>();
     private final Set<String> removedSavedNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     private String draftProfileName;
+    private String rowsProfileName;
+    private WizardContext rowsContext;
     private boolean defaultRowRemoved;
 
     private JButton adminToggle;
@@ -176,17 +183,23 @@ public class MariaDBDatabasesStep implements WizardStep {
     private Timer adminAnimator;
     private JTextField adminUserField;
     private JPasswordField adminPasswordField;
+    private JButton changeAdminCredentials;
     private JTextArea adminStatus;
     private RowTablePanel rowsPanel;
     private JTextField newNameField;
     private JTextField newDescriptionField;
     private JLabel newStatus;
+    private JLabel loadStatus;
+    private boolean loadFailed;
     private boolean newNameValidationActive;
     private JButton globalSave;
     private JButton resetSaved;
     private SearchMatchPanel search;
+    private JPanel header;
+    private JComponent heading;
     private JCheckBox unsavedBox;
     private JCheckBox savedBox;
+    private CheckboxGroupPanel stateFilter;
     private WizardContext boundContext;
     private boolean rebuildingCombos;
     private volatile String adminError;
@@ -222,9 +235,9 @@ public class MariaDBDatabasesStep implements WizardStep {
         panel.setOpaque(false);
         panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
 
-        JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
+        header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
         header.setOpaque(false);
-        JComponent heading = WizardTexts.responsiveHeading("Databases");
+        heading = WizardTexts.responsiveHeading("Databases");
         heading.setMinimumSize(new Dimension(0, 0));
         header.add(heading, "growx");
         JComponent intro = WizardTexts.responsiveInfo(
@@ -272,6 +285,21 @@ public class MariaDBDatabasesStep implements WizardStep {
         panel.add(body, BorderLayout.CENTER);
     }
 
+    /** Removes the wizard title when the editor is hosted in a titled section. */
+    public void hideEmbeddedHeading() {
+        header.remove(heading);
+        ((MigLayout) header.getLayout()).setRowConstraints("[]");
+        header.revalidate();
+    }
+
+    /** Applies the hosting configuration panel's state filter. */
+    public void setExternalStateFilter(boolean showUnsaved, boolean showSaved) {
+        stateFilter.setVisible(false);
+        unsavedBox.setSelected(showUnsaved);
+        savedBox.setSelected(showSaved);
+        applyFilter();
+    }
+
     private JPanel buildAdminSection() {
         adminToggle = new JButton();
         adminToggle.setName("databases.adminToggle");
@@ -294,6 +322,9 @@ public class MariaDBDatabasesStep implements WizardStep {
         adminPasswordField = new JPasswordField(12);
         JButton testAccess = new JButton("Test access");
         testAccess.addActionListener(e -> testAdminAccess(null));
+        changeAdminCredentials = new JButton("Change credentials");
+        changeAdminCredentials.setName("databases.changeAdminCredentials");
+        changeAdminCredentials.setVisible(false);
         adminStatus = new JTextArea();
         adminStatus.setName("databases.adminStatus");
         adminStatus.setOpaque(false);
@@ -311,7 +342,8 @@ public class MariaDBDatabasesStep implements WizardStep {
         adminContent.add(adminUserField, "growx");
         adminContent.add(new JLabel("Password"));
         adminContent.add(adminPasswordField, "growx");
-        adminContent.add(testAccess, "skip 1, split 2, aligny top");
+        adminContent.add(testAccess, "skip 1, split 3, aligny top");
+        adminContent.add(changeAdminCredentials, "aligny top");
         adminContent.add(adminStatus, "w 0::, growx");
 
         adminToggle.addActionListener(e -> {
@@ -319,6 +351,25 @@ public class MariaDBDatabasesStep implements WizardStep {
             animateAdminSection();
         });
         return adminWrapper;
+    }
+
+    /** Enables the server credential action when embedded in a profile editor. */
+    public void setChangeAdminCredentialsHandler(Runnable handler) {
+        for (ActionListener listener : changeAdminCredentials.getActionListeners()) {
+            changeAdminCredentials.removeActionListener(listener);
+        }
+        changeAdminCredentials.setVisible(handler != null);
+        if (handler != null) changeAdminCredentials.addActionListener(event -> handler.run());
+    }
+
+    /** Updates the verified credentials without rebuilding database drafts. */
+    public void setVerifiedAdminCredentials(String user, String password) {
+        adminUserField.setText(user);
+        adminPasswordField.setText(password);
+        if (boundContext != null) {
+            boundContext.setAdminUsername(user);
+            boundContext.setAdminPassword(password);
+        }
     }
 
     private void updateAdminToggle() {
@@ -400,7 +451,7 @@ public class MariaDBDatabasesStep implements WizardStep {
         search.setEnterListener(() -> navigateSearch(true));
         search.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40::,fill][][][]"));
         search.getSearchField().setMinimumSize(new Dimension(40, search.getSearchField().getMinimumSize().height));
-        CheckboxGroupPanel stateFilter = new CheckboxGroupPanel("Show values");
+        stateFilter = new CheckboxGroupPanel("Show values");
         unsavedBox = stateFilter.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         savedBox = stateFilter.addCheckbox("Saved", GuiColors.getSaved(), true);
         stateFilter.setChangeListener(abstractButton -> applyFilter());
@@ -420,6 +471,11 @@ public class MariaDBDatabasesStep implements WizardStep {
         toolbar.setOpaque(false);
         toolbar.add(actions, "growx");
         toolbar.add(adminSection, "growx");
+        loadStatus = new JLabel(LOAD_ERROR);
+        loadStatus.setName("databases.loadError");
+        loadStatus.setForeground(GuiColors.getContrastRed());
+        loadStatus.setVisible(false);
+        toolbar.add(loadStatus, "growx");
         toolbar.add(filters, "growx");
         return toolbar;
     }
@@ -470,6 +526,9 @@ public class MariaDBDatabasesStep implements WizardStep {
     }
 
     private void addFromInputs() {
+        if (loadFailed) {
+            return;
+        }
         String name = newNameField.getText().trim();
         newNameValidationActive = true;
         if (refreshNewNameValidation() != null) {
@@ -698,7 +757,7 @@ public class MariaDBDatabasesStep implements WizardStep {
         row.nameField.setForeground(invalid ? GuiColors.getContrastRed()
                 : row.isNameUnsaved() ? GuiColors.getUnsaved() : GuiColors.getSaved());
         row.descriptionField.setForeground(row.isDescriptionUnsaved() ? GuiColors.getUnsaved() : GuiColors.getSaved());
-        row.saveButton.setEnabled(unsaved && !invalid);
+        row.saveButton.setEnabled(!loadFailed && unsaved && !invalid);
         row.saveButton.setToolTipText(unsaved ? "Save: create or rename this database on the server"
                 : "Saved");
         refreshAll();
@@ -706,7 +765,7 @@ public class MariaDBDatabasesStep implements WizardStep {
 
     private void refreshAll() {
         if (globalSave != null) {
-            globalSave.setEnabled(!unsavedRows().isEmpty());
+            globalSave.setEnabled(!loadFailed && !unsavedRows().isEmpty());
         }
         refreshNewNameValidation();
         applyFilter();
@@ -820,6 +879,10 @@ public class MariaDBDatabasesStep implements WizardStep {
      * @return {@code true} when every row is saved
      */
     private boolean saveRows(Window parent, WizardContext context, List<DatabaseRow> targets) {
+        if (loadFailed) {
+            showMessage(parent, LOAD_ERROR, JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
         if (targets.isEmpty()) {
             return true;
         }
@@ -847,6 +910,17 @@ public class MariaDBDatabasesStep implements WizardStep {
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
         try {
             WizardBusy.call(parent, "Saving databases ...", () -> {
+                if (context.isAttachToExistingProfile()) {
+                    // Attach-session gate (§2.3): the server must already be
+                    // running — a stopped/unverified instance is an explicit
+                    // error, never an auto-start.
+                    MariadbProvisioningService.ProvisioningResult gate =
+                            service.requireInstanceRunning(null);
+                    if (gate.isFailure()) {
+                        errors.add(gate.error());
+                        return Boolean.FALSE;
+                    }
+                }
                 if (!performAdminTest(service, adminUser, adminPassword)) {
                     errors.add("Admin access failed: " + adminError);
                     return Boolean.FALSE;
@@ -903,9 +977,15 @@ public class MariaDBDatabasesStep implements WizardStep {
 
     /** Reloads the databases saved in the profile; unsaved rows and edits are discarded. */
     private void resetToSaved() {
+        if (!loadSavedNames(boundContext)) {
+            refreshAll();
+            return;
+        }
         removedSavedNames.clear();
         defaultRowRemoved = false;
-        loadSavedNames(boundContext);
+        rowsPanel.setVisible(true);
+        rowsProfileName = boundContext.getName();
+        rowsContext = boundContext;
         rebuildRows(boundContext, Collections.emptyList());
     }
 
@@ -936,33 +1016,66 @@ public class MariaDBDatabasesStep implements WizardStep {
     @Override
     public void onEnter(WizardContext context) {
         String profileName = context == null ? null : context.getName();
-        if (!Objects.equals(draftProfileName, profileName)) {
+        boolean profileChanged = !Objects.equals(draftProfileName, profileName);
+        boolean retrying = loadFailed && rowsContext == context && Objects.equals(rowsProfileName, profileName);
+        boolean switchedProfile = rowsContext == context && rowsProfileName != null
+                && !Objects.equals(rowsProfileName, profileName);
+        boundContext = context;
+        if (!loadSavedNames(context)) {
+            rowsPanel.setVisible(rowsContext == context && Objects.equals(rowsProfileName, profileName));
+            refreshAll();
+            return;
+        }
+        if (profileChanged) {
             draftProfileName = profileName;
             removedSavedNames.clear();
             defaultRowRemoved = false;
             savedDescriptions.clear();
         }
-        boundContext = context;
-        loadSavedNames(context);
-        rebuildRows(context, context == null ? Collections.emptyList() : context.getDatabasesDraft());
+        List<WizardContext.DatabaseDraft> drafts = retrying && !rows.isEmpty()
+                ? collectDrafts(false)
+                : context == null || switchedProfile ? Collections.emptyList() : context.getDatabasesDraft();
+        rowsPanel.setVisible(true);
+        rowsProfileName = profileName;
+        rowsContext = context;
+        rebuildRows(context, drafts);
         seedAdminCredentials(context);
     }
 
-    /** Reads the databases already saved in the profile (empty when it cannot be loaded). */
-    private void loadSavedNames(WizardContext context) {
-        savedNames.clear();
+    /** Reads saved database names without replacing the previous snapshot on failure. */
+    private boolean loadSavedNames(WizardContext context) {
         if (context == null) {
-            return;
+            setLoadFailed(true);
+            return false;
         }
         try {
-            for (MariadbProfile.DatabaseInfo info : serviceFactory.create(context).getProfile()
-                    .getCreatedDatabases()) {
+            MariadbProfile profile = serviceFactory.create(context).getProfile();
+            profile.requireReadableMetadata();
+            List<String> loaded = new ArrayList<>();
+            for (MariadbProfile.DatabaseInfo info : profile.getCreatedDatabases()) {
                 if (info != null && info.name != null && !info.name.isBlank()) {
-                    savedNames.add(info.name);
+                    loaded.add(info.name);
                 }
             }
+            savedNames.clear();
+            savedNames.addAll(loaded);
+            setLoadFailed(false);
+            return true;
         } catch (Exception ex) {
-            // No saved databases are available (e.g. the profile does not exist yet).
+            LOG.warn("Cannot load saved databases for MariaDB profile '{}' ({})",
+                    context.getName(), ex.getClass().getSimpleName());
+            setLoadFailed(true);
+            return false;
+        }
+    }
+
+    private void setLoadFailed(boolean failed) {
+        loadFailed = failed;
+        loadStatus.setVisible(failed);
+        synchronized (rows) {
+            for (DatabaseRow row : rows) {
+                row.saveButton.setEnabled(!failed && row.isUnsaved() && row.validationError() == null);
+            }
         }
     }
 
@@ -1013,6 +1126,9 @@ public class MariaDBDatabasesStep implements WizardStep {
 
     @Override
     public String validate(WizardContext context) {
+        if (loadFailed) {
+            return LOAD_ERROR;
+        }
         List<DatabaseRow> snapshot;
         synchronized (rows) {
             snapshot = new ArrayList<>(rows);
@@ -1030,20 +1146,24 @@ public class MariaDBDatabasesStep implements WizardStep {
 
     @Override
     public void onExit(WizardContext context) {
-        if (context == null) {
+        if (context == null || loadFailed) {
             return;
         }
+        context.setDatabasesDraft(collectDrafts(true));
+        context.setAdminUsername(adminUserField.getText().trim());
+        context.setAdminPassword(new String(adminPasswordField.getPassword()));
+    }
+
+    private List<WizardContext.DatabaseDraft> collectDrafts(boolean validOnly) {
         List<WizardContext.DatabaseDraft> drafts = new ArrayList<>();
         synchronized (rows) {
             for (DatabaseRow row : rows) {
-                if (row.validationError() == null) {
+                if (!validOnly || row.validationError() == null) {
                     drafts.add(new WizardContext.DatabaseDraft(row.name(), row.description()));
                 }
             }
         }
-        context.setDatabasesDraft(drafts);
-        context.setAdminUsername(adminUserField.getText().trim());
-        context.setAdminPassword(new String(adminPasswordField.getPassword()));
+        return drafts;
     }
 
     @Override
@@ -1065,7 +1185,7 @@ public class MariaDBDatabasesStep implements WizardStep {
      */
     @Override
     public boolean performPrimaryAction(Window parent, WizardContext context) {
-        if (context == null || context.getName() == null || context.getName().isBlank()) {
+        if (loadFailed || context == null || context.getName() == null || context.getName().isBlank()) {
             return true;
         }
         onExit(context);
@@ -1113,6 +1233,49 @@ public class MariaDBDatabasesStep implements WizardStep {
     @Override
     public String getPrimaryButtonLabel(WizardContext context) {
         return unsavedRows().isEmpty() ? null : PRIMARY_LABEL;
+    }
+
+    /**
+     * Whether any database row is unsaved (not created yet, or edited after the
+     * last save). This is the host dirty/close contract (redesign plan §3.4): the
+     * Configuration panel and the container's close-warn ask this before the
+     * editor is discarded. The predicate is {@link DatabaseRow#isUnsaved()} — the
+     * same rows the editor draws with the {@code *} marker — except the untouched
+     * auto-generated default row, which the wizard discards silently on close and
+     * the host contract has never warned about (see
+     * {@link #isUntouchedDefaultRow}).
+     *
+     * @return {@code true} when at least one database row is unsaved
+     */
+    public boolean hasUnsavedChanges() {
+        synchronized (rows) {
+            for (DatabaseRow row : rows) {
+                if (row.isUnsaved() && !isUntouchedDefaultRow(row)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The untouched default database row (named after the profile, no
+     * description, never created) that {@link #rebuildRows} auto-generates when
+     * the profile has no saved databases. It is a UI affordance, not a user
+     * change: the wizard discards it silently on close and the legacy host
+     * close-warn never counted it, so the host dirty contract must not warn
+     * about it either (the same rule as the users step's default
+     * {@code signum@localhost} row).
+     *
+     * @param row the row to test (never null)
+     * @return {@code true} when the row is exactly the untouched default
+     */
+    private boolean isUntouchedDefaultRow(DatabaseRow row) {
+        return row.savedName == null
+                && row.savedDescription.isEmpty()
+                && draftProfileName != null && !draftProfileName.trim().isEmpty()
+                && draftProfileName.trim().equals(row.name())
+                && row.description().isEmpty();
     }
 
     /**

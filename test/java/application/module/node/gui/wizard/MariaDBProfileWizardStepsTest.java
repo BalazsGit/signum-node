@@ -61,6 +61,29 @@ class MariaDBProfileWizardStepsTest {
     }
 
     @Test
+    void installationHeadingTracksTheInstalledProfile() throws Exception {
+        javax.swing.JEditorPane[] heading = new javax.swing.JEditorPane[1];
+        SwingUtilities.invokeAndWait(() -> {
+            var profile = application.module.database.profile.MariadbProfile.forInstallation(
+                    "heading-test-" + java.util.UUID.randomUUID());
+            profile.setInstalledVersion("11.4");
+            MariaDBLegacyProfilePanel installer = MariaDBLegacyProfilePanel.downloadContentForProfile(profile);
+            DatabaseInstallationStep step = new DatabaseInstallationStep(false, (engine, name) -> installer,
+                    engine -> false);
+            WizardContext context = new WizardContext();
+            context.setName(profile.getProfileName());
+            context.setEngine(DatabaseEngine.MARIADB);
+            step.onEnter(context);
+            heading[0] = (javax.swing.JEditorPane) ((java.awt.BorderLayout) step.getPanel().getLayout())
+                    .getLayoutComponent(java.awt.BorderLayout.NORTH);
+            assertFalse(heading[0].isVisible());
+            profile.setInstalledVersion(null);
+            installer.updateUIFromData();
+        });
+        SwingUtilities.invokeAndWait(() -> assertTrue(heading[0].isVisible()));
+    }
+
+    @Test
     @DisplayName("name step: the suggested name is the 'mariadb' base (free) and suffixed when taken")
     void nameStepSuggestion() {
         MariaDBProfileNameStep free = new MariaDBProfileNameStep(() -> Set.of());
@@ -259,13 +282,13 @@ class MariaDBProfileWizardStepsTest {
                     assertEquals(target, installer.getProfile().getProfileRootPath());
                     assertNull(controller.next());
                     assertNotNull(controller.next(), "initialization is required before proceeding");
-                    installer.getProfile().setStep2Completed(true);
+                    installer.getProfile().setInstanceInitialized(true);
                     assertNull(controller.next());
                     assertNull(controller.next());
                     assertNull(controller.next());
                     assertNull(controller.finish());
                     assertEquals("mariadb", MariaDBProfileWizard.createProfile(controller.getContext()));
-                    assertTrue(new application.module.database.profile.MariadbProfile("mariadb").isStep1Completed());
+                    assertTrue(new application.module.database.profile.MariadbProfile("mariadb").isInstalled());
                     assertEquals("jdbc:mariadb://localhost:3306/signum",
                             DatabaseConfigurationUtils.loadProfile(null, "MariaDB", "mariadb").databases.get(0).url);
                 }
@@ -388,8 +411,8 @@ class MariaDBProfileWizardStepsTest {
                 assertNotNull(download.validate(controller.getContext()),
                         "another installed profile must not satisfy this profile's prerequisite");
 
-                installer.getProfile().setStep1Completed(true);
-                installer.getProfile().setStep2Completed(true);
+                installer.getProfile().setInstalledVersion("11.4");
+                installer.getProfile().setInstanceInitialized(true);
                 controller.getContext().markDbProfileCreated("mariadb_01");
                 taken.add("mariadb_01");
                 installer.updateUIFromData();
@@ -413,13 +436,16 @@ class MariaDBProfileWizardStepsTest {
                 assertEquals("3311", portField(initialization).getText());
 
                 assertNull(controller.back());
-                installer.getProfile().setInstalledVersion("11.4");
-                installer.getProfile().setStep1Completed(false);
+                // "not installed" must also clear the initialized fact (mirrors the old
+                // setStep1Completed(false) cascade so the state is installed=false, initialized=false)
+                installer.getProfile().setInstalledVersion(null);
+                installer.getProfile().setInstanceInitialized(false);
                 installer.updateUIFromData();
                 assertEquals("Download & Install", download.getPrimaryButtonLabel(controller.getContext()));
                 assertNotNull(download.validate(controller.getContext()));
                 assertNotNull(findLabel(installer, "No MariaDB version installed for this profile."));
-                installer.getProfile().setStep1Completed(true);
+                // installed but not initialized
+                installer.getProfile().setInstalledVersion("11.4");
                 installer.updateUIFromData();
                 assertNull(controller.next());
                 assertNotNull(findLabel(initialization, "MariaDB instance not initialized."));
@@ -438,14 +464,14 @@ class MariaDBProfileWizardStepsTest {
                         + databaseDir.resolve("MariaDB").resolve("other_profile").toAbsolutePath()));
                 assertEquals("Download & Install", download.getPrimaryButtonLabel(controller.getContext()));
                 assertNotNull(download.validate(controller.getContext()));
-                otherInstaller.getProfile().setStep1Completed(true);
+                otherInstaller.getProfile().setInstalledVersion("11.4");
                 otherInstaller.updateUIFromData();
                 assertNull(controller.back());
                 setTextField(name, "mariadb_01");
                 assertNull(controller.next());
                 MariaDBLegacyProfilePanel reloadedInstaller = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
                 assertNotSame(installer, reloadedInstaller);
-                reloadedInstaller.getProfile().setStep1Completed(true);
+                reloadedInstaller.getProfile().setInstalledVersion("11.4");
                 reloadedInstaller.updateUIFromData();
                 assertNull(controller.next());
                 MariaDBLegacyProfilePanel reloadedInitialization = find(initialize.getPanel(), MariaDBLegacyProfilePanel.class);
@@ -458,7 +484,7 @@ class MariaDBProfileWizardStepsTest {
                 setTextField(name, "other_profile");
                 assertNull(controller.next());
                 otherInstaller = find(download.getPanel(), MariaDBLegacyProfilePanel.class);
-                otherInstaller.getProfile().setStep1Completed(true);
+                otherInstaller.getProfile().setInstalledVersion("11.4");
                 otherInstaller.updateUIFromData();
                 assertNull(controller.next());
                 MariaDBLegacyProfilePanel otherInitialization = find(initialize.getPanel(), MariaDBLegacyProfilePanel.class);
@@ -522,7 +548,7 @@ class MariaDBProfileWizardStepsTest {
                 paths.when(() -> application.utils.io.PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
                         .thenReturn(databaseDir);
                 var profile = spy(application.module.database.profile.MariadbProfile.forInstallation("alpha"));
-                profile.setStep1Completed(true);
+                profile.setInstalledVersion("11.4");
                 MariaDBInitializationStep step = new MariaDBInitializationStep(
                         name -> MariaDBLegacyProfilePanel.initializeContentForProfile(profile));
                 WizardContext context = new WizardContext();
@@ -531,7 +557,7 @@ class MariaDBProfileWizardStepsTest {
                 assertEquals("Save & Initialize Database", step.getPrimaryButtonLabel(context));
                 assertNotNull(step.validate(context));
 
-                profile.setStep2Completed(true);
+                profile.setInstanceInitialized(true);
                 try {
                     profile.writeConfigFile();
                 } catch (java.io.IOException e) {

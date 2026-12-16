@@ -704,6 +704,63 @@ class NodeConfigurationStepTest {
     }
 
     @Test
+    void selectedFixedChoiceUsesBlueOnlyForUnsavedSelection() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            boolean previous = ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR;
+            try {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                NodeConfigurationStep step = new NodeConfigurationStep();
+                WizardContext ctx = new WizardContext();
+                ctx.setName("wizard_selected_color");
+                step.bindContext(ctx);
+                step.onEnter(ctx);
+                String key = application.module.node.props.Props.API_DOC_MODE.getName();
+                ctx.getVirtualProfile().getProperties().setProperty(key, "modern");
+                step.readBackFromVirtualProfile(ctx);
+                @SuppressWarnings("unchecked")
+                JComboBox<String> combo = (JComboBox<String>) step.getAdditionalSettingComponent(key);
+                combo.setSelectedItem("legacy");
+                javax.swing.JList<String> list = new javax.swing.JList<>();
+                assertEquals(GuiColors.getSelected(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "legacy", -1, false, false).getForeground());
+                assertEquals(GuiColors.getSelected(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "legacy", 1, false, false).getForeground());
+                assertEquals(GuiColors.getSaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "modern", 0, true, false).getForeground());
+                assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "off", 2, true, false).getForeground());
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = false;
+                assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "legacy", -1, false, false).getForeground());
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                combo.setEditable(true);
+                assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "legacy", 1, false, false).getForeground());
+                java.util.concurrent.atomic.AtomicReference<List<application.utils.gui.HelpDialog.LegendItem>> legend =
+                        new java.util.concurrent.atomic.AtomicReference<>();
+                try (org.mockito.MockedStatic<application.utils.gui.HelpDialog> dialogs =
+                        org.mockito.Mockito.mockStatic(application.utils.gui.HelpDialog.class)) {
+                    dialogs.when(() -> application.utils.gui.HelpDialog.showValues(org.mockito.ArgumentMatchers.any(),
+                            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyList()))
+                            .thenAnswer(invocation -> {
+                                legend.set(invocation.getArgument(2));
+                                return null;
+                            });
+                    HelpButton help = findByClass(step.getPanel(), HelpButton.class,
+                            button -> "Show values information".equals(button.getToolTipText()));
+                    help.doClick();
+                    assertTrue(legend.get().stream().anyMatch(item -> "Selected".equals(item.name())));
+                    ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = false;
+                    help.doClick();
+                    assertFalse(legend.get().stream().anyMatch(item -> "Selected".equals(item.name())));
+                }
+            } finally {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = previous;
+            }
+        });
+    }
+
+    @Test
     void searchDoesNotMatchSensitiveValues() throws Exception {
         javax.swing.SwingUtilities.invokeAndWait(() -> {
             NodeConfigurationStep step = new NodeConfigurationStep();

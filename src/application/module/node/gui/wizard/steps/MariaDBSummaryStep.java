@@ -6,6 +6,7 @@ import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardTexts;
+import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import application.utils.gui.FlatIconButton;
 import application.utils.gui.GuiConstants;
@@ -19,9 +20,13 @@ import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.ListCellRenderer;
 import javax.swing.JPanel;
 import javax.swing.JTextArea;
+import javax.swing.UIManager;
 import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.io.IOException;
@@ -113,6 +118,8 @@ public class MariaDBSummaryStep implements WizardStep {
         togglePasswordsBtn.addActionListener(e -> togglePasswords());
         openMyIniBtn.setFocusable(false);
         openMyIniBtn.addActionListener(e -> openMyIni());
+        installSelectedColor(dbCombo);
+        installSelectedColor(userCombo);
         dbCombo.addActionListener(e -> onDatabaseSelectionChanged());
         userCombo.addActionListener(e -> selectionChanged());
         dbCombo.setName("summary.database");
@@ -159,6 +166,29 @@ public class MariaDBSummaryStep implements WizardStep {
         panel.add(south, BorderLayout.SOUTH);
     }
 
+    private static void installSelectedColor(JComboBox<String> combo) {
+        ListCellRenderer<? super String> base = combo.getRenderer();
+        combo.setRenderer((list, value, index, highlighted, focused) -> {
+            Component cell = base.getListCellRendererComponent(list, value, index, highlighted, focused);
+            if (!ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR || !combo.isEnabled() || combo.isEditable()) {
+                return cell;
+            }
+            Color foreground = highlighted ? list.getSelectionForeground() : UIManager.getColor("List.foreground");
+            cell.setForeground(ConfigurationUtils.selectedComboColor(combo, value, foreground, false));
+            return cell;
+        });
+        combo.addActionListener(e -> refreshSelectedColor(combo));
+        combo.addPropertyChangeListener("enabled", e -> refreshSelectedColor(combo));
+        combo.addPropertyChangeListener("editable", e -> refreshSelectedColor(combo));
+        combo.addPropertyChangeListener("UI", e -> refreshSelectedColor(combo));
+        refreshSelectedColor(combo);
+    }
+
+    private static void refreshSelectedColor(JComboBox<String> combo) {
+        combo.setForeground(ConfigurationUtils.selectedComboColor(combo, combo.getSelectedItem(),
+                UIManager.getColor("ComboBox.foreground"), false));
+    }
+
     /** Re-renders the summary from the context (called by the controller on entry). */
     @Override
     public void onEnter(WizardContext context) {
@@ -173,6 +203,8 @@ public class MariaDBSummaryStep implements WizardStep {
      */
     private void rebuild(WizardContext context) {
         rebuilding = true;
+        refreshSelectedColor(dbCombo);
+        refreshSelectedColor(userCombo);
         connectionTestGeneration++;
         passwordsVisible = false;
         updatePasswordButton();

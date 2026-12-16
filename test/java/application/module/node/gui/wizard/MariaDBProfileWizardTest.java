@@ -89,12 +89,11 @@ class MariaDBProfileWizardTest {
             assertFalse(Files.exists(dir));
             Files.createDirectories(dir);
             Files.writeString(dir.resolve("profile.json"),
-                    "{\"profileName\":\"wiz_mdb\",\"step1Completed\":true,\"installedVersion\":\"11.4\"}");
+                    "{\"profileName\":\"wiz_mdb\",\"installedVersion\":\"11.4\"}");
             assertEquals(name, MariaDBProfileWizard.createProfile(ctx));
 
             assertTrue(Files.isDirectory(dir), "the profile directory must exist");
             JsonObject metadata = JsonParser.parseString(Files.readString(dir.resolve("profile.json"))).getAsJsonObject();
-            assertTrue(metadata.get("step1Completed").getAsBoolean());
             assertEquals("11.4", metadata.get("installedVersion").getAsString());
             DatabaseConfigurationUtils.DbProfile loaded =
                     DatabaseConfigurationUtils.loadProfile(null, "MariaDB", name);
@@ -147,7 +146,7 @@ class MariaDBProfileWizardTest {
             String nodeBefore = Files.readString(nodeMetadata);
             Path metadata = databaseDir.resolve("MariaDB").resolve(name).resolve("profile.json");
             Files.createDirectories(metadata.getParent());
-            Files.writeString(metadata, "{\"step1Completed\":true,\"installedVersion\":\"11.4\","
+            Files.writeString(metadata, "{\"installedVersion\":\"11.4\","
                     + "\"loggingProfile\":\"legacy-missing\"}");
             WizardContext ctx = new WizardContext();
             ctx.setName(name);

@@ -9,11 +9,11 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.RowTablePanel;
 import application.utils.io.PathUtils;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import application.module.database.utils.ProfileMetadataStore;
+import application.module.database.utils.ProfileMetadataConflictException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,11 +40,7 @@ import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.StandardCopyOption;
 import java.util.regex.Matcher;
 
 /**
@@ -76,9 +72,6 @@ import java.util.regex.Matcher;
 public class ServerDatabaseProfileWizard extends JDialog {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ServerDatabaseProfileWizard.class);
-
-    /** Pretty-printing writer for the profile.json (the same style the profile classes use). */
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     /** The maximum length of a new database profile name (SSOT: {@link DatabaseConfigurationUtils#isValidProfileName}). */
     private static final int MAX_NAME_LENGTH = 64;
@@ -207,16 +200,137 @@ public class ServerDatabaseProfileWizard extends JDialog {
     }
 
     /**
+     * The selective attach merge (follow-up plan §2): upserts ONLY the target
+     * database entry and its target user into the named profile's existing
+     * {@code databases} array. Every other database entry, every other user
+     * (with its stored password) and every unrelated metadata field are
+     * preserved exactly — unlike {@link #createProfile}, whose fresh-profile
+     * write replaces the whole array, this method is safe on a profile that
+     * already carries other connection records.
+     * <p>
+     * The write goes through the shared metadata coordinator
+     * ({@link ProfileMetadataStore}): in-process writers never interleave, an
+     * externally changed file is rejected with a visible conflict and the
+     * replacement is atomic (fail closed).
+     *
+     * @param engine    the engine profile-directory name
+     *                  ({@code MariaDB}/{@code PostgreSQL})
+     * @param rawName   the profile name (must be valid per {@link #validateInput})
+     * @param rawUrl    the JDBC URL to record
+     * @param rawDb     the database (schema) entry to upsert (blank: the
+     *                  profile name is used, like a fresh creation)
+     * @param rawUser   the database user to upsert
+     * @param rawPassword the database password (may be empty)
+     * @return the normalized profile name
+     * @throws IllegalArgumentException when the input fails {@link #validateInput}
+     * @throws IllegalStateException    when the metadata cannot be updated
+     *         (an external modification surfaces the conflict message)
+     */
+    public static String upsertConnection(String engine, String rawName, String rawUrl, String rawDb,
+            String rawUser, String rawPassword) {
+        String error = validateInput(rawName, rawUrl, rawUser);
+        if (error != null) {
+            throw new IllegalArgumentException(error);
+        }
+        if (engine == null || engine.isBlank()) {
+            throw new IllegalArgumentException("The engine must not be blank.");
+        }
+        String name = rawName.trim();
+        String url = rawUrl.trim();
+        String db = rawDb == null || rawDb.isBlank() ? name : rawDb.trim();
+        String user = rawUser.trim();
+        String pass = rawPassword == null ? "" : rawPassword;
+        Path profileJson = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
+                .resolve(engine.trim())
+                .resolve(name)
+                .resolve("profile.json");
+        try {
+            ProfileMetadataStore.update(profileJson,
+                    root -> mergeConnectionInto(root, db, url, user, pass));
+        } catch (ProfileMetadataConflictException conflict) {
+            throw new IllegalStateException(
+                    "The profile '" + name + "' changed while saving — re-read it and retry.", conflict);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Could not update the profile for '" + name + "'", ex);
+        }
+        LOGGER.info("Attached the connection of the {} database profile '{}' -> {} (user '{}', database '{}')",
+                engine.trim(), name, url, user, db);
+        return name;
+    }
+
+    /**
+     * Merges one connection + account into the {@code databases} array of an
+     * existing metadata document: the database entry is matched by its
+     * {@code name} and upserted (url replaced), the user is matched by its
+     * {@code username} and upserted (password replaced); a missing entry or
+     * user is appended. All untouched members of the document — other
+     * databases, other users with their stored passwords, unknown fields —
+     * are preserved verbatim.
+     *
+     * @param root the current metadata document (mutated in place and returned)
+     * @param db   the database entry name to upsert (non-blank)
+     * @param url  the JDBC URL to record
+     * @param user the user name to upsert (non-blank)
+     * @param pass the password to store
+     * @return the merged document (the same object as {@code root})
+     */
+    static JsonObject mergeConnectionInto(JsonObject root, String db, String url, String user, String pass) {
+        JsonArray databases;
+        if (root.has("databases") && root.get("databases").isJsonArray()) {
+            databases = root.getAsJsonArray("databases");
+        } else {
+            databases = new JsonArray();
+            root.add("databases", databases);
+        }
+        JsonObject target = null;
+        for (JsonElement element : databases) {
+            if (element.isJsonObject() && element.getAsJsonObject().has("name")
+                    && db.equals(element.getAsJsonObject().get("name").getAsString())) {
+                target = element.getAsJsonObject();
+                break;
+            }
+        }
+        if (target == null) {
+            target = new JsonObject();
+            target.addProperty("name", db);
+            databases.add(target);
+        }
+        target.addProperty("url", url);
+
+        JsonArray users = target.has("users") && target.get("users").isJsonArray()
+                ? target.getAsJsonArray("users")
+                : new JsonArray();
+        JsonObject account = null;
+        for (JsonElement element : users) {
+            if (element.isJsonObject() && element.getAsJsonObject().has("username")
+                    && user.equals(element.getAsJsonObject().get("username").getAsString())) {
+                account = element.getAsJsonObject();
+                break;
+            }
+        }
+        if (account == null) {
+            account = new JsonObject();
+            account.addProperty("username", user);
+            users.add(account);
+        }
+        account.addProperty("password", pass);
+        target.add("users", users);
+        return root;
+    }
+
+    /**
      * The single place that writes the server profile.json:
      * {@code ./database/<engine>/<name>/profile.json} in the generic
      * {@code databases} format (one instance carrying the JDBC URL + its user).
+     * The write runs through the shared metadata coordinator, so in-process
+     * writers never interleave, an externally changed file is rejected with a
+     * visible conflict and the replacement is atomic (fail closed).
      */
     private static void writeServerProfileJson(String engine, String name, String url, String db, String user,
             String pass) throws IOException {
         Path profileDir = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
                 .resolve(engine)
                 .resolve(name);
-        Files.createDirectories(profileDir);
 
         JsonObject userObj = new JsonObject();
         userObj.addProperty("username", user);
@@ -233,29 +347,10 @@ public class ServerDatabaseProfileWizard extends JDialog {
         databases.add(instance);
 
         Path profileJson = profileDir.resolve("profile.json");
-        JsonObject root;
-        if (Files.exists(profileJson)) {
-            try (java.io.Reader reader = Files.newBufferedReader(profileJson, StandardCharsets.UTF_8)) {
-                root = JsonParser.parseReader(reader).getAsJsonObject();
-            } catch (com.google.gson.JsonParseException | IllegalStateException e) {
-                throw new IOException("Invalid profile metadata: " + profileJson, e);
-            }
-        } else {
-            root = new JsonObject();
-        }
-        root.add("databases", databases);
-
-        Path temporary = Files.createTempFile(profileDir, ".profile-", ".tmp");
-        try {
-            Files.write(temporary, GSON.toJson(root).getBytes(StandardCharsets.UTF_8));
-            try {
-                Files.move(temporary, profileJson, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporary, profileJson, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        ProfileMetadataStore.update(profileJson, root -> {
+            root.add("databases", databases);
+            return root;
+        });
     }
 
     // ------------------------------------------------------------------

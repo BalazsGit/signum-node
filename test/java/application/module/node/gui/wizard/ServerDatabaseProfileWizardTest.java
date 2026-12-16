@@ -158,6 +158,99 @@ class ServerDatabaseProfileWizardTest {
     }
 
     @Test
+    @DisplayName("upsertConnection merges selectively: other databases, users, passwords and unknown fields survive")
+    void upsertConnectionPreservesOtherRecords() throws IOException {
+        String name = "wiz_upsert_" + System.nanoTime();
+        Path dir = serverProfileDir("MariaDB", name);
+        try {
+            Files.createDirectories(dir);
+            Path profileJson = dir.resolve("profile.json");
+            Files.writeString(profileJson,
+                    "{\"custom\":\"keep-me\","
+                            + "\"databases\":["
+                            + "{\"name\":\"nodedb\",\"url\":\"jdbc:mariadb://old:3306/nodedb\","
+                            + "\"users\":[{\"username\":\"olduser\",\"password\":\"oldpass\"}]},"
+                            + "{\"name\":\"extra_db\",\"url\":\"jdbc:mariadb://old:3306/extra_db\","
+                            + "\"users\":[{\"username\":\"extrauser\",\"password\":\"extrapass\"}]}"
+                            + "]}");
+
+            assertEquals(name, ServerDatabaseProfileWizard.upsertConnection(
+                    "MariaDB", name, MARIADB_URL, "nodedb", "newuser", "newpass"));
+
+            JsonObject json = JsonParser.parseString(Files.readString(profileJson)).getAsJsonObject();
+            assertEquals("keep-me", json.get("custom").getAsString(), "unknown fields survive");
+            com.google.gson.JsonArray databases = json.getAsJsonArray("databases");
+            assertEquals(2, databases.size(), "the second database survives");
+            JsonObject nodeDb = databases.get(0).getAsJsonObject();
+            assertEquals(MARIADB_URL, nodeDb.get("url").getAsString());
+            // The new account is appended; the existing account is preserved.
+            com.google.gson.JsonArray nodeUsers = nodeDb.getAsJsonArray("users");
+            assertEquals(2, nodeUsers.size(), "the pre-existing user survives the upsert");
+            assertEquals("olduser", nodeUsers.get(0).getAsJsonObject().get("username").getAsString());
+            assertEquals("oldpass", nodeUsers.get(0).getAsJsonObject().get("password").getAsString());
+            assertEquals("newuser", nodeUsers.get(1).getAsJsonObject().get("username").getAsString());
+            assertEquals("newpass", nodeUsers.get(1).getAsJsonObject().get("password").getAsString());
+            assertEquals("jdbc:mariadb://old:3306/extra_db",
+                    databases.get(1).getAsJsonObject().get("url").getAsString());
+            assertEquals("extrapass", databases.get(1).getAsJsonObject().getAsJsonArray("users")
+                    .get(0).getAsJsonObject().get("password").getAsString(),
+                    "another user's stored password is preserved");
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    @DisplayName("upsertConnection appends a new database + user when they are absent (other records kept)")
+    void upsertConnectionAppendsWhenAbsent() throws IOException {
+        String name = "wiz_upsert_new_" + System.nanoTime();
+        Path dir = serverProfileDir("MariaDB", name);
+        try {
+            Files.createDirectories(dir);
+            Path profileJson = dir.resolve("profile.json");
+            Files.writeString(profileJson,
+                    "{\"databases\":[{\"name\":\"nodedb\",\"url\":\"jdbc:mariadb://old:3306/nodedb\","
+                            + "\"users\":[{\"username\":\"olduser\",\"password\":\"oldpass\"}]}]}");
+
+            ServerDatabaseProfileWizard.upsertConnection(
+                    "MariaDB", name, "jdbc:mariadb://db2.example:3307/analytics",
+                    "analytics", "anadmin", "");
+
+            JsonObject json = JsonParser.parseString(Files.readString(profileJson)).getAsJsonObject();
+            com.google.gson.JsonArray databases = json.getAsJsonArray("databases");
+            assertEquals(2, databases.size(), "the new database is appended, the old kept");
+            assertEquals("nodedb", databases.get(0).getAsJsonObject().get("name").getAsString());
+            assertEquals("analytics", databases.get(1).getAsJsonObject().get("name").getAsString());
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
+    @DisplayName("upsertConnection rejects invalid input and writes nothing")
+    void upsertConnectionRejectsInvalidInput() throws IOException {
+        String name = "wiz_upsert_bad_" + System.nanoTime();
+        Path dir = serverProfileDir("MariaDB", name);
+        try {
+            assertThrows(IllegalArgumentException.class, () ->
+                    ServerDatabaseProfileWizard.upsertConnection(
+                            "MariaDB", "", MARIADB_URL, "db", "user", ""));
+            assertThrows(IllegalArgumentException.class, () ->
+                    ServerDatabaseProfileWizard.upsertConnection(
+                            "MariaDB", "a b", MARIADB_URL, "db", "user", ""));
+            assertThrows(IllegalArgumentException.class, () ->
+                    ServerDatabaseProfileWizard.upsertConnection(
+                            "MariaDB", "alpha", "not-a-url", "db", "user", ""));
+            assertThrows(IllegalArgumentException.class, () ->
+                    ServerDatabaseProfileWizard.upsertConnection(
+                            "", "alpha", MARIADB_URL, "db", "user", ""));
+            assertFalse(Files.exists(dir), "no profile may be created for invalid input");
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    @Test
     @DisplayName("the dialog constructs with the engine title, an empty name and the manual-mode default URL (on the EDT)")
     void dialogConstructsWithDefaults() throws Exception {
         final ServerDatabaseProfileWizard[] holder = new ServerDatabaseProfileWizard[1];

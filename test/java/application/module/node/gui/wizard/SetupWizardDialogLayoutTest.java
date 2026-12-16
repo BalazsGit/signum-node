@@ -732,7 +732,7 @@ class SetupWizardDialogLayoutTest {
                 step.onEnter(context);
                 embedded[0] = find(step.getPanel(), MariaDBLegacyProfilePanel.class);
                 assertNotNull(embedded[0]);
-                embedded[0].getProfile().setStep1Completed(false);
+                embedded[0].getProfile().setInstalledVersion(null);
                 embedded[0].updateUIFromData();
                 WizardNavigation navigation = mock(WizardNavigation.class);
                 when(navigation.getSteps()).thenReturn(List.of(step));
@@ -759,7 +759,7 @@ class SetupWizardDialogLayoutTest {
                 assertTrue(icon.isVisible());
                 javax.swing.Icon incomplete = icon.getIcon();
                 assertNotNull(incomplete);
-                embedded[0].getProfile().setStep1Completed(true);
+                embedded[0].getProfile().setInstalledVersion("11.4");
                 embedded[0].updateUIFromData();
                 assertEquals("MariaDB instance not initialized.", status.getText());
                 assertSame(incomplete, icon.getIcon());
@@ -769,13 +769,13 @@ class SetupWizardDialogLayoutTest {
                 embedded[0].getProfile().addVisibleProperty("server_id", "1");
                 embedded[0].getProfile().addVisibleProperty("read_only", "0");
                 embedded[0].updateUIFromData();
-                embedded[0].getProfile().setStep2Completed(true);
+                embedded[0].getProfile().setInstanceInitialized(true);
                 embedded[0].updateUIFromData();
                 assertEquals("MariaDB instance initialized.", status.getText());
                 assertNotSame(incomplete, icon.getIcon());
                 assertTrue(!findButton(embedded[0], "Initialize Database").isEnabled(),
                         "an initialized profile must not be initialized again");
-                embedded[0].getProfile().setStep2Completed(false);
+                embedded[0].getProfile().setInstanceInitialized(false);
                 embedded[0].updateUIFromData();
                 assertEquals("MariaDB instance not initialized.", status.getText());
                 assertSame(incomplete, icon.getIcon());

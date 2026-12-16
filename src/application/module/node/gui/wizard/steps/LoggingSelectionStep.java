@@ -145,6 +145,13 @@ public class LoggingSelectionStep implements WizardStep {
                                 ? baseFont.deriveFont(Font.ITALIC)
                                 : baseFont);
                     }
+                    if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR
+                            && profileCombo.isEnabled() && !profileCombo.isEditable()) {
+                        java.awt.Color foreground = isSelected ? list.getSelectionForeground()
+                                : javax.swing.UIManager.getColor("List.foreground");
+                        label.setForeground(ConfigurationUtils.selectedComboColor(
+                                profileCombo, value, foreground, false));
+                    }
                 }
                 return cell;
             }
@@ -163,9 +170,7 @@ public class LoggingSelectionStep implements WizardStep {
         row.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
         createButton.setFocusable(false);
         createButton.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Create a new logging profile<br><br>Asks for a profile name (the standard "
-                        + "new-profile dialog, the same as the node/profile/logging panel) "
-                        + "and selects the created profile."));
+                "Create and select a logging profile."));
         ConfigurationUtils.styleNewProfileButton(createButton);
         GridBagConstraints gc = new GridBagConstraints();
         gc.gridx = 0;
@@ -197,8 +202,7 @@ public class LoggingSelectionStep implements WizardStep {
         loggingConfigBtn.setIcon(IconFontCache.buildIcon(FontAwesome.COGS, GuiConstants.getButtonIconSize(),
                 GuiColors.getButtonIcon()));
         loggingConfigBtn.setToolTipText(ConfigurationUtils.profileTooltip(
-                "Open the simple logging profile configuration (log levels) "
-                        + "for the selected logging profile."));
+                "Open the logging profile configuration."));
         loggingConfigBtn.setAlignmentX(0f);
         loggingConfigBtn.addActionListener(e -> openLoggingProfileConfig());
         content.add(loggingConfigBtn);
@@ -219,6 +223,9 @@ public class LoggingSelectionStep implements WizardStep {
                 notifyChange();
             }
         });
+        profileCombo.addPropertyChangeListener("enabled", e -> updateCollapsedStyle());
+        profileCombo.addPropertyChangeListener("editable", e -> updateCollapsedStyle());
+        profileCombo.addPropertyChangeListener("UI", e -> updateCollapsedStyle());
         createButton.addActionListener(e -> onCreateClicked());
         updateCollapsedStyle();
         updateConfigBtnVisibility();
@@ -267,6 +274,8 @@ public class LoggingSelectionStep implements WizardStep {
      */
     private void updateCollapsedStyle() {
         Object selected = profileCombo.getSelectedItem();
+        profileCombo.setForeground(ConfigurationUtils.selectedComboColor(profileCombo, selected,
+                javax.swing.UIManager.getColor("ComboBox.foreground"), false));
         Font baseFont = javax.swing.UIManager.getFont("ComboBox.font");
         if (baseFont == null) {
             baseFont = profileCombo.getFont();
