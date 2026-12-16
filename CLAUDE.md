@@ -97,8 +97,9 @@ Signum Node is the reference implementation of the Signum blockchain - a cryptoc
   root/static logger levels (including database drivers, HikariCP, jOOQ, browser/CEF);
   `Node` owns `node.*` and node-motor loggers isolated per node profile. A Node profile must never change
   the System logger context. Browser loggers are static/global and are configured in System.
-  MariaDB server logs are produced by the server and shown in its profile console;
-  no separate Database logging profile is applied. Legacy Database logging files and
+  MariaDB server logs are followed per profile and forwarded to the System console
+  even when the profile tab is closed; the profile and System display filters are
+  independent. No separate Database logging profile is applied. Legacy Database logging files and
   assignments remain on disk but are ignored.
 - Profile files are **minimal overrides**: a key whose value equals the `Props`
   default is absent (a missing key means the default, never "no value").
@@ -122,6 +123,12 @@ Signum Node is the reference implementation of the Signum blockchain - a cryptoc
 - MariaDB and PostgreSQL (for production/public nodes)
 - JOOQ for type-safe SQL generation
 - Flyway for database migrations
+- The MariaDB initialization editor checks saved `my.ini` values before selective
+  saves or removals and preserves unrelated changes. Conflicts require reopening
+  the profile; external processes can still race the final file replacement.
+- The MariaDB profile has one Configuration tab; its installer and initialization
+  editors are shared with the wizard. Administrator account changes require the
+  verified running server and report non-transactional partial failures explicitly.
 
 ## Development Guidelines
 

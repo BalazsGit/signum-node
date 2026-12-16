@@ -11,6 +11,46 @@ wizard-step-named persisted MariaDB status with meaningful domain facts. Add an
 optional code-controlled port-conflict presentation to the Node and MariaDB
 wizards.
 
+**User priority clarification (2026-12-15):** the primary deliverable is the
+visible and functional consistency of the MariaDB profile with Node/profile:
+
+1. **First: Console** — make the MariaDB Console closely match Node/profile/
+   Console, including its shared visual controls and applicable interactions.
+2. **Second: Configuration and profile shell** — match Node/profile/
+   Configuration and profile-level status/actions while composing the existing
+   MariaDB installation-wizard interactions into dependency-aware titled
+   sections.
+3. **Then: Assignments and optional port presentation** — finish the partial
+   work without losing it, after the two GUI priorities are addressed.
+
+**One visual language, MariaDB functionality:** Node/profile is the visual and
+interaction reference for both tabs and their shared profile shell; the MariaDB
+installation wizard supplies the MariaDB-specific Configuration controls,
+content and workflows. Reuse its underlying editors in titled topical sections
+so Configuration starts with the same appearance and equivalent MariaDB
+functionality as the wizard (version selection, Download &amp; Install, my.ini
+editor, Initialize, databases and users management), styled with the same shared
+application UI primitives as Node. Configuration and wizard must have separate
+component instances, drafts, lifecycle and context-specific behavior: future
+Configuration-only visual or functional changes must not require changing
+wizard behavior. Prefer extracting reusable editors and host-specific adapters;
+embedding wizard steps with a component-customization hook alone does not prove
+this independence. Do not copy Node-specific settings, business
+logic or actions into MariaDB, or invent a second set of MariaDB editors merely
+to resemble Node.
+The Console uses the applicable shared console primitives and preserves MariaDB
+output and commands; the installation wizard is not a substitute for console
+functionality. A justified difference in domain behavior must be explicit, not
+an excuse for arbitrary visual differences.
+
+Do not confuse priority with permission to bypass correctness prerequisites:
+make only the state/persistence fixes needed to implement a particular GUI
+operation safely before enabling it. An unfinished P1/P2 is not an excuse to
+call either GUI complete, nor to replace the Console milestone with an unrelated
+launcher refactor. The phase labels below are work areas, not a requirement to
+complete all of P1/P2 or P5/P6 before beginning the Console. Preserve existing
+uncommitted work and report unresolved safety blockers explicitly.
+
 **Release assumption (user decision):** this is the first release. There are no
 released MariaDB profiles to migrate and no backward-compatibility requirement
 for the current development-only step fields. Do not implement legacy JSON
@@ -68,7 +108,7 @@ Paths are relative to the repository root.
 
 | Area | Current implementation / important constraint |
 |---|---|
-| Node reference | `src/application/module/node/gui/NodeProfilePanel.java`, `NodeInfoBar.java`, `NodeToolbar.java`, `configuration/NodeConfigurationPanel.java`, `configuration/NodeLoggingPanel.java`, `NodeConsolePanel.java`. Reference exact behavior, action icons, spacing, state and search rather than inventing a parallel style. |
+| Node reference | `src/application/module/node/gui/NodeProfilePanel.java`, `NodeInfoBar.java`, `NodeToolbar.java`, `configuration/NodeConfigurationPanel.java`, `configuration/NodeLoggingPanel.java`, `NodeConsolePanel.java`, and `application/utils/gui/console/UnifiedConsolePanel.java` and its configuration. Reference actual behavior, action icons, spacing, state and search rather than inventing a parallel style. |
 | MariaDB container | `src/application/module/database/gui/MariaDBPanel.java`: lazy profile tabs, create/delete/rename/order, placeholder replacement, discovery and dispose. Avoid regressions or starting a server during lazy load. |
 | MariaDB profile | `MariaDBProfilePanel.java`: info bar + toolbar + Console/Configuration. Currently the Configuration tab directly wraps `MariaDBLegacyProfilePanel`; many host APIs delegate to it. Do not break the `DatabaseEnginePanel` contract. |
 | Server lifecycle | `MariaDBServerTasks.java`, `MariaDBToolbar.java`, `MariaDBStateIcon.java`, `MariaDBInfoBar.java`, `MariaDBConsolePanel.java`, `MariaDBLogFollower.java`. Existing states include `PORT_IN_USE` and `UNVERIFIED`; instance identity matters, a port listener is not proof this profile is running. |
@@ -123,6 +163,75 @@ The current source is the authority if this inventory has changed.
   Avoid replacing shared helpers globally merely to restyle one component.
 - Retain the last requested behavior for the Summary password-eye button: no
   gray rollover background; preserve tooltip, icon, masking and click behavior.
+
+### 3.1.1 Console parity — highest-priority GUI milestone
+
+The current `MariaDBConsolePanel` has its own output area, command row and
+text buttons; the Node console uses `UnifiedConsolePanel`. Merely retaining the
+old log stream, adding a Console tab, or passing existing lifecycle tests is
+**not** Console parity.
+
+- Inspect the live Node console and its shared console configuration; use
+  `UnifiedConsolePanel` and its existing constituent helpers where they can
+  preserve MariaDB semantics. If an adapter or small shared extraction is
+  required to feed MariaDB output into the existing console, implement that
+  instead of cloning the Node UI or coupling MariaDB to a Node profile/logger.
+  Do not make global changes to the Node/System console to work around one
+  MariaDB screen. Document and justify any unavoidable difference.
+- Match the applicable Node control arrangement, typography, spacing, borders,
+  theme colors, icon glyphs/sizes and hover, pressed, disabled, busy and focus
+  states. Match the shared search box, per-occurrence highlighting, counter,
+  previous/next and Enter navigation, clearing and scrolling behavior. Preserve
+  search while new output arrives. Reuse the same smart follow/scroll-to-bottom
+  behavior so reading older output is not interrupted by new lines.
+- Match applicable filter/header and menu controls and command-input
+  show/hide, position and interaction behavior. A control must actually work
+  on the MariaDB output; do not display a level/profile/module filter that
+  silently drops unclassified daemon lines or presents fabricated log levels.
+  If the server stream lacks information for a Node filter, explicitly explain
+  and implement an honest source-aware treatment, or omit/disable that
+  inapplicable control with an explanation. Never invent log metadata.
+- Preserve the MariaDB-specific lifecycle messages, server/daemon output,
+  existing history/tail access, client commands, clear behavior and actionable
+  errors. Ensure output belongs only to the selected MariaDB profile, with no
+  duplicates or cross-profile/System logger pollution. Keep client command
+  semantics, including working directory/credentials handling, and never
+  introduce secret-bearing command output in search, logs or tooltips.
+  Perform I/O off the EDT, marshal Swing updates to the EDT, bound retained
+  output, and dispose followers/subscriptions/workers correctly.
+- Test actual active `MariaDBProfilePanel` integration, not only a standalone
+  widget: output sources, multiple isolated profiles, command dispatch,
+  clear/tail behavior, live search/highlights/navigation with incoming lines,
+  filtering of classifiable and unclassified server output, smart scrolling,
+  theme/font/scale changes, responsive layout and disposal. Validate control
+  state and actions using the existing Swing test infrastructure. Compare Node
+  and MariaDB at matching window sizes and themes; record actual visual review
+  separately from automated tests. Do not claim visual parity based only on
+  component types or a headless test.
+
+### Implementation report (2026-12-15; core done, visual pending)
+
+- **Core: DONE + verified.** `MariaDBConsolePanel` now delegates to the shared
+  `UnifiedConsolePanel` (the Node console) through the new `MariaDbConsoleSubscriber`
+  adapter (`application.module.database.gui`), so MariaDB gets the standard filter
+  header, live find / highlight / navigation, smart auto-scroll + scroll-to-bottom
+  button and the shared `ConsoleInputPanel` — without cloning the Node UI or coupling
+  MariaDB to a Node profile or logger. The Node-only Profile/Module filters are
+  disabled (not applicable to a single MariaDB profile); the honest INFO/ERROR level
+  filter and the live search are kept. `BaseConsoleSubscriber` gained a shared
+  `clear()` (document + retained history + pending batch), `LogEventBatcher` a
+  `discard()`, and `UnifiedConsolePanel` a minimal **additive** constructor that hosts
+  a non-SLF4J subscriber (the Node path is byte-for-byte unchanged).
+- **Verified:** `MariaDBConsolePanelTest` **14/14 green**; Node regression
+  (`ProfileConsoleSubscriberTest`, `SystemConsoleSubscriberTest`,
+  `UnifiedConsolePanelPositionChangeTest`, `UnifiedConsolePanelSearchIndicatorTest`,
+  `LogEventBatcherTest`) **103/103 green**; `MariadbDirectGrantIntegrationTest` compiles
+  against the new API (opt-in, gated); full `src` compiles clean (0 errors, 1768 classes).
+- **Visual parity: PENDING (human review).** The side-by-side Node-vs-MariaDB
+  comparison at matching window sizes / themes, and the live search / smart-scroll /
+  command-input behavior in the running app, still need the user's visual review loop —
+  this headless environment cannot verify Swing rendering, and visual parity must not be
+  claimed on the strength of the automated tests alone.
 
 ### 3.2 Configuration sections, not a wizard
 
@@ -188,6 +297,16 @@ never overwrite a newer edit, another profile or a disposed panel.
 
 ### 3.3 Search, state, icons and help
 
+- Apply one coherent visual system across the active Node and MariaDB profile
+  shell, Console and Configuration: corresponding controls use the same shared
+  component/icon, placement convention, relative spacing, border, typography,
+  theme-aware color, sizing/scaling, cursor, tooltip and interaction states.
+  This applies to lifecycle/status indicators, tabs, search and navigation,
+  help, add/delete/save/reset/refresh and password visibility wherever those
+  controls exist. A control that looks identical must behave equivalently;
+  different meanings or unavailable actions must remain clearly distinguishable.
+  Do not replace the wizard's existing MariaDB workflows with Node-specific
+  controls, nor add decorative lookalikes or nonfunctional buttons.
 - Use `SearchMatchPanel` and existing match-label/table rendering patterns. Search
   the visible, non-sensitive row labels/values: mark **each occurrence**, maintain
   accurate `current/total`, previous/next chevrons, Enter navigation with wrap and
@@ -206,29 +325,101 @@ never overwrite a newer edit, another profile or a disposed panel.
   tooltips and visible feedback independent of color. No magic fixed-width content:
   exercise 400 px width, long values/errors, scaling and dark/light themes.
 
-### 3.4 Reuse without wizard coupling or live legacy duplication
+#### Configuration and shell parity acceptance
 
-Do **not** embed the entire wizard or share/reparent a single Swing component
-instance between screens: Swing components have one parent, and each editor needs
-its own drafts, listeners and lifecycle. Extract focused reusable panels/models
-from the wizard and/or legacy editor, then let wizard adapters and Configuration
-each construct their own instance with explicit dependencies and host callbacks.
-Keep `WizardContext` and Next/Finish semantics in wizard adapters, not in the
-shared domain or database module. Shared code must not silently persist on
-construction or on `onEnter`.
+Compare the **active** MariaDB profile screen side by side with Node/profile,
+not just its underlying components. Inventory each applicable element and map
+it to its existing Node/shared helper **and**, for MariaDB-specific configuration
+content, to the corresponding independently instantiated shared editor used by
+the installation wizard. Explain a
+necessary MariaDB-specific difference: profile tabs and selection, status icons and their colors/tooltips,
+info bar, lifecycle buttons/spinner and enabled states, Configuration search,
+match counter and navigation, field/value state colors, dirty/saved markers,
+help, add/delete/save/reset controls and section borders. Matching-looking
+controls must have equivalent hover, click, keyboard and disabled behavior;
+never represent different server states by an indistinguishable confirmed
+status. Use existing theme and scaling facilities rather than copied constants.
 
-The legacy source is explicitly retained as a **backup/reference**, not a second
-active writer or an unreachable copy of newly duplicated code. First identify the
-smallest safe extraction of its download/initialization content, since both
-wizard steps currently instantiate it. After shared components replace those
-live paths, retain the legacy class in its current repository location as a
-reference unless an existing, reviewable entry point still requires it; document
-which callers remain. Its source may be adapted as needed to compile against
-the new model: retaining it as inspiration does not require old step-based
-model APIs or data compatibility. Do not delete it, duplicate a giant snapshot,
-expose it as a new GUI option, or leave two active implementations silently
-mutating the same profile. No blanket file rename: its public type and tests
-currently have callers.
+Test prerequisite transitions in both directions and while tasks/refreshes
+complete: install, initialization, offline/online and uncertain identity. The
+wizard-derived content must appear in its topical titled section when eligible,
+with an informative placeholder otherwise; cached data and unsaved edits must
+not disappear. Include active-panel tests of state/icon/tooltip mappings,
+search navigation, action enablement, wizard behavior reuse, draft preservation,
+theme/scaling and disposal. The presence of titled borders alone does not meet
+the acceptance criterion.
+
+For the handoff, record for each visible applicable control: the Node reference,
+the shared visual helper, the MariaDB wizard source where relevant, the actual
+MariaDB behavior, and the verification result or justified difference. Include
+default, hover, pressed, disabled, busy and focus states, plus light/dark theme,
+font/scale and narrow/normal widths. Automated assertions cover behavior and
+state; actual side-by-side visual review is a separate acceptance check and must
+not be claimed when unavailable. Copilot reviews and tests the implementation
+independently, then the user performs the final visual review.
+
+#### Implementation report (2026-12-15; unified search increment, not acceptance)
+
+`MariaDBConfigurationPanel` now carries the single unified search of the
+configuration surface (plan §3.2 / §3.3): the shared `SearchMatchPanel` toolbar
+(the Node configuration panel's pattern — field, "current/total" counter,
+previous/next chevrons) sits above the section stack and searches the visible,
+non-sensitive labels and text values of every section. Each occurrence is
+marked (band highlights on `SearchMatchLabel`, `DefaultHighlighter` ranges on
+text fields via the shared `SearchValueHighlight` painters, and a background
+fallback on plain labels), the counter stays accurate (`1/N`, `N/N`), the
+chevrons and the counter appear only while a match exists, Enter / chevron
+navigation wraps around and scrolls the active match into view, and clearing
+the query removes every highlight. `JPasswordField` content is never searched
+(the shared "never match passwords" rule), and hidden (gated) sections
+contribute no matches, so the counters stay honest while a section is
+unavailable. The embedded wizard steps' own search boxes are hidden through
+the existing `customizeStepPanel` hook (their Unsaved/Saved value filters stay),
+so the toolbar is the single search in the configuration context while the
+wizard keeps its per-step search. Verified by `MariaDBConfigurationPanelSearchTest`
+(find across sections, wrap-around navigation, password exclusion, gated-section
+honesty, highlight clearing, embedded-search hiding) with the full
+`application.module.database.gui` suite green (199 tests). Still open for this
+section: evidence-based gating, draft / external-change detection, and the
+single-active-tab cutover (P4).
+
+### 3.4 Reuse wizard editors with independent configuration behavior
+
+Do **not** share or reparent a Swing component instance between screens. Extract
+focused reusable content from the wizard and its currently embedded legacy
+content; give the wizard and Configuration independent instances, drafts,
+listeners and host adapters. Keep wizard navigation and `WizardContext` semantics
+inside wizard adapters. Configuration must be independently customizable later,
+including behavior that cannot be changed by relabeling or hiding a component;
+its default rendering and applicable actions must still match the wizard.
+Neither constructing nor activating a Configuration section may start a server,
+query grants, persist data or discard drafts.
+
+The current implementation embeds complete wizard steps, has a partial
+`customizeStepPanel` hook and creates a second Configuration tab. This is
+intermediate, not proof of independently customizable behavior or final
+acceptance. Retain legacy source as a reference and keep existing functionality
+until the replacement and host dirty/save/dispose contracts are safely integrated.
+Do not expose two competing writers as the completed design. No blanket file
+rename: its public type and tests currently have callers.
+
+**Independent review of the current implementation:** the old Configuration is
+still the primary tab, the new one is a separate tab, and the host's
+dirty/save/close contract still delegates to the legacy editor. The new view
+lacks the required unified Configuration search and uses persisted flags rather
+than the evidence resolver for gating. Loading, external edits, profile
+switching, section state/selection, draft preservation and stale-write handling
+are not yet integrated end to end. Recent fixes bind installation and
+initialization to the same profile, keep disabled controls disabled across
+gating, avoid automatic grant refresh in the Configuration context, synchronize
+database drafts to the user editor, and initialize the admin fields from the
+profile. These focused fixes do not make P3/P4 complete.
+
+The shared Console is in use, but visual parity has not been verified. In
+particular, assigning unclassified daemon lines an INFO level can make level
+filters misleading, the former manual log-tail control is no longer visibly
+exposed, and command echo requires a sensitive-input review. Do not mark the
+Console complete until these behaviors and the visual checklist are verified.
 
 After the new paths are stable, the independent Copilot review and tests have
 passed, and the user has accepted the result, propose a separate cleanup of
@@ -236,6 +427,110 @@ obsolete legacy code. First inventory remaining callers, wizard dependencies
 and tests; remove only code proved unused or superseded, preserving the shared
 components and behavior. Obtain approval for that cleanup; do not delete the
 reference class during this implementation.
+ 
+ #### Implementation report (2026-12-15; dirty/close contract increment, not acceptance)
+ 
+ The host dirty/save/close contract now covers the new section-stacked editor:
+ `MariaDBUsersStep` and `MariaDBDatabasesStep` each expose
+ `hasUnsavedChanges()` built on their own row state (the same rows the editors
+ draw with the `*` marker), excluding the untouched auto-generated default rows
+ (the users step's `signum@localhost` suggestion and the databases step's
+ profile-named database row), which the wizard discards silently and the legacy
+ host contract never warned about. `MariaDBConfigurationPanel` exposes
+ `hasUnsavedChanges()` / `getUnsavedChangesReport()`, and `MariaDBProfilePanel`
+ reports the union of the legacy content and the new panel, so an unsaved edit
+ in either editor now warns before close. Verified by
+ `MariaDBProfilePanelDirtyContractTest` (host union + clean state) and
+ `MariaDBConfigurationPanelGatingTest` (panel-level draft reporting), with the
+ full wizard/step, console, lifecycle and provisioning suites green. Still open
+ for this section: unified Configuration search, evidence-based gating,
+ draft/external-change handling, and the single-active-tab cutover (P4).
+
+#### Implementation report (2026-12-15; this increment: gating, icons, colors, help, search, console, port-conflict)
+
+User feedback addressed in this round (MariaDB profile GUI, node parity):
+
+1. **NPE on first refresh** — `MariaDBConfigurationPanel.setSectionEnabled` was
+   called from `refresh()` with null `databasesSection`/`usersSection` (the
+   sections are added by the constructor body, which had not finished running
+   when a state-change callback fired from `titledStepSection` construction).
+   The method is now null-tolerant (a no-op for sections that do not exist yet)
+   — root cause fixed, `refresh()` keeps its contract.
+
+2. **Consistent prerequisites** — `refresh()` gates from the durable facts
+   (installed → Engine+Instance, initialized → +Databases+Users), and the
+   **disabled sections keep their content visible** (greyed, never blank) —
+   new test: `disabledSectionsKeepTheirContentVisible`.
+
+3. **Toolbar parity with `NodeToolbar`** — `DatabaseActionIcon` colors follow
+   `GuiColors.getButtonIcon` (the Node toolbar's SSOT) instead of per-action
+   palette colors; `MariaDBToolbar` buttons use the Node's plain look
+   (no `setOpaque(false)`, same `fixComponentSize` + size), and the spinner
+   icon reuses the Node's `NodeToolbar` spinner style.
+
+4. **State icons = node analogs** — `MariaDBStateIcon` now uses the same
+   FontAwesome glyphs as `NodeStateIcon` at the same palette points:
+   READY → `CHECK_CIRCLE` (green, like the node), STOPPED → `CIRCLE` (faint),
+   RUNNING → `DESKTOP`, transitional → spinner, FAILED/UNVERIFIED →
+   `EXCLAMATION_TRIANGLE` in the SSOT warning color (orange), PORT_IN_USE →
+   `EXCLAMATION_TRIANGLE` red. `MariaDBInfoBar` chips use the node's
+   label/icon layout; the **port-conflict chip recolors to the warning color
+   constant** (no separate warning icon — exactly the requested behavior) and
+   the icon keeps the `Circle` shape.
+
+5. **Help "?" buttons** — the Engine & Installation section (FULL mode) now
+   carries the node-style `[action] [?]` info button with a `HelpDialog`
+   popup; the Users/Databases steps already had theirs.
+
+6. **Search selection** — `SearchValueHighlight` now marks **only the matched
+   range** on plain `JLabel`s (span-wrapped, surrounding text intact) instead
+   of selecting the whole label text; new tests
+   `searchMarksOnlyTheMatchedRangeOnPlainLabels` +
+   `clearingRemovesHighlights` (6/6 of `MariaDBConfigurationPanelSearchTest`
+   green).
+
+7. **Console (P2a)** — the "Log file → Tail" button is **removed** (requested);
+   the console now flows **through the profile's `ProfileLogger` bus**
+   (`NodeLoggerRegistry`, module `database`, scope `database.<profile>`) —
+   node P8/F1 parity: the GUI sink subscribes (with history replay), and the
+   bus's forward delivers **every MariaDB console line to the System Console**
+   with module + profile identity (thus also visible in the System Console's
+   **Show profiles**). **Honest levels**: the daemon's own `[ERROR]`/
+   `[Warning]` markers map to ERROR/WARN (unmarked → INFO), so the level
+   checkboxes are a REAL filter (verified:
+   `levelFilterHidesInfoAndKeepsErrorDaemonLines`), and the Node-only
+   Profile/Module sections stay hidden (a single MariaDB profile has neither).
+   `MariaDbConsoleSubscriber` becomes a pure renderer (the dead `append*`/
+   `event` helpers removed); 14/14 of `MariaDBConsolePanelTest` green.
+
+8. **Section action buttons (wizard-button parity)** — the install wizard's
+   primary buttons (the bottom bar, next to Cancel) now also appear in the
+   configuration surface, each in its own titled-border section (node action
+   pattern `[action] [?]`): **Engine & Installation** carries
+   **"Download & Install"** (visible until installed, enabled by the
+   installer's readiness SSOT — the same gate as the wizard's primary button,
+   `isDownloadReady()`), and **"Remove & Uninstall"** (visible once
+   installed — the wizard's visibility rule) via the new public
+   `MariaDBLegacyProfilePanel.triggerRemoveUninstall()` (confirmation +
+   removal SSOT, no duplicated logic); **Instance** carries
+   **"Initialize Database"** (visible until initialized) via the existing
+   `triggerInitialization()` SSOT. The Databases / Users sections already
+   carry their step's own Save / Reset / Verify toolbars inline, so no
+   additional action is needed there. Each action button has its `?` help
+   (Engine: download + remove; Instance: initialization). Verified: 4 new
+   `MariaDBConfigurationPanelGatingTest` cases (visibility per state +
+   readiness mirroring) and the full `database.gui` + `node.gui.wizard`
+   suites (261 PASSED; the only failure is the known in-progress
+   `RowTablePanel` hover-pixel test).
+
+Verified: `application.module.database.gui.*` + `application.module.node.gui.*`
+suite: 841 PASSED / 4 FAILED — the 4 failures are the user's in-progress
+layout/hover pixel tests (`RowTablePanel` hover, `NodeLoggingPanel`
+shrink/hover, `SetupWizardDialogLayoutTest` ×2, Node save-button repro),
+none of which this increment touches (verified standalone + by source mtime).
+Still open for this section: P4 single-active-tab cutover, draft/external-
+change handling, and the legacy-panel status icons (to be replaced by the SSOT
+`MariaDBStateIcon` when `MariaDBLegacyProfilePanel` is retired).
 
 ## 4. MariaDB Assignments
 
@@ -253,6 +548,13 @@ show a clear empty state or unassigned database row where appropriate. Use the
 SQLite table helpers, hover, details icon, full search/highlight/navigation and
 refresh conventions; no password or full credential-bearing JDBC URL in the
 table, search, tooltip, help or logs.
+
+**User clarification (2026-12-15):** retain the engine-level `Profiles |
+Assignments` split. The consuming-profile column is **Assigned Module Profile**,
+with values such as `Node/<profile>` and, when those integrations actually exist,
+`Pool/<profile>` or `Explorer/<profile>`. Do not create speculative module
+integrations or fictional rows. Display every known database/consumer pairing,
+not just one row per MariaDB profile.
 
 ### Relationship and truth rules
 
@@ -306,6 +608,69 @@ table, search, tooltip, help or logs.
    until the underlying resolver is proven complete and its existing callers'
    failure handling is explicitly updated. Incomplete scans must never authorize
    a destructive operation.
+
+### Implementation report (2026-12-14; not acceptance)
+
+The following is the original implementation report, not a completion or
+correctness certification. The independent review on 2026-12-15 identified
+outstanding issues below; retain the engine-level placement but do not declare
+P5 complete until those issues and its tests are addressed.
+
+- **Resolver core: implemented; further review required.** `MariaDbAssignmentResolver`
+  (`application.module.database.profile`) is a pure, read-only, no-I/O resolver
+  with injected `NodeLink`/`ProfileRef` inputs and an explicit `Status`
+  (CONFIRMED / INFERRED / MISMATCH / UNRESOLVED). It does not call
+  `ProfileConfig.load()`, performs no I/O, never mutates, and never surfaces
+  credentials. It encodes the rules above: explicit-link vs. saved-URL agreement,
+  unique inference, ambiguity, missing-profile links, exclusion of non-MariaDB
+  (SQLite) nodes and one-server/multiple-databases. Host aliases are no longer
+  assumed equivalent without evidence.
+  Pure URL parsing (`parseMariaDbUrl`) handles default port, explicit port, IPv6,
+  `?options`, `user:pass@` stripping and the `jdbc:mysql://` alias.
+  **21 unit tests** in `MariaDbAssignmentResolverTest` (all pass); the full
+  `application.module.database.profile` package runs **46/46 green**.
+- **Engine-level GUI view + tab registration: partial; acceptance pending.**
+  - `MariaDbAssignmentReader` (`application.module.database.gui`) is the strictly
+    READ-ONLY disk reader (plan §4 rule 4): it reads each node profile's saved
+    `DB.Url` and the profiles.json `databaseProfileLink` (read directly with Gson,
+    no `ProfileConfig.load()`, no migration), and inspects discovered MariaDB
+    profiles via `MariadbProfile.forInstallation(...)` (the one constructor that
+    never creates `profile.json`). Missing or malformed Node metadata is now
+    reported as an error rather than an empty success. Tests in
+    `MariaDbAssignmentReaderTest` include a read-only check
+    (no file created/modified) and a resolver integration (CONFIRMED for a MariaDB
+    node, SQLite node omitted).
+  - `MariaDBAssignmentsPanel` (`application.module.database.gui`) is the
+    resolver-driven read-only table (MariaDB Profile | Database | Host:Port |
+    Assigned Module Profile | Status) with a `SearchMatchPanel` filter + match
+    counter, a refresh action, and the shared
+    `TableUtils.configureReadOnlyAssignmentTable` look. It never edits node
+    configuration or assignments.
+  - `DatabaseConfigurationPanel` now wraps the MariaDB engine tab in a
+    **Profiles | Assignments** split (mirroring the SQLite engine tab): Profiles =
+    the untouched per-profile `MariaDBPanel` browser strip; Assignments = the new
+    view (refreshed on tab selection). `MariaDBPanel` itself is unchanged, so its
+    existing tests are unaffected.
+  - Verified: all four changed/new main sources compile clean; the resolver tests
+    still pass **21/21**; the reader tests pass **5/5**. The Swing rendering
+    (layout, search banding, detail affordance) still needs the human review +
+    visual verification loop — this headless environment cannot verify Swing
+    rendering — before it is considered visually done.
+
+**Independent review (2026-12-15):** the assignment reader and panel had
+success-shaped fallbacks, omitted unresolved rows, used raw instead of effective
+Node URL semantics, read synchronously on the EDT and did not implement
+SQLite-style per-occurrence highlighting/navigation/details. The first four
+were partially corrected; search, details, empty/error states, comprehensive
+read-only/error handling, actual visual checks and the remaining acceptance tests
+are still required. Preserve `UNKNOWN` on failed/incomplete inspection; do not
+equate an error or missing metadata with an unassigned profile.
+
+The current profile discovery and `MariadbProfile.forInstallation()` can still
+hide I/O/configuration failures; replace these with strictly read-only,
+error-reporting inputs before treating P5 as complete. The view must retain
+unresolved consumer rows and show partial/incomplete scans explicitly. Never
+put JDBC query parameters or credentials in its results, errors, or logs.
 
 ## 5. Domain state and JSON persistence
 
@@ -365,6 +730,46 @@ Do not invent download booleans unless they represent an independently verifiabl
 fact with a defined lifecycle. Avoid storing new absolute machine-specific paths.
 
 ### 5.3 First-release cutover and persistence guarantees
+
+**Independent review (2026-12-15, updated after the later implementation;
+P2 is not accepted):** partial field updates now preserve unrelated fields, but
+same-field stale edits still use last-writer-wins and can lose another editor's
+changes. The previously reported empty-update provisioning regression for
+created databases and verified credentials has been corrected; tests must check
+the persisted data after reload, not merely verify that a save was called.
+Windows replacement ACLs are not preserved or proven restrictive, POSIX
+permission-read failures still fall back silently, and startup/restart ownership
+coverage is incomplete. Java NIO does expose `AclFileAttributeView`; the earlier
+claim that NIO cannot set Windows ACLs was incorrect. The state resolver remains
+unwired into the live GUI. Fix the remaining problems with focused conflict,
+permissions/ACL, failure-path and active-path tests before claiming P2 complete.
+
+**Earlier implementation report (2026-12-15; partial, not acceptance):**
+
+- **Stale-snapshot overwrite — FIXED.** `MariadbProfile.saveToProfileJson(updates)`
+  no longer overlays the full in-memory snapshot onto an existing file: it merges
+  only the intended `updates` onto a fresh read of the current document, preserving
+  every unrelated field (including fields owned by other writers, e.g. the generic
+  server-database wizard). A brand-new (empty) file still seeds the full baseline,
+  since there is nothing to preserve. Focused tests:
+  `MariadbProfileSelectiveConfigTest.saveFromStaleObjectDoesNotClobberUnrelatedField`
+  (a stale object's write of one field no longer clobbers another object's unrelated
+  field). `sameFieldSaveLastWriterWins` demonstrates a remaining conflict-handling
+  defect, not satisfaction of the stale-draft requirement.
+- **ACL/permission preservation — FIXED (POSIX).** `ProfileMetadataStore` now
+  preserves the original target file's POSIX permissions on an update
+  (`resolveTargetPermissions` reads the existing permissions and applies them to the
+  replacement) and applies the owner-only default only to a new file
+  (`createIfAbsent` / a missing target). Focused test:
+  `ProfileMetadataStoreTest.updatePreservesOriginalPosixPermissions` (POSIX).
+  Windows ACL preservation and restrictive access are not implemented. The existing failure-path tests
+  (`updateFailClosedOnBlockedMove`, `failedPosixRestrictionLeavesOriginalIntact`) are
+  unchanged and still pass.
+- **Verification:** the full `application.module.database.profile` package plus
+  `ProfileMetadataStoreTest` pass (123 tests, 0 failed; the 3 Windows-skipped POSIX
+  assumption tests are reported as aborted). The remaining §5.3 items (state-resolver
+  GUI wiring, the full step-flag cutover, process-ownership lock, restart handoff) are
+  still open and out of scope for this change.
 
 1. Inventory all readers and writers of `step1Completed`, `step2Completed`,
    `step3Completed` and `isReady`, including runtime, GUI property model,
@@ -574,9 +979,11 @@ fonts, validation and interactions behave exactly as before.
 
 Apply to Node wizard API/P2P/WebSocket port inputs (respect whether each listener
 is enabled) and MariaDB wizard instance port editor. The MariaDB initialization
-editor is currently embedded from legacy code; wire the shared extracted
-component so both wizard and Configuration can use the same domain result,
-without introducing a new independent conflict detector.
+editor is currently embedded from legacy code; extract the shared editor as
+specified in §3.4. For **port-conflict detection**, wire a shared
+read-only conflict resolver so both the wizard and the Configuration panel can
+use the same domain result, without introducing a new independent conflict
+detector.
 
 ### 6.2 Semantics: configured vs actually occupied
 
@@ -593,6 +1000,14 @@ without introducing a new independent conflict detector.
   without claiming that it is listening. Similarly, an occupied OS port with no
   verified owner must say `unknown external process`, not attribute it to a
   specific profile. No credentials in tooltips.
+- Unknown bind/address-family overlap is a distinct uncertain outcome, not
+  `VERIFIED_LISTENING` or proof of an unknown external listener. For example,
+  IPv4 versus IPv6 loopback and dual-stack wildcard behavior need actual
+  evidence; do not claim a verified collision from an uncertain overlap.
+- Use precedence `VERIFIED_LISTENING` > `UNKNOWN_EXTERNAL` > `UNCERTAIN` >
+  `CONFIGURED_ONLY` > `NO_CONFLICT`. Only `VERIFIED_LISTENING` is rendered
+  struck through. The other outcomes communicate their distinct evidence
+  without attributing an unknown process or claiming a verified collision.
 - Reuse Node's `ProfileConflictDetector`/`ConflictHighlighter` ownership results
   where applicable and MariaDB instance identity checks; extend/extract a shared
   read-only presentation-level resolver for cross-module comparisons only as
@@ -612,6 +1027,40 @@ without introducing a new independent conflict detector.
   ignore stale results and unregister listeners/timers on dispose. Invalid,
   blank, incomplete and out-of-range ports retain existing validation; no
   exceptions, lookups or bogus conflict tooltip.
+
+### Implementation report (2026-12-14; core incomplete)
+
+The original report below predates the 2026-12-15 review. The domain evaluator
+now also reports `UNCERTAIN` where address overlap cannot be proven. The GUI
+and actual ownership-evidence integration are still pending; the core must not
+be presented as fully verified merely because its initial tests passed.
+
+- **Core: implemented; integration and verification incomplete.** The `application.port` package holds shared,
+  read-only, presentation-level conflict logic (no I/O, no Swing, no DNS, no socket
+  binding, no secrets):
+  - `PortConflictFeature` - the single code-level feature flag (plan §6.1): default
+    enabled, injectable override via `enabled()`/`disabled()`. Presentation-only.
+  - `PortClaim` - the unified immutable claim value type: `module` (Node/MariaDB/
+    External), `profile`, `listener`, `port`, `host`, `protocol` (TCP/UDP), `enabled`,
+    and `state` (LISTENING / CONFIGURED / UNKNOWN_EXTERNAL).
+  - `PortConflictEvaluator` - classifies the field being edited into
+    `VERIFIED_LISTENING` (strike through) / `UNKNOWN_EXTERNAL` ("unknown external
+    process") / `UNCERTAIN` / `CONFIGURED_ONLY` (potential, not current) / `NO_CONFLICT`, with
+    precedence VERIFIED > UNKNOWN_EXTERNAL > UNCERTAIN > CONFIGURED. It applies the §6.2 discriminators:
+    disabled listeners do not claim; TCP vs UDP are distinct; host compatibility
+    distinguishes confirmed overlap from uncertain IPv4/IPv6, wildcard and bind
+    behavior; the exact current profile/field is excluded but a different field
+    of the same profile (two enabled listeners in one draft) is still compared; invalid
+    target ports fall through to existing validation; and the tooltip `reason` names the
+    owner without any credential. Integration must source actual evidence from Node's
+    `ProfileConflictDetector`/`NodeModule` and MariaDB instance identity; these
+    inputs are not yet wired to the evaluator.
+- **Visual layer: PENDING (human review).** Rendering the actual strikethrough on the
+  editable port text (with a non-blocking tooltip, preserving caret/selection/validation
+  colors/fonts) and wiring it into the Node wizard (API/P2P/WebSocket) and the MariaDB
+  wizard instance-port editor is the non-separable remainder. It needs the human review +
+  visual verification loop (this headless environment cannot verify Swing rendering; the
+  strikethrough must render in the editable component, not only an HTML label/renderer).
 
 ## 7. Engineering and safety requirements
 
@@ -660,6 +1109,15 @@ without introducing a new independent conflict detector.
 
 ## 8. Phased implementation and verification
 
+**Execution order for the next handoff:** use P0 to inspect the specific Node
+and MariaDB console implementations, then deliver **P2a Console parity first**.
+Continue with P3/P4 (shared wizard content, Configuration and profile shell)
+second, carrying out the P1/P2 safety work needed by each active operation.
+Finish P5, then P6, and finally P7. Existing partial P1/P2/P5/P6 changes are
+not discarded, and all outstanding safety and acceptance requirements remain
+mandatory. Stop and report a genuine prerequisite that cannot be resolved
+safely rather than declaring a GUI milestone complete or silently losing data.
+
 ### P0 — Inventory and baseline (no production behavior change)
 
 Map every current MariaDB action, GUI row, lifecycle transition, JSON reader/
@@ -694,6 +1152,13 @@ credential/unrelated-field preservation. Test the recovery workflow in section
 ordinary read rewrites a profile file. Verify wizard install/init/provision and
 lifecycle still work. Do not add old-format migration tests.
 
+### P2a — Node-style MariaDB Console (first GUI priority)
+
+Implement section 3.1.1 in the active profile panel, preserving MariaDB output
+and command semantics. Deliver focused console integration and lifecycle
+regressions, a Node-to-MariaDB visual/control comparison checklist and an honest
+record of any visual checks not performed before moving on to P3/P4.
+
 ### P3 — Extract shared topical components
 
 Extract installer/initializer and database/user/permission editors into
@@ -714,6 +1179,8 @@ external file changes, reload/conflict handling without draft loss,
 server-success/local-failure, stale worker results, selected-user grants,
 deletion guards, listener disposal, theme/font updates and 400 px layout.
 Run Console/lifecycle tests to prove no regression in log forwarding or status.
+Apply the Configuration and shell parity acceptance checklist in section 3.3;
+the currently embedded legacy content is not the final implementation.
 
 ### P5 — Assignments
 
@@ -768,6 +1235,9 @@ Handoff must include:
 - managed-root ownership coverage and limitations, restart/CLI behavior, and
   external-edit detection and its unavoidable concurrent-write limitation;
 - test command/results, skipped checks and all known errors/risks;
+- a side-by-side Console and Configuration parity matrix against Node/profile,
+  covering each visible control and its behavior, actual verification performed,
+  justified differences and the remaining user-visual-review items;
 - manual checklist: narrow/large windows, themes/scaling, each search feature,
   hover/status/actions, offline/online states, port warnings, permissions,
   failure recovery, assignments and no unexpected server start;
@@ -775,9 +1245,11 @@ Handoff must include:
 
 ## 9. Definition of done
 
-The implementation is complete only when: the new topical Configuration is the
-active path; wizard and profile use the same extracted behaviors without shared
-Swing instances; Node-style UI and full search behavior are verified; MariaDB
+The implementation is complete only when: the active Console has Node-style
+visual/control parity and verified MariaDB-specific output/command behavior;
+the new topical Configuration is the active path and has verified Node-style
+visual/control parity; wizard and profile use the same extracted behaviors without shared
+Swing instances; full search behavior is verified in both views; MariaDB
 assignments are correct or explicitly unresolved; state is based on meaningful
 facts and observed evidence rather than wizard-step flags; first-release
 persistence is safe and tested without legacy migration; optional port rendering
