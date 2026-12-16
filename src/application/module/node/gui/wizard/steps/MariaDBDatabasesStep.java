@@ -1284,15 +1284,22 @@ public class MariaDBDatabasesStep implements WizardStep {
         Object[] choices = { "Save", "Discard", "Cancel" };
         int result = JOptionPane.showOptionDialog(parent,
                 "You have unsaved database changes.\n\n"
-                        + "Save keeps them for the wizard; Discard reverts to the last saved state.",
+                        + "Save creates them on the server; Discard reverts to the last saved state.",
                 "Unsaved changes", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
                 null, choices, choices[0]);
+        if (result == 0) {
+            // "Save": commit the pending drafts to the server (the step's primary
+            // action). performPrimaryAction returns true to stay (failure) and
+            // false to advance (success), so invert it for the confirmExit contract.
+            return !performPrimaryAction(parent, context);
+        }
         if (result == 1) {
             // "Discard": revert the step's unsaved rows to the last saved baseline.
             discardUnsavedRows();
+            return true;
         }
-        // Only Cancel (index 2) blocks the navigation; Save and Discard both allow it.
-        return result != 2;
+        // Cancel (index 2) blocks the navigation; the wizard stays on this step.
+        return false;
     }
 
     /**
