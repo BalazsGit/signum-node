@@ -1287,8 +1287,30 @@ public class MariaDBDatabasesStep implements WizardStep {
                         + "Save keeps them for the wizard; Discard reverts to the last saved state.",
                 "Unsaved changes", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
                 null, choices, choices[0]);
+        if (result == 1) {
+            // "Discard": revert the step's unsaved rows to the last saved baseline.
+            discardUnsavedRows();
+        }
         // Only Cancel (index 2) blocks the navigation; Save and Discard both allow it.
         return result != 2;
+    }
+
+    /**
+     * Reverts the step's unsaved database rows to the last saved baseline
+     * (redesign plan §2.2, the "Discard" choice of {@link #confirmExit}).
+     * <p>
+     * The removed-saved set and the default-row flag are reset and the rows are
+     * rebuilt from the saved database names with no drafts re-applied, so any new
+     * or edited row the user had not saved is dropped from the editor. The wizard
+     * context's drafts are left untouched; they are re-collected on the next
+     * {@link #onExit(WizardContext)}.
+     * </p>
+     */
+    private void discardUnsavedRows() {
+        removedSavedNames.clear();
+        defaultRowRemoved = false;
+        WizardContext ctx = rowsContext != null ? rowsContext : boundContext;
+        rebuildRows(ctx, Collections.emptyList());
     }
 
     /**

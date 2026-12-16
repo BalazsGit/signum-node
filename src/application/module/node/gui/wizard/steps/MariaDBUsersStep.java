@@ -1791,8 +1791,35 @@ public class MariaDBUsersStep implements WizardStep {
                         + "Save keeps them for the wizard; Discard reverts to the last saved state.",
                 "Unsaved changes", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
                 null, choices, choices[0]);
+        if (result == 1) {
+            // "Discard": revert the step's unsaved users to the last saved baseline.
+            discardUnsavedUsers();
+        }
         // Only Cancel (index 2) blocks the navigation; Save and Discard both allow it.
         return result != 2;
+    }
+
+    /**
+     * Reverts the step's unsaved user rows to the last saved baseline (redesign
+     * plan §2.2, the "Discard" choice of {@link #confirmExit}).
+     * <p>
+     * Uncreated accounts are removed from the editor and created accounts are
+     * restored to their saved password and grants, mirroring the "Reset to Saved"
+     * action's core loop ({@link #resetToSaved()}) but without its confirmation
+     * prompt — the §2.2 dialog already confirmed the discard.
+     * </p>
+     */
+    private void discardUnsavedUsers() {
+        for (UserRow user : new ArrayList<>(users)) {
+            if (!user.created) {
+                users.remove(user);
+                userListPanel.remove(user.rowPanel);
+            } else {
+                restoreSaved(user);
+            }
+        }
+        select(users.isEmpty() ? null : users.get(0));
+        fireChangeListeners();
     }
 
     // Fields (declared after the helpers to keep the sections above readable)
