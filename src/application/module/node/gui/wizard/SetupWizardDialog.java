@@ -185,7 +185,14 @@ public class SetupWizardDialog extends JDialog {
         backButton.setFocusable(false);
         nextButton.setFocusable(false);
         cancelButton.setFocusable(false);
+        // Back navigation consults the same exit confirmation as Next / Finish
+        // (follow-up plan §2.2): a step with pending edits can offer
+        // save / discard / cancel before the wizard leaves it. The default
+        // hook allows the exit, so existing steps are unaffected.
         backButton.addActionListener(e -> {
+            if (!navigation.currentStep().confirmExit(this, navigation.getContext())) {
+                return;
+            }
             navigation.back();
             showStep();
         });
