@@ -1061,6 +1061,17 @@ public class ConfigurationUtils {
     public static ListCellRenderer<Object> createProfileComboBoxRenderer(Supplier<String> runningProfileSupplier,
             Supplier<String> activeProfileSupplier, Supplier<Set<String>> unsavedProfilesSupplier,
             Supplier<String> initProfileSupplier) {
+        return createProfileComboBoxRenderer(runningProfileSupplier, activeProfileSupplier,
+                unsavedProfilesSupplier, initProfileSupplier, null);
+    }
+
+    /**
+     * Creates a profile renderer that identifies the combo's selected value
+     * independently of the highlighted popup row.
+     */
+    public static ListCellRenderer<Object> createProfileComboBoxRenderer(Supplier<String> runningProfileSupplier,
+            Supplier<String> activeProfileSupplier, Supplier<Set<String>> unsavedProfilesSupplier,
+            Supplier<String> initProfileSupplier, JComboBox<?> combo) {
         return new DefaultListCellRenderer() {
             @Override
             public Component getListCellRendererComponent(JList<?> list, Object value, int index,
@@ -1079,17 +1090,14 @@ public class ConfigurationUtils {
 
                     if (isRunning || isActive || isInit) {
                         c.setFont(c.getFont().deriveFont(Font.BOLD));
-                        // The running (applied, green) / active (selected) status
-                        // colors must stay visible even while the item is highlighted by
-                        // the mouse in the open dropdown (isSelected): only the background
-                        // follows the selection state, the status color is applied in both
-                        // states so the user always sees which profile is running / loaded.
-                        c.setForeground(isRunning ? GuiColors.getApplied() : GuiColors.getSelected());
-                    } else if (!isSelected) {
-                        // A non-status profile keeps the plain foreground when not
-                        // highlighted; while highlighted it keeps super's selection
-                        // foreground.
-                        c.setForeground(GuiColors.getUnsaved());
+                    }
+                    Color base = isSelected ? c.getForeground() : GuiColors.getUnsaved();
+                    if (isRunning) {
+                        c.setForeground(GuiColors.getApplied());
+                    } else if (combo != null) {
+                        c.setForeground(selectedComboColor(combo, value, base, false));
+                    } else {
+                        c.setForeground(SHOW_SELECTED_COMBO_COLOR && isActive ? GuiColors.getSelected() : base);
                     }
                     // A profile with unsaved (editor) changes carries the trailing
                     // star — the node / logging panel convention.
@@ -1776,8 +1784,8 @@ public class ConfigurationUtils {
     }
 
     /**
-     * Updates the foreground color of a profile selection combo box based on
-     * whether the selected item is currently running or active.
+     * Updates the foreground color of a profile selection combo box. The running
+     * profile takes priority over the optional selected-value color.
      *
      * @param combo   The combo box to update.
      * @param running The name of the running profile.
@@ -1787,10 +1795,8 @@ public class ConfigurationUtils {
         String selected = (String) combo.getSelectedItem();
         if (selected != null && selected.trim().equals(running)) {
             combo.setForeground(GuiColors.getApplied());
-        } else if (selected != null && selected.trim().equals(active)) {
-            combo.setForeground(GuiColors.getSelected());
         } else {
-            combo.setForeground(UIManager.getColor("ComboBox.foreground"));
+            combo.setForeground(selectedComboColor(combo, selected, UIManager.getColor("ComboBox.foreground"), false));
         }
     }
 
@@ -1989,6 +1995,19 @@ public class ConfigurationUtils {
      * default-value feature across all configuration surfaces.
      */
     public static boolean SHOW_DEFAULT_CUE = true;
+
+    /** Enables the selected-value color for supported non-editable dropdowns. */
+    public static boolean SHOW_SELECTED_COMBO_COLOR = true;
+
+    /**
+     * Applies selected blue only when no higher-priority state color is present.
+     */
+    public static Color selectedComboColor(JComboBox<?> combo, Object item, Color stateColor,
+            boolean hasPriorityState) {
+        return SHOW_SELECTED_COMBO_COLOR && combo.isEnabled() && !combo.isEditable()
+                && item != null && java.util.Objects.equals(item, combo.getSelectedItem()) && !hasPriorityState
+                        ? GuiColors.getSelected() : stateColor;
+    }
 
     /**
      * The shared 2-state value-state font style bits (the appearance profile

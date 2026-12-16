@@ -153,6 +153,11 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
         return filter;
     }
 
+    @Override
+    public boolean receivesFilteredEvents() {
+        return true;
+    }
+
     /**
      * Updates the active filter at runtime.
      * New events will be evaluated against the new filter immediately, and the
@@ -162,7 +167,9 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
      * @param newFilter the new filter to apply (null = accept all)
      */
     public void setFilter(LogFilter newFilter) {
-        this.filter = newFilter;
+        synchronized (historyLock) {
+            this.filter = newFilter;
+        }
         if (disposed) {
             return;
         }
@@ -194,6 +201,7 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
         }
         List<LogEvent> snapshot;
         synchronized (historyLock) {
+            batcher.discard();
             snapshot = new ArrayList<>(renderedHistory);
         }
         try {
@@ -301,12 +309,13 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
         // Retain every delivered event BEFORE the filter check so runtime
         // re-filtering (e.g. a level checkbox change) can re-show lines the
         // previous filter hid.
-        rememberEvent(event);
-        // Apply dynamic filter check before enqueueing
-        if (filter != null && !filter.matches(event)) {
-            return;
+        synchronized (historyLock) {
+            rememberEvent(event);
+            if (filter != null && !filter.matches(event)) {
+                return;
+            }
+            batcher.enqueue(event);
         }
-        batcher.enqueue(event);
     }
 
     /**
@@ -318,7 +327,6 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
      * {@link #formatLine(LogEvent)} and {@link #resolveLineColor(LogEvent)}.
      * </p>
      */
-    @SuppressWarnings("unchecked")
     private void appendBatch(List<LogEvent> events) {
         if (disposed || events.isEmpty()) {
             return;
@@ -462,9 +470,43 @@ public abstract class BaseConsoleSubscriber implements LogSubscriber {
 
     // ── Convenience Methods ────────────────────────────────────────────────
 
-    /** Forces an immediate flush of all buffered events. */
+    /**
+     * Forces an immediate flush of all buffered events.
+     */
     public void flush() {
         batcher.flush();
+    }
+
+    /**
+     * Clears all rendered content: empties the retained event history and removes
+     * every line from the document.
+     * <p>
+     * Clearing the history as well as the document is important: a later
+     * {@link #setFilter(LogFilter)} rebuild re-appends from the retained history, so
+     * without clearing it, lines the user explicitly cleared would reappear.
+     * The document mutation is dispatched to the EDT.
+     * </p>
+     */
+    public void clear() {
+        if (disposed) {
+            return;
+        }
+        Runnable action = () -> {
+            synchronized (historyLock) {
+                batcher.discard();
+                renderedHistory.clear();
+            }
+            try {
+                document.remove(0, document.getLength());
+            } catch (BadLocationException e) {
+                // Document was already empty or mutated concurrently; nothing to clear.
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            action.run();
+        } else {
+            SwingUtilities.invokeLater(action);
+        }
     }
 
     /** @return the number of events waiting in the batch buffer */

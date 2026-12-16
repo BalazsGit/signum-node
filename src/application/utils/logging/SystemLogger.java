@@ -135,7 +135,7 @@ public final class SystemLogger extends LoggerImpl {
             if (event == null) {
                 continue;
             }
-            if (filter == null || filter.matches(event)) {
+            if (subscriber.receivesFilteredEvents() || filter == null || filter.matches(event)) {
                 try {
                     subscriber.onLogEvent(event);
                 } catch (Exception e) {

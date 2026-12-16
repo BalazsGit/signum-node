@@ -30,6 +30,7 @@ public final class LogEvent {
     private final String threadName;
     private final String profileName;
     private final String module;
+    private final String submodule;
     private final Throwable throwable;
     private final Object[] parameters;
 
@@ -48,6 +49,7 @@ public final class LogEvent {
         this.threadName = builder.threadName;
         this.profileName = builder.profileName;
         this.module = builder.module;
+        this.submodule = builder.submodule;
         this.throwable = builder.throwable;
         this.parameters = builder.parameters != null ? builder.parameters.clone() : null;
     }
@@ -119,14 +121,22 @@ public final class LogEvent {
         return module;
     }
 
+    /** @return the submodule of this event, or null */
+    public String getSubmodule() {
+        return submodule;
+    }
+
     /**
-     * The composite {@code (module, profile)} scope of this event, or null if either part is
+     * The composite {@code (module, optional submodule, profile)} scope, or null if a required part is
      * absent. This is the collision-safe identifier used for routing, registry lookup, and display.
      *
      * @return the scope, or null
      */
     public LogScope getScope() {
-        return (module != null && profileName != null) ? LogScope.of(module, profileName) : null;
+        if (module == null || profileName == null) {
+            return null;
+        }
+        return submodule == null ? LogScope.of(module, profileName) : LogScope.of(module, submodule, profileName);
     }
 
     /**
@@ -137,7 +147,7 @@ public final class LogEvent {
      */
     public String getQualifiedName() {
         if (module != null && profileName != null) {
-            return module + "." + profileName;
+            return getScope().qualifiedName();
         }
         return profileName;
     }
@@ -159,7 +169,8 @@ public final class LogEvent {
                 .sourceLineNumber(sourceLineNumber)
                 .threadName(threadName)
                 .profileName(profileName)
-                .module(module);
+                .module(module)
+                .submodule(submodule);
         if (throwable != null) {
             b.throwable(throwable);
         }
@@ -222,6 +233,7 @@ public final class LogEvent {
         private String threadName;
         private String profileName;
         private String module;
+        private String submodule;
         private Throwable throwable;
         private Object[] parameters;
 
@@ -272,6 +284,11 @@ public final class LogEvent {
 
         public Builder module(String module) {
             this.module = module;
+            return this;
+        }
+
+        public Builder submodule(String submodule) {
+            this.submodule = submodule;
             return this;
         }
 

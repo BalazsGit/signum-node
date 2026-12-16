@@ -65,6 +65,7 @@ public final class LogEventBatcher implements AutoCloseable {
     private final AtomicInteger writeIndex;
     private final AtomicInteger count;
     private final AtomicBoolean running;
+    private long generation;
 
     /**
      * Lazy-activation timer: only scheduled when there are events to flush.
@@ -185,17 +186,14 @@ public final class LogEventBatcher implements AutoCloseable {
             return;
         }
 
-        int currentCount = count.get();
-        if (currentCount >= maxBatchSize) {
-            // Buffer full - trigger immediate flush
-            flushInternal();
-        }
-
-        int idx = writeIndex.getAndIncrement() % maxBatchSize;
         synchronized (ringBuffer) {
+            if (count.get() >= maxBatchSize) {
+                flushInternal();
+            }
+            int idx = Math.floorMod(writeIndex.getAndIncrement(), maxBatchSize);
             ringBuffer[idx] = event;
+            count.incrementAndGet();
         }
-        count.incrementAndGet();
 
         // Schedule lazy single-shot delayed flush
         if (!started) {
@@ -215,6 +213,23 @@ public final class LogEventBatcher implements AutoCloseable {
             return;
         }
         flushInternal();
+    }
+
+    /**
+     * Discards all buffered events without delivering them to the consumer.
+     * <p>
+     * Used by a console's {@code clear()} so that events still waiting in the batch
+     * buffer (not yet appended to the document) are dropped instead of re-appearing
+     * after a user-initiated clear. Any pending delayed-flush task is harmless: when
+     * it later runs it finds an empty buffer and is a no-op.
+     * </p>
+     */
+    public void discard() {
+        synchronized (ringBuffer) {
+            generation++;
+            java.util.Arrays.fill(ringBuffer, null);
+            count.set(0);
+        }
     }
 
     /**
@@ -275,6 +290,7 @@ public final class LogEventBatcher implements AutoCloseable {
      */
     private void flushInternal() {
         List<LogEvent> snapshot;
+        long snapshotGeneration;
         synchronized (ringBuffer) {
             int currentCount = count.get();
             if (currentCount == 0) {
@@ -283,19 +299,25 @@ public final class LogEventBatcher implements AutoCloseable {
             // Snapshot the buffered events in chronological order, then consume them
             // (clear the slots + reset the count) so nothing is re-delivered.
             snapshot = new ArrayList<>(currentCount);
-            int startIdx = (writeIndex.get() - currentCount + maxBatchSize) % maxBatchSize;
+            int startIdx = Math.floorMod(writeIndex.get() - currentCount, maxBatchSize);
             for (int i = 0; i < currentCount; i++) {
                 int idx = (startIdx + i) % maxBatchSize;
                 snapshot.add(ringBuffer[idx]);
                 ringBuffer[idx] = null; // Help GC
             }
             count.set(0);
+            snapshotGeneration = generation;
         }
 
         // Dispatch to EDT
         if (!snapshot.isEmpty()) {
             final List<LogEvent> batch = Collections.unmodifiableList(snapshot);
             SwingUtilities.invokeLater(() -> {
+                synchronized (ringBuffer) {
+                    if (snapshotGeneration != generation) {
+                        return;
+                    }
+                }
                 if (running.get()) {
                     try {
                         consumer.acceptBatch(batch);

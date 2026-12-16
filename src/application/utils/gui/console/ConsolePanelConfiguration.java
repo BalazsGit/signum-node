@@ -29,6 +29,7 @@ public final class ConsolePanelConfiguration {
     // ── Properties ───────────────────────────────────────────────────────
 
     private boolean showFilterHeader = true;
+    private boolean showLevelFilter = true;
     private boolean showProfileFilter = true;
     private boolean showModuleFilter = true;
     private boolean showCommandInput = false;
@@ -89,6 +90,17 @@ public final class ConsolePanelConfiguration {
     /** Shows or hides the filter header toolbar. */
     public ConsolePanelConfiguration withShowFilterHeader(boolean value) {
         this.showFilterHeader = value;
+        return this;
+    }
+
+    /**
+     * Shows or hides the level (TRACE..ERROR) section of the filter header
+     * (default: shown). Consoles whose output stream carries no real SLF4J
+     * levels (e.g. a database daemon's raw log) should hide it, because a
+     * level filter over fabricated levels is misleading (redesign plan §3.1.1).
+     */
+    public ConsolePanelConfiguration withShowLevelFilter(boolean value) {
+        this.showLevelFilter = value;
         return this;
     }
 
@@ -190,6 +202,11 @@ public final class ConsolePanelConfiguration {
     /** @return true if the filter header toolbar should be shown */
     public boolean isShowFilterHeader() {
         return showFilterHeader;
+    }
+
+    /** @return true if the level section of the filter header should be shown */
+    public boolean isShowLevelFilter() {
+        return showLevelFilter;
     }
 
     /** @return true if the Profile section of the filter header should be shown */

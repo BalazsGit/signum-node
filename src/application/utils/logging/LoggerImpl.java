@@ -208,7 +208,8 @@ public abstract class LoggerImpl implements ModuleLogger {
      * Dispatches a log event to all registered subscribers.
      * <p>
      * Each subscriber's optional {@link application.utils.logging.event.LogFilter} is evaluated
-     * before calling {@link LogSubscriber#onLogEvent(LogEvent)}. Exceptions from one
+     * before calling {@link LogSubscriber#onLogEvent(LogEvent)}, unless the subscriber
+     * retains filtered events itself. Exceptions from one
      * subscriber are caught and logged, protecting other subscribers.
      * </p>
      *
@@ -218,7 +219,7 @@ public abstract class LoggerImpl implements ModuleLogger {
         for (LogSubscriber subscriber : subscribers) {
             try {
                 var filter = subscriber.getFilter();
-                if (filter == null || filter.matches(event)) {
+                if (subscriber.receivesFilteredEvents() || filter == null || filter.matches(event)) {
                     subscriber.onLogEvent(event);
                 }
             } catch (Exception e) {

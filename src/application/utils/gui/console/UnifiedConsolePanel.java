@@ -85,6 +85,14 @@ public final class UnifiedConsolePanel extends JPanel {
     private BaseConsoleSubscriber subscriber;
     /** Concrete subscriber class, retained so {@link #recreateSubscriber()} can rebuild after dispose() */
     private final Class<? extends BaseConsoleSubscriber> subscriberType;
+    /**
+     * Optional factory for a non-Node subscriber (e.g. the MariaDB console adapter).
+     * When set, {@link #createSubscriber()} uses it instead of the Node subscriber
+     * switch, so this panel can host output streams that are not SLF4J events without
+     * being coupled to any specific module. At most one of {@code subscriberType}
+     * and this factory is non-null.
+     */
+    private final java.util.function.Function<javax.swing.text.StyledDocument, BaseConsoleSubscriber> customSubscriberFactory;
     private ConsoleFilterHeader filterHeader;
     private ConsoleInputPanel inputPanel;
 
@@ -149,8 +157,41 @@ public final class UnifiedConsolePanel extends JPanel {
 
         this.config = config;
         this.subscriberType = subscriberType;
+        this.customSubscriberFactory = null;
         initUI();
-        createSubscriber(subscriberType);
+        createSubscriber();
+    }
+
+    /**
+     * Creates a unified console panel that hosts a custom (non-Node) subscriber.
+     * <p>
+     * This is the extension point for output streams that are not SLF4J events
+     * (for example the MariaDB daemon / lifecycle / command console): the supplied
+     * factory builds a {@link BaseConsoleSubscriber} from the console's
+     * {@code StyledDocument}, and the panel provides the standard filter header,
+     * live search, smart scroll and command input around it. The Node subscriber
+     * constructors remain the default for the Node/System consoles and are unaffected.
+     * </p>
+     *
+     * @param config          the panel configuration (never null)
+     * @param subscriberFactory builds the subscriber from the console document (never null)
+     */
+    public UnifiedConsolePanel(
+            ConsolePanelConfiguration config,
+            java.util.function.Function<javax.swing.text.StyledDocument, BaseConsoleSubscriber> subscriberFactory) {
+
+        if (config == null) {
+            throw new NullPointerException("Configuration must not be null");
+        }
+        if (subscriberFactory == null) {
+            throw new NullPointerException("Subscriber factory must not be null");
+        }
+
+        this.config = config;
+        this.subscriberType = null;
+        this.customSubscriberFactory = subscriberFactory;
+        initUI();
+        createSubscriber();
     }
 
     // ── UI Composition ──────────────────────────────────────────────────
@@ -304,23 +345,25 @@ public final class UnifiedConsolePanel extends JPanel {
      * Uses Strategy pattern: SystemConsoleSubscriber for multi-profile,
      * ProfileConsoleSubscriber for single-profile.
      */
-    private void createSubscriber(Class<? extends BaseConsoleSubscriber> type) {
+    private void createSubscriber() {
         StyledDocument doc = (StyledDocument) textPane.getDocument();
 
-        if (type == SystemConsoleSubscriber.class) {
+        if (customSubscriberFactory != null) {
+            subscriber = customSubscriberFactory.apply(doc);
+        } else if (subscriberType == SystemConsoleSubscriber.class) {
             subscriber = new SystemConsoleSubscriber(
                     ConsoleColorScheme.getDefault(),
                     doc,
                     config.getMaxLines(),
                     config.getInitialFilter());
-        } else if (type == ProfileConsoleSubscriber.class) {
+        } else if (subscriberType == ProfileConsoleSubscriber.class) {
             subscriber = new ProfileConsoleSubscriber(
                     config.getProfileName(),
                     doc,
                     config.getMaxLines(),
                     config.getInitialFilter());
         } else {
-            throw new IllegalArgumentException("Unsupported subscriber type: " + type.getName());
+            throw new IllegalArgumentException("Unsupported subscriber type: " + subscriberType);
         }
 
         // Wire filter header to subscriber (filter changes propagate)
@@ -383,7 +426,8 @@ public final class UnifiedConsolePanel extends JPanel {
         return new ConsoleFilterHeader(
                 this::onFilterChanged,
                 config.isShowProfileFilter(),
-                config.isShowModuleFilter());
+                config.isShowModuleFilter(),
+                config.isShowLevelFilter());
     }
 
     /**
@@ -969,7 +1013,7 @@ public final class UnifiedConsolePanel extends JPanel {
             subscriber.dispose();
             subscriber = null;
         }
-        createSubscriber(subscriberType);
+        createSubscriber();
     }
 
     // ── Floating Scroll-to-Bottom Button ─────────────────────────────────

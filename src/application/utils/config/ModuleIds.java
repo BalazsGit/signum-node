@@ -34,6 +34,9 @@ public final class ModuleIds {
     /** Database module identifier (conf path segment and module registry ID). */
     public static final String DATABASE = "database";
 
+    /** MariaDB submodule within the Database module. */
+    public static final String MARIADB = "mariadb";
+
     /** Browser module identifier (conf path segment + module registry ID). */
     public static final String BROWSER = "browser";
 

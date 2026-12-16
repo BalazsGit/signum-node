@@ -61,6 +61,11 @@ public final class NodeLoggerRegistry {
         }
     }
 
+    /** Removes a registration only if it still refers to the given logger. */
+    public static boolean unregister(LogScope scope, ProfileLogger logger) {
+        return scope != null && logger != null && REGISTRY.remove(scope, logger);
+    }
+
     public static void unregister(String module, String profile) {
         unregister(LogScope.of(module, profile));
     }
@@ -151,12 +156,18 @@ public final class NodeLoggerRegistry {
         if (profileName == null || profileName.isEmpty()) {
             throw new IllegalArgumentException("profileName must not be null or empty");
         }
-        LogScope scope = LogScope.of(moduleId, profileName);
+        return getOrCreate(LogScope.of(moduleId, profileName));
+    }
+
+    public static ProfileLogger getOrCreate(LogScope scope) {
+        if (scope == null) {
+            throw new IllegalArgumentException("scope must not be null");
+        }
         ProfileLogger existing = REGISTRY.get(scope);
         if (existing != null) {
             return existing;
         }
-        ProfileLogger created = new ProfileLogger(moduleId, profileName);
+        ProfileLogger created = new ProfileLogger(scope, ProfileLogger.DEFAULT_REPLAY_CAPACITY);
         created.setForwardToSystem(true);
         ProfileLogger previous = REGISTRY.putIfAbsent(scope, created);
         return previous != null ? previous : created;

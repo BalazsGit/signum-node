@@ -5,8 +5,9 @@ package application.utils.logging.event;
  * <p>
  * Implementations receive filtered log events dispatched by the routing system.
  * Each subscriber may optionally provide a {@link LogFilter} to control which
- * events are delivered. The filter is evaluated by the dispatcher before calling
- * {@link #onLogEvent(LogEvent)}.
+ * events are delivered. Normally the dispatcher evaluates the filter before
+ * calling {@link #onLogEvent(LogEvent)}. Subscribers that retain filtered events
+ * may opt into receiving all events and apply the filter internally.
  * </p>
  * <p>
  * <h3>Thread Safety</h3>
@@ -36,13 +37,23 @@ public interface LogSubscriber {
      * Returns the optional filter for this subscriber.
      * <p>
      * If {@code null}, all events are delivered without filtering.
-     * If non-null, only events for which {@link LogFilter#matches(LogEvent)} returns true
-     * are delivered to {@link #onLogEvent(LogEvent)}.
+     * If non-null, only matching events are delivered unless
+     * {@link #receivesFilteredEvents()} is true.
      * </p>
      *
      * @return the filter, or {@code null} to accept all events
      */
     LogFilter getFilter();
+
+    /**
+     * Whether the subscriber needs events excluded by its current filter, for
+     * example to retain them for a later display-filter change.
+     *
+     * @return true to receive all events and apply the filter internally
+     */
+    default boolean receivesFilteredEvents() {
+        return false;
+    }
 
     /**
      * Releases any resources held by this subscriber.

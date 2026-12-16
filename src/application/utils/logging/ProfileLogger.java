@@ -57,6 +57,7 @@ public final class ProfileLogger extends LoggerImpl {
 
     private final String moduleId;
     private final String profileName;
+    private final LogScope scope;
     private volatile boolean forwardToSystem = true;
 
     // ── Replay buffer (late-subscriber support) ───────────────────────────
@@ -109,7 +110,14 @@ public final class ProfileLogger extends LoggerImpl {
      * @throws IllegalArgumentException if any parameter is invalid
      */
     public ProfileLogger(String moduleId, String profileName, int replayCapacity) {
-        super(buildName(moduleId, profileName));
+        this(LogScope.of(moduleId, profileName), replayCapacity);
+    }
+
+    public ProfileLogger(LogScope scope, int replayCapacity) {
+        super(Objects.requireNonNull(scope, "scope must not be null").qualifiedName());
+        this.scope = scope;
+        String moduleId = scope.module();
+        String profileName = scope.profile();
         this.moduleId = Objects.requireNonNull(moduleId, "Module ID must not be null");
         if (moduleId.isEmpty()) {
             throw new IllegalArgumentException("Module ID must not be empty");
@@ -122,13 +130,6 @@ public final class ProfileLogger extends LoggerImpl {
             throw new IllegalArgumentException("Replay capacity must be positive, got: " + replayCapacity);
         }
         this.replayCapacity = replayCapacity;
-    }
-
-    /**
-     * Builds the logger name as "moduleId.profileName".
-     */
-    private static String buildName(String moduleId, String profileName) {
-        return moduleId + "." + profileName;
     }
 
     /** @return the module identifier (e.g., "node", "database") */
@@ -147,7 +148,7 @@ public final class ProfileLogger extends LoggerImpl {
      * @return the scope (never null)
      */
     public LogScope getScope() {
-        return LogScope.of(moduleId, profileName);
+        return scope;
     }
 
     /**
@@ -161,6 +162,7 @@ public final class ProfileLogger extends LoggerImpl {
     private LogEvent withScope(LogEvent event) {
         return event.toBuilder()
                 .module(moduleId)
+                .submodule(scope.submodule())
                 .profileName(profileName)
                 .build();
     }

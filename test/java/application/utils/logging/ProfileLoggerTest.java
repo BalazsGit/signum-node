@@ -137,6 +137,24 @@ class ProfileLoggerTest {
     class ForwardingTests {
 
         @Test
+        void submoduleScopeSurvivesForwardingToSystem() {
+            LogScope scope = LogScope.of("database", "mariadb", "main.net");
+            AtomicReference<LogEvent> received = new AtomicReference<>();
+            TestSubscriber subscriber = new TestSubscriber(received::set);
+            SystemLogger.getInstance().addSubscriber(subscriber);
+            ProfileLogger logger = new ProfileLogger(scope, 10);
+            try {
+                logger.info("scoped MariaDB output");
+                assertNotNull(received.get());
+                assertEquals(scope, received.get().getScope());
+                assertEquals("database", received.get().getModule());
+            } finally {
+                logger.close();
+                SystemLogger.getInstance().removeSubscriber(subscriber);
+            }
+        }
+
+        @Test
         void forwardToSystem_DefaultForwardsEvent() {
             // Set up SystemLogger subscriber first
             AtomicReference<LogEvent> systemReceived = new AtomicReference<>();

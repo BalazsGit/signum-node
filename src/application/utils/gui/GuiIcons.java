@@ -130,14 +130,41 @@ public final class GuiIcons {
         return build(FontAwesome.EXCLAMATION_TRIANGLE, size, GuiColors.getContrastRed());
     }
 
+    /**
+     * Red question-circle icon for an unverified / untrusted instance state:
+     * the port responded but the server identity could not be confirmed, so the
+     * instance may belong to a different profile. Distinct from {@link #error(int)}
+     * (a verified failure) and from {@link #portInUse(int)} (a verified port
+     * collision) so all three states remain visually distinguishable.
+     */
+    public static Icon unverified(int size) {
+        return build(FontAwesome.QUESTION_CIRCLE, size, GuiColors.getContrastRed());
+    }
+
+    /**
+     * Red exclamation-circle icon for a verified port-in-use collision: another
+     * listener already owns the configured port. Distinct from
+     * {@link #error(int)} (a generic failure) and {@link #unverified(int)}
+     * (an unconfirmed identity) so all three states remain visually
+     * distinguishable.
+     */
+    public static Icon portInUse(int size) {
+        return build(FontAwesome.EXCLAMATION_CIRCLE, size, GuiColors.getContrastRed());
+    }
+
     /** Purple pause icon for a paused (sync) state. */
     public static Icon paused(int size) {
         return build(FontAwesome.PAUSE, size, GuiColors.getPaused());
     }
 
-    /** Blue check icon for an initialized/ready node. */
+    /**
+     * Green check icon for an initialized/ready node: the project's "ready"
+     * language is a plain green check (the same glyph+color as
+     * {@link #created(int)}), NOT a blue circled check — the node UI and the
+     * MariaDB UI both resolve their ready state through this SSOT entry.
+     */
     public static Icon ready(int size) {
-        return build(FontAwesome.CHECK_CIRCLE_O, size, GuiColors.getReady());
+        return build(FontAwesome.CHECK, size, GuiColors.getApplied());
     }
 
     /** Red shutdown icon for a stopped (shut down) node (matches the Stop/Shutdown control). */
