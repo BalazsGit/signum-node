@@ -592,6 +592,21 @@ class ConsoleFilterHeaderTest {
         }
 
         @Test
+        void submoduleProfilesRemainDistinctFromDottedProfileNames() {
+            LogScope direct = LogScope.of("database", "mariadb.mainnet");
+            LogScope nested = LogScope.of("database", "mariadb", "mainnet");
+            header.setProfileScopes(java.util.List.of(direct, nested));
+            header.setVisibleProfiles(java.util.Set.of(nested.qualifiedName()));
+
+            LogEvent directEvent = eventWithScope("database", "mariadb.mainnet");
+            LogEvent nestedEvent = new LogEvent.Builder().module("database").submodule("mariadb")
+                    .profileName("mainnet").message("nested").build();
+            assertEquals(nested, nestedEvent.toBuilder().build().getScope());
+            assertTrue(header.getCurrentFilter().matches(nestedEvent));
+            assertFalse(header.getCurrentFilter().matches(directEvent));
+        }
+
+        @Test
         void setVisibleProfiles_None_hidesProfiledButNotSystemLines() {
             header.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
             header.setVisibleProfiles(java.util.Set.of());
@@ -695,7 +710,7 @@ class ConsoleFilterHeaderTest {
             // A fresh scheme (NOT the global singleton) so the test is isolated.
             ConsoleColorScheme scheme = new ConsoleColorScheme();
             SwingUtilities.invokeAndWait(() -> {
-                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true, scheme);
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true, true, scheme);
                 try {
                     h.setProfileScopes(java.util.List.of(LogScope.of("node", "mainnet")));
                     JCheckBox item = profileItems(h).get("node.mainnet");
@@ -718,7 +733,7 @@ class ConsoleFilterHeaderTest {
             final AtomicReference<Color> secondRef = new AtomicReference<>();
             ConsoleColorScheme scheme = new ConsoleColorScheme();
             SwingUtilities.invokeAndWait(() -> {
-                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true, scheme);
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, true, true, true, scheme);
                 try {
                     h.setProfileScopes(java.util.List.of(
                             LogScope.of("node", "alpha"),
@@ -1063,6 +1078,75 @@ class ConsoleFilterHeaderTest {
         @Test
         void toString_ContainsFilterInfo() {
             assertTrue(header.toString().contains("filter="));
+        }
+    }
+
+    // ── Honest Level Section (streams without real levels, plan §3.1.1) ───
+
+    @Nested
+    @DisplayName("Honest Level Section (showLevel=false)")
+    class HonestLevelSectionTests {
+
+        @Test
+        void showLevelFalse_noLevelPanelAndLevelApiIsSafe() throws Exception {
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, false, false, false);
+                try {
+                    // profile/module/level all hidden ⇒ only the search section remains
+                    JScrollPane scrollPane = (JScrollPane) h.getComponent(0);
+                    JPanel contentWrapper = (JPanel) scrollPane.getViewport().getView();
+                    JPanel row = (JPanel) contentWrapper.getComponent(0);
+                    assertEquals(1, row.getComponentCount(),
+                            "with profile, module and level all hidden only the search section remains");
+                    assertTrue(row.getComponent(0) instanceof SearchMatchPanel);
+                    assertTrue(h.getSelectedLevels().isEmpty(),
+                            "no level checkboxes exist, so no level can be selected");
+                    assertNull(h.getCurrentFilter(),
+                            "a hidden level section must never build a level filter");
+                    assertDoesNotThrow(h::resetToDefaults,
+                            "programmatic reset must stay callable on a level-less header");
+                    assertDoesNotThrow(() -> h.setSelectedLevels(Set.of(LogLevel.ERROR)),
+                            "the level API must stay callable (safe no-op) without a level section");
+                    assertNull(h.getCurrentFilter(),
+                            "setSelectedLevels without a level section must not materialize a filter");
+                } finally {
+                    h.removeAll();
+                }
+            });
+        }
+
+        @Test
+        void addActionButton_appendsTitledSectionToFilterRow() throws Exception {
+            AtomicReference<JButton> buttonRef = new AtomicReference<>();
+            AtomicReference<Boolean> actionRan = new AtomicReference<>(false);
+            SwingUtilities.invokeAndWait(() -> {
+                ConsoleFilterHeader h = new ConsoleFilterHeader(null, false, false);
+                try {
+                    JButton button = h.addActionButton("Log file", "Tail", "Append the last 500 lines",
+                            () -> actionRan.set(true));
+                    buttonRef.set(button);
+                    assertEquals("Tail", button.getText());
+                    assertEquals("Append the last 500 lines", button.getToolTipText());
+                    button.doClick();
+
+                    JScrollPane scrollPane = (JScrollPane) h.getComponent(0);
+                    JPanel contentWrapper = (JPanel) scrollPane.getViewport().getView();
+                    JPanel row = (JPanel) contentWrapper.getComponent(0);
+                    // [level, strut, search, strut, logFile]
+                    assertEquals(5, row.getComponentCount(),
+                            "the action section is appended after the search section");
+                    JPanel section = (JPanel) row.getComponent(4);
+                    assertTrue(section.getBorder() instanceof TitledBorder,
+                            "the action section must use the same titled-box look");
+                    assertEquals("Log file", ((TitledBorder) section.getBorder()).getTitle());
+                    assertEquals(row.getComponent(2).getPreferredSize().height,
+                            section.getPreferredSize().height,
+                            "the new section must be unified to the existing box height");
+                } finally {
+                    h.removeAll();
+                }
+            });
+            assertTrue(actionRan.get(), "clicking the action button fires its action");
         }
     }
 
