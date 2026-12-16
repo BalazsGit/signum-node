@@ -218,10 +218,12 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         appliedSquare.setForeground(GuiColors.getApplied());
         reading.add(HelpDialog.cueRow(appliedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
                 "The profile whose values are currently applied to this node."));
-        JLabel selectedSquare = new JLabel("\u25A0");
-        selectedSquare.setForeground(GuiColors.getSelected());
-        reading.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
-                "The profile selected in the editor when it is not the applied profile."));
+        if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR) {
+            JLabel selectedSquare = new JLabel("\u25A0");
+            selectedSquare.setForeground(GuiColors.getSelected());
+            reading.add(HelpDialog.cueRow(selectedSquare, HelpDialog.CUE_GLYPH_COLUMN_WIDTH,
+                    "The profile selected in the editor when it is not the applied profile."));
+        }
         HelpDialog.addRowGap(reading);
         HelpDialog.addSubsection(reading, "Sign descriptions");
         reading.add(HelpDialog.cueRow(new JLabel(IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE,
@@ -682,7 +684,9 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
         if (selected == null) {
             return;
         }
-        Color color = isAppliedProfile(selected) ? GuiColors.getApplied() : GuiColors.getSelected();
+        Color color = isAppliedProfile(selected) ? GuiColors.getApplied()
+                : ConfigurationUtils.selectedComboColor(combo, selected,
+                        UIManager.getColor("ComboBox.foreground"), false);
         combo.setForeground(color);
         JList<?> list = popupList(combo);
         Color defaultListColor = UIManager.getColor("List.foreground");
@@ -1265,11 +1269,13 @@ public final class NodeLoggingPanel extends ModuleLoggingProfilePanel {
             // The assignment icon and runtime-applied text color are independent.
             // Applied (green) and selected (blue) remain visible while highlighted;
             // only the background follows the selection state.
-            boolean selected = name != null && name.equals(selectedProfileName());
+            Color normalForeground = UIManager.getColor("List.foreground");
             cell.setForeground(isAppliedProfile(name)
                     ? GuiColors.getApplied()
-                    : (selected ? GuiColors.getSelected()
-                            : (isSelected ? list.getSelectionForeground() : list.getForeground())));
+                    : ConfigurationUtils.selectedComboColor(getProfileCombo(), name,
+                            isSelected ? list.getSelectionForeground()
+                                    : normalForeground != null ? normalForeground : list.getForeground(),
+                            false));
             cell.setBackground(isSelected ? list.getSelectionBackground() : list.getBackground());
             cell.setToolTipText(assignmentTooltip(name));
             return cell;

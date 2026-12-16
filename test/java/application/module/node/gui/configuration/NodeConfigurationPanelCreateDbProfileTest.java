@@ -14,7 +14,9 @@ import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -148,6 +150,44 @@ class NodeConfigurationPanelCreateDbProfileTest {
                 }
             }
         }
+    }
+
+    @Test
+    void mariadbPlusOpensTheAttachVariantAndCancelReturnsNothing() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        jiconfont.swing.IconFontSwing.register(
+                jiconfont.icons.font_awesome.FontAwesome.getIconFont());
+
+        final String[] outcome = new String[1]; // null when cancelled
+        Thread launcher = new Thread(() ->
+                outcome[0] = NodeConfigurationPanel.productionDbProfileWizardLauncher()
+                        .create(DatabaseEngine.MARIADB, "attach-route-test"),
+                "mariadb-plus-attach-route");
+        launcher.start();
+
+        javax.swing.JDialog attachDialog = null;
+        for (int i = 0; i < 100 && attachDialog == null; i++) {
+            Thread.sleep(100);
+            attachDialog = findAttachDialog();
+        }
+        assertNotNull(attachDialog, "the MariaDB + must open the attach wizard dialog");
+        assertTrue(attachDialog.getTitle().startsWith("MariaDB Profile"),
+                "the attach variant must be the MariaDB Profile wizard");
+        SwingUtilities.invokeAndWait(attachDialog::dispose);
+        launcher.join(10_000);
+        assertFalse(launcher.isAlive(), "the launcher must return when the dialog is closed");
+        assertNull(outcome[0], "a cancelled attach wizard must return nothing (no pseudo-selection)");
+    }
+
+    private static javax.swing.JDialog findAttachDialog() {
+        for (java.awt.Window window : java.awt.Window.getWindows()) {
+            if (window instanceof javax.swing.JDialog dialog
+                    && dialog.getTitle() != null
+                    && dialog.getTitle().startsWith("MariaDB Profile")) {
+                return dialog;
+            }
+        }
+        return null;
     }
 
     private static void collectJdbcAndPlus(NodeConfigurationPanel panel, JdbcConfigurationPanel[] jdbc,

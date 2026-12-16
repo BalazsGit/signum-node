@@ -271,6 +271,7 @@ public class NodeInfoBar extends JPanel {
 
         // Profile name
         updateLabel(profileNameLabel, "Profile", profile.getName(),
+                FontAwesome.USER,
                 GuiIcons.build(FontAwesome.USER, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()), null);
 
         // Network type (mainnet/testnet)
@@ -279,35 +280,41 @@ public class NodeInfoBar extends JPanel {
                 ? new Color(255, 193, 7) // Amber/yellow for testnet
                 : GuiColors.getPeerActive(); // Green for mainnet
         updateLabel(networkLabel, "Network", network.toUpperCase(),
+                FontAwesome.GLOBE,
                 GuiIcons.build(FontAwesome.GLOBE, GuiIcons.sizeSmall(), networkColor), null);
 
         // API port (canonical key: API.Port)
         String apiPort = ProfileConflictDetector.apiPort(profile);
         updateLabel(apiPortLabel, "API Port", apiPort,
+                FontAwesome.LINK,
                 GuiIcons.build(FontAwesome.LINK, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
                 conflicts.get(ProfileConflictDetector.ConflictField.API_PORT));
 
         // P2P port (canonical key: P2P.Port)
         String p2pPort = ProfileConflictDetector.p2pPort(profile);
         updateLabel(p2pPortLabel, "P2P Port", p2pPort,
+                FontAwesome.SHARE_ALT,
                 GuiIcons.build(FontAwesome.SHARE_ALT, GuiIcons.sizeSmall(), GuiColors.getButtonIcon()),
                 conflicts.get(ProfileConflictDetector.ConflictField.P2P_PORT));
 
         // Database (engine + database/file name) parsed from the canonical DB.Url
         String dbLabel = ProfileConflictDetector.dbDisplayName(profile);
         updateLabel(databaseEngineLabel, "Database", dbLabel,
+                FontAwesome.DATABASE,
                 GuiIcons.database(GuiIcons.sizeSmall()),
                 conflicts.get(ProfileConflictDetector.ConflictField.DATABASE));
 
         // Database port (derived from the JDBC URL for server engines; N/A for SQLite)
         int dbPort = ProfileConflictDetector.dbPort(profile);
         updateLabel(databasePortLabel, "DB Port", dbPort > 0 ? String.valueOf(dbPort) : "N/A",
+                FontAwesome.DATABASE,
                 GuiIcons.database(GuiIcons.sizeSmall()), null);
 
         // WebSocket port (canonical keys: API.WebSocketPort / API.WebSocketEnable)
         boolean wsEnabled = ProfileConflictDetector.wsEnabled(profile);
         String wsPort = ProfileConflictDetector.wsPort(profile);
         updateLabel(websocketPortLabel, "WebSocket", wsEnabled ? wsPort : "Disabled",
+                FontAwesome.BOLT,
                 GuiIcons.build(FontAwesome.BOLT, GuiIcons.sizeSmall(),
                         wsEnabled ? GuiColors.getButtonIcon() : GuiColors.getFaintText()),
                 wsEnabled ? conflicts.get(ProfileConflictDetector.ConflictField.WEBSOCKET_PORT) : null);
@@ -339,7 +346,7 @@ public class NodeInfoBar extends JPanel {
             NodeStateIcon.Res res = NodeStateIcon.resolve(state, operating, maintenance, startPending);
 
             // State chip (label + icon)
-            updateLabel(stateLabel, "State", res.label(), res.icon(), null);
+            updateLabel(stateLabel, "State", res.label(), res.icon());
 
             // Status icon next to the profile name (same SSOT icon + label).
             statusIconLabel.setIcon(res.icon());
@@ -356,19 +363,34 @@ public class NodeInfoBar extends JPanel {
      * Updates a label with new key, value and icon using HTML formatting.
      */
     private void updateLabel(JLabel label, String key, String value, Icon icon) {
-        updateLabel(label, key, value, icon, null);
+        if (icon == null) {
+            label.setIcon(null);
+        } else {
+            label.setIcon(icon);
+        }
+        label.setText(buildHtmlText(key, value));
+        label.setToolTipText(null);
     }
 
     /**
-     * Updates a label; when a {@link ProfileConflictDetector.Conflict} is supplied the
-     * chip is flagged red (warning icon + red value) with a detailed hover tooltip,
-     * otherwise it renders normally.
+     * Updates a conflict-capable chip label. When a
+     * {@link ProfileConflictDetector.Conflict} is supplied the chip is flagged
+     * with the conflict color: it KEEPS ITS OWN glyph — the icon is only
+     * re-tinted with the conflict color ({@link GuiColors#getContrastRed()}) —
+     * plus a red value and the detailed hover tooltip. The glyph is never
+     * swapped to a warning icon (a conflicted port chip stays a port chip).
+     *
+     * @param label    the chip label
+     * @param key      the chip key (rendered bold)
+     * @param value    the chip value
+     * @param glyph    the chip's FontAwesome glyph
+     * @param icon     the chip's normal (non-conflict) icon
+     * @param conflict the conflict to flag (null renders the chip normally)
      */
-    private void updateLabel(JLabel label, String key, String value, Icon icon,
+    private void updateLabel(JLabel label, String key, String value, FontAwesome glyph, Icon icon,
                              ProfileConflictDetector.Conflict conflict) {
         if (conflict != null) {
-            label.setIcon(GuiIcons.build(FontAwesome.EXCLAMATION_TRIANGLE,
-                    GuiIcons.sizeSmall(), GuiColors.getContrastRed()));
+            label.setIcon(GuiIcons.build(glyph, GuiIcons.sizeSmall(), GuiColors.getContrastRed()));
             label.setText(buildConflictText(key, value, conflict));
             label.setToolTipText(buildConflictTooltip(conflict));
         } else {

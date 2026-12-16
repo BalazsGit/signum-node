@@ -174,7 +174,7 @@ public class LoggerConfigurationPanel extends JPanel {
 
         profileComboBox.setRenderer(
                 ConfigurationUtils.createProfileComboBoxRenderer(() -> runningProfileName, () -> activeProfileName,
-                        null, () -> initialProfileName));
+                        null, () -> initialProfileName, profileComboBox));
 
         newProfileBtn = new JButton("New Default Profile");
         newProfileBtn.setToolTipText("Create a new profile initialized with application defaults");

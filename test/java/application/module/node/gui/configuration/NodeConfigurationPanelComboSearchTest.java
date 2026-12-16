@@ -31,6 +31,11 @@ import application.utils.gui.ComboSearchHighlightRenderer;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
 import application.module.node.gui.configuration.NodeConfigurationPanel.PropertyRow;
+import application.module.node.profile.NodeProfile;
+import application.module.node.props.Props;
+import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.GuiColors;
+import application.utils.gui.HelpDialog;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,6 +53,78 @@ import org.junit.jupiter.api.Test;
 class NodeConfigurationPanelComboSearchTest {
 
     private static final long INIT_TIMEOUT_MS = 60_000;
+
+    @Test
+    void selectedFixedChoiceKeepsStatePriorityAndRespectsFlag() throws Exception {
+        NodeConfigurationPanel[] panel = new NodeConfigurationPanel[1];
+        SwingUtilities.invokeAndWait(() -> {
+            jiconfont.swing.IconFontSwing.register(jiconfont.icons.font_awesome.FontAwesome.getIconFont());
+            NodeProfile profile = new NodeProfile("selected-color-virtual");
+            profile.getProperties().setProperty(Props.DB_SQLITE_JOURNAL_MODE.getName(), "WAL");
+            panel[0] = new NodeConfigurationPanel(null, "./conf", null, null,
+                    "selected-color-virtual", profile);
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            boolean previous = ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR;
+            try {
+                Field field = NodeConfigurationPanel.class.getDeclaredField("propertyComponents");
+                field.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, JComponent> components = (java.util.Map<String, JComponent>) field.get(panel[0]);
+                @SuppressWarnings("unchecked")
+                JComboBox<String> combo = (JComboBox<String>) components.get(Props.DB_SQLITE_JOURNAL_MODE.getName());
+                assertNotNull(combo);
+                assertFalse(combo.isEditable());
+                combo.setSelectedItem("OFF");
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                JList<String> list = new JList<>();
+                assertEquals(GuiColors.getSelected(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "OFF", -1, false, false).getForeground());
+                assertEquals(GuiColors.getSelected(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "OFF", 5, false, false).getForeground());
+                assertEquals(GuiColors.getSaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "WAL", 0, true, false).getForeground());
+                assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "DELETE", 1, true, false).getForeground());
+                ComboSearchHighlightRenderer searchRenderer = new ComboSearchHighlightRenderer();
+                searchRenderer.setDelegateRenderer(combo.getRenderer());
+                searchRenderer.setBand("of", Color.YELLOW);
+                assertEquals(GuiColors.getSelected(), searchRenderer
+                        .getListCellRendererComponent(list, "OFF", -1, false, false).getForeground());
+                assertEquals(GuiColors.getApplied(),
+                        ConfigurationUtils.selectedComboColor(combo, "OFF", GuiColors.getApplied(), true));
+                assertEquals(GuiColors.getUnsavedApplied(),
+                        ConfigurationUtils.selectedComboColor(combo, "OFF", GuiColors.getUnsavedApplied(), true));
+                combo.setEnabled(false);
+                assertEquals(GuiColors.getUnsaved(),
+                        ConfigurationUtils.selectedComboColor(combo, "OFF", GuiColors.getUnsaved(), false));
+                combo.setEnabled(true);
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = false;
+                assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
+                        .getListCellRendererComponent(list, "OFF", -1, false, false).getForeground());
+                AtomicReference<List<HelpDialog.LegendItem>> legend = new AtomicReference<>();
+                try (org.mockito.MockedStatic<HelpDialog> dialogs = org.mockito.Mockito.mockStatic(HelpDialog.class)) {
+                    dialogs.when(() -> HelpDialog.showValues(org.mockito.ArgumentMatchers.any(),
+                            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyList()))
+                            .thenAnswer(invocation -> {
+                                legend.set(invocation.getArgument(2));
+                                return null;
+                            });
+                    var method = NodeConfigurationPanel.class.getDeclaredMethod("showColorLegendHelp");
+                    method.setAccessible(true);
+                    method.invoke(panel[0]);
+                    assertFalse(legend.get().stream().anyMatch(item -> "Selected".equals(item.name())));
+                    ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = true;
+                    method.invoke(panel[0]);
+                    assertTrue(legend.get().stream().anyMatch(item -> "Selected".equals(item.name())));
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            } finally {
+                ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = previous;
+            }
+        });
+    }
 
     @Test
     @DisplayName("a select row matches on its configured (selected) value only")

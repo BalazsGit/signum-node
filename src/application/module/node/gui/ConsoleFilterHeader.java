@@ -1,6 +1,7 @@
 package application.module.node.gui;
 
 import java.awt.BorderLayout;
+import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Insets;
@@ -134,6 +135,13 @@ public final class ConsoleFilterHeader extends JPanel {
     private final boolean showProfile;
 
     /**
+     * Whether the Level section (TRACE..ERROR checkboxes) is part of this
+     * header. Consoles whose source stream carries no real log levels hide it:
+     * a level filter over fabricated levels would be misleading.
+     */
+    private final boolean showLevel;
+
+    /**
      * The color scheme that tints each per-profile row in the grouped selector so
      * the dropdown matches the profile body colors in the aggregated System
      * Console. Defaults to {@link ConsoleColorScheme#getDefault()} — the same
@@ -162,6 +170,9 @@ public final class ConsoleFilterHeader extends JPanel {
      */
     private volatile String lastStateKey = null;
 
+    /** The titled sections of this header (for re-unifying heights when a section is added). */
+    private List<JComponent> titledBoxes = new ArrayList<>();
+
     // ── Constructor ───────────────────────────────────────────────────────
 
     /**
@@ -187,7 +198,20 @@ public final class ConsoleFilterHeader extends JPanel {
      * @param showModule  whether the Module section should be shown
      */
     public ConsoleFilterHeader(Consumer<LogFilter> callback, boolean showProfile, boolean showModule) {
-        this(callback, showProfile, showModule, ConsoleColorScheme.getDefault());
+        this(callback, showProfile, showModule, true, ConsoleColorScheme.getDefault());
+    }
+
+    /**
+     * Creates a filter header toolbar with selective sections.
+     *
+     * @param callback   receiver for combined filter changes (may be null)
+     * @param showProfile whether the Profile section should be shown
+     * @param showModule  whether the Module section should be shown
+     * @param showLevel   whether the Level (TRACE..ERROR) section should be shown
+     */
+    public ConsoleFilterHeader(Consumer<LogFilter> callback, boolean showProfile, boolean showModule,
+                               boolean showLevel) {
+        this(callback, showProfile, showModule, showLevel, ConsoleColorScheme.getDefault());
     }
 
     /**
@@ -202,14 +226,18 @@ public final class ConsoleFilterHeader extends JPanel {
      * @param callback           receiver for combined filter changes (may be null)
      * @param showProfile        whether the Profile section should be shown
      * @param showModule         whether the Module section should be shown
+     * @param showLevel          whether the Level (TRACE..ERROR) section should
+     *                           be shown (false = the header never builds a
+     *                           level filter, for streams without real levels)
      * @param profileColorScheme color scheme for tinting the per-profile selector
      *                           rows (null = default foreground; typically
      *                           {@link ConsoleColorScheme#getDefault()})
      */
     public ConsoleFilterHeader(Consumer<LogFilter> callback, boolean showProfile, boolean showModule,
-                               ConsoleColorScheme profileColorScheme) {
+                               boolean showLevel, ConsoleColorScheme profileColorScheme) {
         this.callback = callback;
         this.showProfile = showProfile;
+        this.showLevel = showLevel;
         // showModule is accepted for source-compatibility with UnifiedConsolePanel;
         // the free-text module field was replaced by the grouped profile selector
         // (module filtering is inherent to the per-profile checkboxes), so it is
@@ -230,13 +258,16 @@ public final class ConsoleFilterHeader extends JPanel {
         mainPanel.setOpaque(false);
 
         List<JComponent> titledBoxes = new ArrayList<>();
-        CheckboxGroupPanel levelPanel = buildLevelPanel();
-        addFilterSection(mainPanel, titledBoxes, levelPanel);
+        if (showLevel) {
+            CheckboxGroupPanel levelPanel = buildLevelPanel();
+            addFilterSection(mainPanel, titledBoxes, levelPanel);
+        }
         if (showProfile) {
             addFilterSection(mainPanel, titledBoxes, buildProfilePanel());
         }
         SearchMatchPanel searchMatchPanel = buildSearchPanel();
         addFilterSection(mainPanel, titledBoxes, searchMatchPanel);
+        this.titledBoxes = titledBoxes;
         ConfigurationUtils.unifyTitledBoxHeights(titledBoxes.toArray(new JComponent[0]));
 
         // Wrap in the same responsive toolbar scroll pane the button rows use:
@@ -347,7 +378,8 @@ public final class ConsoleFilterHeader extends JPanel {
             }
         }
         for (List<LogScope> list : byModule.values()) {
-            list.sort(Comparator.comparing(LogScope::profile));
+            list.sort(Comparator.comparing(LogScope::submodule, Comparator.nullsFirst(Comparator.naturalOrder()))
+                    .thenComparing(LogScope::profile));
         }
 
         if (profileMenu == null) {
@@ -449,13 +481,23 @@ public final class ConsoleFilterHeader extends JPanel {
             header.setFont(header.getFont().deriveFont(Font.BOLD));
             header.setBorder(new EmptyBorder(6, 0, 2, 0));
             content.add(header);
+            String previousSubmodule = null;
             for (LogScope scope : module.getValue()) {
+                String submodule = scope.submodule();
+                if (submodule != null && !submodule.equals(previousSubmodule)) {
+                    JLabel subheading = new JLabel(submodule.equals(application.utils.config.ModuleIds.MARIADB)
+                            ? "MariaDB" : submodule);
+                    subheading.setFont(subheading.getFont().deriveFont(Font.BOLD));
+                    subheading.setBorder(new EmptyBorder(2, PROFILE_INDENT_PX, 2, 0));
+                    content.add(subheading);
+                    previousSubmodule = submodule;
+                }
                 String qualified = scope.qualifiedName();
                 boolean selected = previous.containsKey(qualified) ? previous.get(qualified) : true;
                 JCheckBox box = new JCheckBox(scope.profile(), selected);
                 // Indent the profile rows so the module name sits at the
                 // checkbox column (visible module -> profile hierarchy).
-                box.setBorder(new EmptyBorder(0, PROFILE_INDENT_PX, 0, 0));
+                box.setBorder(new EmptyBorder(0, PROFILE_INDENT_PX * (submodule != null ? 2 : 1), 0, 0));
                 // Tint the row with the SAME per-profile color the System Console
                 // renders the body with (identical resolveEventColor call on the
                 // shared scheme), so the dropdown matches the console.
@@ -589,6 +631,76 @@ public final class ConsoleFilterHeader extends JPanel {
         return searchPanel;
     }
 
+    /**
+     * Adds a host-specific action button to the end of the toolbar row, in the
+     * same titled-box visual language as the level / profile / search sections.
+     * <p>
+     * This is the extension point for console-specific controls that do not
+     * belong to the shared filter sections (e.g. the MariaDB console's
+     * "tail the daemon log" action): the button participates in the header's
+     * titled-box height unification, so the row stays visually consistent.
+     * Must be called on the Swing EDT, before the header is first shown.
+     * </p>
+     *
+     * @param sectionTitle the titled-box title (e.g. "Log file")
+     * @param buttonLabel  the button text (e.g. "Tail")
+     * @param tooltip      the button tooltip (a one-line honest description)
+     * @param action       the action to run when the button is pressed (never null)
+     * @return the created button (for styling or test assertions)
+     */
+    public JButton addActionButton(String sectionTitle, String buttonLabel, String tooltip, Runnable action) {
+        if (action == null) {
+            throw new NullPointerException("action must not be null");
+        }
+        JPanel section = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        section.setOpaque(false);
+        section.setBorder(new TitledBorder(sectionTitle));
+        JButton button = new JButton(buttonLabel);
+        button.setToolTipText(tooltip);
+        button.addActionListener(e -> action.run());
+        section.add(button);
+
+        // Find the toolbar row (the FlowLayout panel inside the header's
+        // responsive scroll pane) and append the section there, keeping the
+        // strut/section alternation the constructor established.
+        JPanel mainPanel = null;
+        for (Component child : getComponents()) {
+            if (child instanceof JScrollPane scrollPane) {
+                Component view = scrollPane.getViewport() == null ? null : scrollPane.getViewport().getView();
+                if (view instanceof JPanel panel) {
+                    if (panel.getLayout() instanceof FlowLayout) {
+                        mainPanel = panel;
+                        break;
+                    }
+                    // ResponsiveToolbarScrollPane wraps the row in a transparent
+                    // BorderLayout wrapper: the FlowLayout row is its CENTER child.
+                    if (panel.getComponentCount() > 0
+                            && panel.getComponent(0) instanceof JPanel inner
+                            && inner.getLayout() instanceof FlowLayout) {
+                        mainPanel = inner;
+                        break;
+                    }
+                }
+            }
+            if (child instanceof JPanel panel && panel.getLayout() instanceof FlowLayout) {
+                mainPanel = panel;
+                break;
+            }
+        }
+        if (mainPanel == null) {
+            throw new IllegalStateException("The header's toolbar row is not available yet");
+        }
+        if (mainPanel.getComponentCount() > 0) {
+            mainPanel.add(Box.createHorizontalStrut(4));
+        }
+        mainPanel.add(section);
+        titledBoxes.add(section);
+        ConfigurationUtils.unifyTitledBoxHeights(titledBoxes.toArray(new JComponent[0]));
+        mainPanel.revalidate();
+        mainPanel.repaint();
+        return button;
+    }
+
     // ── Filter Building ──────────────────────────────────────────────────
 
     /**
@@ -652,6 +764,11 @@ public final class ConsoleFilterHeader extends JPanel {
     private static final int SELECTABLE_LEVEL_COUNT = 5;
 
     private LogFilter buildLevelFilter() {
+        // No level section (a stream without real levels): never build a level
+        // filter — blocking or selecting on fabricated levels would be dishonest.
+        if (!showLevel || cbTrace == null) {
+            return null;
+        }
         Set<LogLevel> selectedLevels = new HashSet<>();
         for (AbstractButton btn : new AbstractButton[]{cbTrace, cbDebug, cbInfo, cbWarn, cbError}) {
             if (btn.isSelected()) {
@@ -706,12 +823,8 @@ public final class ConsoleFilterHeader extends JPanel {
             if (allProfilesVisible) {
                 return true;
             }
-            String module = event.getModule();
-            if (checked.contains(profile)) {
-                return true;
-            }
-            return module != null && !module.isEmpty()
-                    && checked.contains(module + "." + profile);
+            LogScope scope = event.getScope();
+            return scope == null ? checked.contains(profile) : checked.contains(scope.qualifiedName());
         };
     }
 
@@ -850,11 +963,13 @@ public final class ConsoleFilterHeader extends JPanel {
      * Must be called on EDT.
      */
     public void resetToDefaults() {
-        cbTrace.setSelected(true);
-        cbDebug.setSelected(true);
-        cbInfo.setSelected(true);
-        cbWarn.setSelected(true);
-        cbError.setSelected(true);
+        if (cbTrace != null) {
+            cbTrace.setSelected(true);
+            cbDebug.setSelected(true);
+            cbInfo.setSelected(true);
+            cbWarn.setSelected(true);
+            cbError.setSelected(true);
+        }
 
         // Profiles: make every known profile and the System scope visible again.
         if (profilesButton != null) {
@@ -878,11 +993,12 @@ public final class ConsoleFilterHeader extends JPanel {
 
     /**
      * Returns the set of currently selected log levels.
+     * Empty when the header has no level section.
      */
     public Set<LogLevel> getSelectedLevels() {
         Set<LogLevel> levels = new HashSet<>();
         for (AbstractButton btn : new AbstractButton[]{cbTrace, cbDebug, cbInfo, cbWarn, cbError}) {
-            if (btn.isSelected()) {
+            if (btn != null && btn.isSelected()) {
                 LogLevel level = (LogLevel) btn.getClientProperty("LogLevel");
                 if (level != null) {
                     levels.add(level);
@@ -897,6 +1013,11 @@ public final class ConsoleFilterHeader extends JPanel {
      * Pass an empty set to block all levels.
      */
     public void setSelectedLevels(Set<LogLevel> levels) {
+        if (cbTrace == null) {
+            // No level section (a stream without real levels): nothing to select —
+            // stay callable so external callers (search reset, tests) cannot NPE.
+            return;
+        }
         cbTrace.setSelected(levels.contains(LogLevel.TRACE));
         cbDebug.setSelected(levels.contains(LogLevel.DEBUG));
         cbInfo.setSelected(levels.contains(LogLevel.INFO));

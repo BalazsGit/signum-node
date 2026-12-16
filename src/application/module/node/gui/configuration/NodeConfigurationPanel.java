@@ -7,6 +7,7 @@ import application.module.node.NodeModule;
 import application.module.node.Signum;
 import application.module.node.crypto.Crypto;
 import application.module.node.gui.NodePanel;
+import application.module.node.gui.wizard.MariaDBProfileAttachWizard;
 import application.module.node.gui.wizard.steps.DatabaseSelectionStep;
 import application.module.node.profile.EffectiveNodeProps;
 import application.module.node.profile.NodeProfile;
@@ -23,6 +24,9 @@ import application.module.node.Constants;
 import application.module.node.props.Prop;
 import application.module.node.props.Props;
 import application.module.node.util.Convert;
+import application.port.ConfiguredPorts;
+import application.port.PortConflictFeature;
+import application.port.PortPresentation;
 import jiconfont.icons.font_awesome.FontAwesome;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.ComboBoxItemToolTips;
@@ -1078,7 +1082,12 @@ public class NodeConfigurationPanel extends JPanel {
         // added an unwanted scrollbar at the very bottom of the panel.
         add(bodyPanel, BorderLayout.CENTER);
         add(bottomContainer, BorderLayout.SOUTH);
-        
+
+        // Configured-port presentation (plan §C): refresh the port-declaration
+        // index now that every port row exists (flag off = clears any
+        // decoration, so a disabled flag behaves exactly as before).
+        refreshConfiguredPortPresentation();
+
         nodeContextLogger().debug("initUI - COMPLETED ({} tabs)", categoryTabbedPane.getTabCount());
     }
 
@@ -2072,13 +2081,13 @@ public class NodeConfigurationPanel extends JPanel {
 
     /**
      * The engine-specific lead of the DB.Url row's "+" button tooltip (D1):
-     * MariaDB offers its own full installer wizard (install + databases +
-     * users), SQLite a plain file-profile wizard, the remaining server
-     * engines the generic server-profile wizard.
+     * MariaDB offers its attach variant (a new name installs, an existing
+     * profile attaches), SQLite a plain file-profile wizard, the remaining
+     * server engines the generic server-profile wizard.
      */
     private static String createProfileTooltipLead(DatabaseConfigurationPanel.DatabaseEngine engine) {
         if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
-            return "Create a local MariaDB profile (install, databases, users)";
+            return "Create a new MariaDB profile (install, databases, users) or attach an existing one";
         }
         if (engine == DatabaseConfigurationPanel.DatabaseEngine.SQLITE) {
             return "Create a SQLite database profile";
@@ -2091,15 +2100,35 @@ public class NodeConfigurationPanel extends JPanel {
      * {@link DatabaseSelectionStep#defaultProfileWizardLauncher}); package-private
      * so the GUI regression tests can substitute a headless implementation
      * (the same injectability the install wizard's connection step has).
+     * <p>
+     * MariaDB exception (follow-up plan §2): the Node configuration's {@code +}
+     * opens the attach variant ({@link MariaDBProfileAttachWizard}) whose first
+     * step accepts a new name (the original creation flow) or an existing
+     * profile (the attach session).
      */
     private DatabaseSelectionStep.DatabaseProfileWizardLauncher dbProfileWizardLauncher =
-            DatabaseSelectionStep::defaultProfileWizardLauncher;
+            productionDbProfileWizardLauncher();
+
+    /**
+     * The panel's production launcher: MariaDB opens the attach variant
+     * (the Node configuration's {@code +}, follow-up plan §2); every other
+     * engine keeps the shared SSOT mapping
+     * ({@link DatabaseSelectionStep#defaultProfileWizardLauncher}).
+     */
+    static DatabaseSelectionStep.DatabaseProfileWizardLauncher productionDbProfileWizardLauncher() {
+        return (engine, suggested) -> {
+            if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
+                return MariaDBProfileAttachWizard.show(null, suggested);
+            }
+            return DatabaseSelectionStep.defaultProfileWizardLauncher(engine, suggested);
+        };
+    }
 
     /** @param launcher the substitute launcher (null restores the production SSOT). */
     void setDbProfileWizardLauncher(DatabaseSelectionStep.DatabaseProfileWizardLauncher launcher) {
         this.dbProfileWizardLauncher = launcher != null
                 ? launcher
-                : DatabaseSelectionStep::defaultProfileWizardLauncher;
+                : productionDbProfileWizardLauncher();
     }
 
     /**
@@ -2153,7 +2182,8 @@ public class NodeConfigurationPanel extends JPanel {
      * <ul>
      *   <li><b>server engines</b>: the effective link (empty in manual mode)
      *       is recorded — it is the only way to know which database profile a
-     *       server URL belongs to;</li>
+     *       server URL belongs to. An unresolved recorded MariaDB link is
+     *       retained until the user explicitly changes the selection;</li>
      *   <li><b>SQLite</b> (file-based): nothing is recorded — the assignment
      *       is derived from the {@code DB.Url} convention path; the auto
      *       start/stop flags are N/A and cleared (embedded engine);</li>
@@ -2174,7 +2204,9 @@ public class NodeConfigurationPanel extends JPanel {
         boolean autoStop = autoStopDbCheck != null && autoStopDbCheck.isSelected();
 
         ProfileConfig profileConfig = new ProfileConfig();
-        String db = (sqlite || !jdbc.isLinkedMode()) ? null : jdbc.getLink();
+        String unresolved = jdbc == null ? "" : jdbc.getUnresolvedRecordedLink();
+        String db = !unresolved.isEmpty() ? unresolved
+                : (sqlite || !jdbc.isLinkedMode()) ? null : jdbc.getLink();
         profileConfig.setDatabaseProfileLink(profileName, db);
         if (sqlite) {
             profileConfig.setDatabaseAutoStart(profileName, null);
@@ -2314,7 +2346,7 @@ public class NodeConfigurationPanel extends JPanel {
 
             JdbcConfigurationPanel jdbcEditor = jdbcPanel();
             if (jdbcEditor != null && jdbcEditor.getValidationError() != null) {
-                JOptionPane.showMessageDialog(this, jdbcEditor.getValidationError(), "Invalid Database File",
+                JOptionPane.showMessageDialog(this, jdbcEditor.getValidationError(), "Invalid Database Configuration",
                         JOptionPane.ERROR_MESSAGE);
                 return false;
             }
@@ -2489,6 +2521,9 @@ public class NodeConfigurationPanel extends JPanel {
         if (doSaveCurrentProfile()) {
             JOptionPane.showMessageDialog(this, "Profile '" + name + "' saved successfully.",
                     "Success", JOptionPane.INFORMATION_MESSAGE);
+            // A saved edit is a refresh trigger (plan §C): the saved
+            // configuration may now own a port the user is about to compare.
+            refreshConfiguredPortPresentation();
         }
     }
 
@@ -3816,7 +3851,7 @@ public class NodeConfigurationPanel extends JPanel {
             inputComponent = comboBox;
             if (!comboBox.isEditable()) {
                 // the state-aware factory already wired the renderer of the editable case
-                comboBox.setRenderer(stateAwareItemRenderer(prop,
+                comboBox.setRenderer(stateAwareItemRenderer(prop, comboBox,
                         () -> (String) comboBox.getSelectedItem()));
             }
             comboBox.addActionListener(e -> {
@@ -4018,6 +4053,16 @@ public class NodeConfigurationPanel extends JPanel {
                 });
             }
         }
+
+        // Re-derive the configured-port presentation (plan §C) from the cached
+        // snapshot on every edit: the current value may have changed (strike
+        // must follow it), and on a VALID port the owner tooltip must be
+        // restored — the validation logic above clears it. An invalid value is
+        // never struck (parsePort fails), so the validation message always wins.
+        if (PORT_PRESENTATION_FLAG.isEnabled() && configuredPortsSnapshot != null
+                && validationLabel != null) {
+            applyPortPropertyPresentation(configuredPortsSnapshot, loadedProfileName, prop);
+        }
     }
 
     private static String portLabel(Prop<?> prop) {
@@ -4039,6 +4084,108 @@ public class NodeConfigurationPanel extends JPanel {
             updatePortValidation(prop);
             updateColor(input, key, getSafeDefault(prop));
             updateDirtyStatus();
+        }
+    }
+
+    // ── Configured-port presentation (follow-up plan §C; flag: PortConflictFeature) ──
+    //
+    // A port configured by ANOTHER profile is struck through in the editable
+    // field and in the popup candidates, with a tooltip naming the owning
+    // profiles. Presentation only: validation, reservation and start-time
+    // enforcement are untouched, and the port-validation message always wins
+    // over the owner tooltip when the current value is invalid.
+
+    /** The three listener port rows the configured-port presentation decorates. */
+    private static final List<Prop<Integer>> PORT_PRESENTATION_PROPS = List.of(
+            Props.API_PORT, Props.P2P_PORT, Props.API_WEBSOCKET_PORT);
+
+    /** The code-level flag (plan §6.1): default enabled, presentation-only. */
+    private static final PortConflictFeature PORT_PRESENTATION_FLAG = new PortConflictFeature();
+
+    /**
+     * The latest delivered snapshot (EDT-only access); kept so that per-edit
+     * revalidation can re-derive the decoration from the cached owners without
+     * touching the disk.
+     */
+    private ConfiguredPorts.Snapshot configuredPortsSnapshot;
+
+    /**
+     * Refreshes the configured-port presentation for this panel's port rows:
+     * loads the production snapshot off the EDT (stale results discarded) and
+     * applies the decoration. With the flag off this clears any previous
+     * decoration instead, so a disabled flag behaves exactly as before.
+     */
+    private void refreshConfiguredPortPresentation() {
+        if (!PORT_PRESENTATION_FLAG.isEnabled()) {
+            clearConfiguredPortPresentation();
+            return;
+        }
+        String currentProfile = loadedProfileName;
+        ConfiguredPorts.refreshAsync(snapshot -> {
+            this.configuredPortsSnapshot = snapshot;
+            applyConfiguredPortPresentation(snapshot, currentProfile);
+        });
+    }
+
+    private void applyConfiguredPortPresentation(ConfiguredPorts.Snapshot snapshot,
+            String currentProfile) {
+        for (Prop<?> prop : PORT_PRESENTATION_PROPS) {
+            applyPortPropertyPresentation(snapshot, currentProfile, prop);
+        }
+    }
+
+    /**
+     * Applies (or clears) the decoration on ONE port row: the editor text is
+     * struck through only while its current value is a valid port configured
+     * by another profile, the popup candidates are decorated per item, and the
+     * port-validation message always wins over the owner tooltip.
+     */
+    private void applyPortPropertyPresentation(ConfiguredPorts.Snapshot snapshot,
+            String currentProfile, Prop<?> prop) {
+        JComponent input = propertyComponents.get(prop.getName());
+        if (!(input instanceof JComboBox<?> comboBox) || !comboBox.isEditable()
+                || comboBox.getEditor() == null
+                || !(comboBox.getEditor().getEditorComponent() instanceof JComponent editor)) {
+            return;
+        }
+        Supplier<String> supplier = valueSuppliers.get(prop.getName());
+        String text = supplier == null ? "" : supplier.get();
+        String validationError = ConfigurationUtils.portValidationError(portLabel(prop), text);
+        Integer port = PortPresentation.parsePort(text);
+        List<ConfiguredPorts.Owner> owners = port == null
+                ? List.of()
+                : snapshot.ownersOf(port, currentProfile);
+        boolean struck = port != null && !owners.isEmpty() && validationError == null;
+        if (struck) {
+            PortPresentation.decorate(editor, true,
+                    PortPresentation.tooltip(owners, snapshot.isIncomplete()));
+        } else if (PortPresentation.isDecorated(editor)) {
+            PortPresentation.decorate(editor, false, null);
+            if (validationError != null) {
+                // The clear restored the pre-decoration tooltip: the current
+                // validation message must be the one that stays visible.
+                editor.setToolTipText(validationError);
+            }
+        }
+        PortPresentation.decoratePopup(comboBox,
+                p -> snapshot.ownersOf(p, currentProfile),
+                snapshot.isIncomplete());
+    }
+
+    private void clearConfiguredPortPresentation() {
+        this.configuredPortsSnapshot = null;
+        for (Prop<?> prop : PORT_PRESENTATION_PROPS) {
+            JComponent input = propertyComponents.get(prop.getName());
+            if (!(input instanceof JComboBox<?> comboBox)) {
+                continue;
+            }
+            if (comboBox.getEditor() != null
+                    && comboBox.getEditor().getEditorComponent() instanceof JComponent editor) {
+                if (PortPresentation.isDecorated(editor)) {
+                    PortPresentation.decorate(editor, false, null);
+                }
+            }
+            PortPresentation.decoratePopup(comboBox, null, false);
         }
     }
 
@@ -4080,7 +4227,7 @@ public class NodeConfigurationPanel extends JPanel {
         } finally {
             isProgrammaticChange = prevFlag;
         }
-        comboBox.setRenderer(stateAwareItemRenderer(prop, () -> propertyComboText(prop, comboBox)));
+        comboBox.setRenderer(stateAwareItemRenderer(prop, comboBox, () -> propertyComboText(prop, comboBox)));
         // The editor text IS the value — track its changes exactly like the old
         // plain text fields did. The L&F alone is not reliable for this: the
         // Metal editor's text field is NOT the editor component, so Swing does
@@ -4400,7 +4547,8 @@ public class NodeConfigurationPanel extends JPanel {
      */
     private static final JList<?> RENDERER_FALLBACK_LIST = new JList<>(new String[0]);
 
-    private DefaultListCellRenderer stateAwareItemRenderer(Prop<?> prop, Supplier<String> currentValue) {
+    private DefaultListCellRenderer stateAwareItemRenderer(Prop<?> prop, JComboBox<?> combo,
+            Supplier<String> currentValue) {
         return new DefaultListCellRenderer() {
             @Override
             public Component getListCellRendererComponent(JList<?> list, Object value, int index,
@@ -4445,7 +4593,8 @@ public class NodeConfigurationPanel extends JPanel {
                     sessionInit.capture(loadedProfileName, prop.getName(), saved);
                     ValueStatus status = presentationStatus(propertyItemStatus(
                             prop, (String) value, currentValue.get(), saved, applied));
-                    c.setForeground(status.color());
+                    c.setForeground(ConfigurationUtils.selectedComboColor(
+                            combo, value, status.color(), status != ValueStatus.UNSAVED));
                     // The per-entry font style cue (the appearance profile
                     // combo's rule): BOLD for the initialized value,
                     // ITALIC for the built-in default — derived per row so no
@@ -5640,33 +5789,30 @@ public class NodeConfigurationPanel extends JPanel {
     }
 
     private void showColorLegendHelp() {
+        List<HelpDialog.LegendItem> legend = new ArrayList<>();
         if (wizardMode) {
-            HelpDialog.showValues(this,
-                    "Choose which row states to show. Values are compared against the accepted virtual profile.",
-                    List.of(
-                            new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
-                                    "Differs from the accepted virtual profile. The row label has a trailing <b>*</b>."),
-                            new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
-                                    "Matches the accepted virtual profile.")));
-            return;
+            legend.add(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                    "Differs from the accepted virtual profile. The row label has a trailing <b>*</b>."));
+            legend.add(new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                    "Matches the accepted virtual profile."));
+        } else {
+            legend.add(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                    "Differs from the saved profile and applied baseline. The row label has a trailing <b>*</b>."));
+            legend.add(new HelpDialog.LegendItem(GuiColors.getUnsavedApplied(), "Unsaved Applied",
+                    "Matches the applied baseline but differs from the saved profile."));
+            legend.add(new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                    "Matches the saved profile but is not yet applied."));
+            legend.add(new HelpDialog.LegendItem(GuiColors.getApplied(), "Saved Applied",
+                    "Matches the saved profile and applied baseline."));
+        }
+        if (ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR) {
+            legend.add(new HelpDialog.LegendItem(GuiColors.getSelected(), "Selected",
+                    "Blue marks the selected unsaved value in supported dropdowns."));
         }
         HelpDialog.showValues(this,
-                "Choose which row states to show. Each value is compared against the "
-                        + "profile file and the baseline this node runs with.",
-                List.of(
-                        new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
-                                "Differs from both the profile file and the applied baseline. "
-                                        + "The row label has a trailing <b>*</b>."),
-                        new HelpDialog.LegendItem(GuiColors.getUnsavedApplied(), "Unsaved Applied",
-                                "These values differ from the profile file but match exactly the applied baseline — "
-                                        + "the running node already uses them, they are only missing from the saved file."),
-                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
-                                "These values are saved in the currently loaded profile on disk, but they differ "
-                                        + "from the applied baseline — saved, but not yet applied "
-                                        + "(a restart or apply is needed to take effect)."),
-                        new HelpDialog.LegendItem(GuiColors.getApplied(), "Saved Applied",
-                                "These values are saved in the profile file AND match exactly the applied baseline — "
-                                        + "this node already runs with them.")));
+                wizardMode ? "Choose which row states to show. Values are compared against the accepted virtual profile."
+                        : "Choose which row states to show. Values are compared against the saved profile and applied baseline.",
+                legend);
     }
 
     private void showHelp(Prop<?> prop, String labelText) {

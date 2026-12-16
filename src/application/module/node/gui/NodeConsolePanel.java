@@ -914,7 +914,6 @@ public class NodeConsolePanel extends JPanel {
                 .withShowModuleFilter(false)   // Single-profile node console: module filter not useful
                 .withShowCommandInput(false)  // Command input is managed via hamburger menu toggle
                 .withCommandPosition(ConsoleInputPosition.BOTTOM)
-                .withDefaultCommandPrefix("node." + profileName + " ")
                 .withAnimateCommandInput(true)
                 .withCommandInputVisible(false)
                 .withEnableCommandToggle(true)
@@ -2686,7 +2685,7 @@ public class NodeConsolePanel extends JPanel {
      * <p>
      * This console's profile is the implicit default target, so a bare command (e.g.
      * {@code ".pause"}) still lands on the right node; an explicit
-     * {@code -node.<profile>} prefix (the prefilled default) can address any node.
+     * {@code -node.<profile>} prefix can address any node.
      * Targeting happens against the {@code NodeModule} registry — there is no
      * global "active node" fallback and no silent no-op on unknown targets.
      * </p>
