@@ -8,15 +8,22 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import application.module.database.api.PostgresApiModels;
+import application.module.database.api.PostgresWindowsReleases;
 import application.module.database.api.PostgresApiModels.MainVersionInfo;
 import application.module.database.api.PostgresApiModels.SubVersionInfo;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.database.gui.DatabaseConfigurationPanel.PropertyRow;
+import application.module.database.profile.DatabaseProvisioningException;
 import application.module.database.profile.PostgresProfile;
+import application.module.database.profile.PostgresSqlIdentifiers;
+import application.module.database.profile.PostgresProvisioningService;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.database.utils.DatabaseConfigurationUtils.ProgressListener;
+import application.module.database.utils.DatabaseConfigException;
+import application.module.database.utils.DatabaseReleaseConfig;
 import application.module.node.Signum;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.CustomDrawingComponent;
 import application.utils.gui.CustomDrawings;
 import application.utils.gui.GuiColors;
@@ -26,6 +33,7 @@ import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
+import application.utils.gui.SearchMatchPanel;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
@@ -72,6 +80,11 @@ import application.module.node.NodeModule;
  */
 public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEnginePanel {
     private static final Logger logger = LoggerFactory.getLogger(PostgreSQLConfigurationPanel.class);
+    /**
+     * Fallback version-listing endpoint, used only when {@code database/settings.json}
+     * does not configure one for the {@code postgresql} section. The single source
+     * of truth is the config (see {@link #resolveVersionListingEndpoint()}).
+     */
     private static final String GITHUB_RELEASES_API = "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100";
 
     private Runnable restartAction;
@@ -117,6 +130,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private JComboBox<String> patchVersionCombo;
     /** Cached version list from GitHub releases API */
     private List<MainVersionInfo> allMainVersions;
+    private List<PostgresWindowsReleases.Release> windowsReleases = List.of();
+    private boolean windowsVendorSource;
+    private int versionRequestGeneration;
     private String currentOsName;
     private String currentOsArch;
     private JLabel step1StatusIcon, step2StatusIcon, step3StatusIcon, step2HeaderLabel, step3HeaderLabel;
@@ -135,13 +151,18 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     // Permission Constants
     private static final String[] TYPICAL_HOSTS = { "localhost", "%", "127.0.0.1", "::1" };
     private static final String ALL_PERMISSIONS_KEYWORD = "ALL";
-    private static final String[] GRANULAR_PERMISSIONS = {
-            "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "CREATE", "CONNECT",
-            "TEMPORARY", "EXECUTE", "USAGE"
-    };
+    private static final String[] GRANULAR_PERMISSIONS = { "CONNECT", "CREATE", "TEMPORARY" };
     private final Map<String, List<JCheckBox>> permissionCheckboxMaps = new HashMap<>();
     private JPanel tempGrantsContainer;
     private final List<PostgresProfile.UserGrant> tempGrantsForNewUser = new ArrayList<>();
+    private boolean downloadOnly;
+    private boolean profileView;
+    private JLabel selectedVersionLabel;
+    private Runnable stateChangeCallback;
+    private Runnable dirtyStatusCallback;
+    private JPanel profileInstanceSection, profileDatabaseSection, profileUsersSection;
+    private JPanel step4ContentPanel;
+    private JCheckBox showUnsavedValues, showSavedValues;
 
     @Override
     public String getEngineName() {
@@ -183,6 +204,12 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             if (!currentVal.equals(savedVal))
                 return true;
         }
+        for (String key : List.of("adminUsername", "adminPassword")) {
+            Supplier<String> supplier = valueSuppliers.get(key);
+            if (supplier != null && !supplier.get().equals(getProfileValue(key))) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -222,6 +249,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
     @Override
     public void setOnDirtyStatusChanged(Runnable l) {
+        dirtyStatusCallback = l;
     }
 
     @Override
@@ -288,8 +316,14 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     }
 
     public PostgreSQLConfigurationPanel() {
+        this(null, false, false);
+    }
+
+    private PostgreSQLConfigurationPanel(String profileName, boolean downloadOnly, boolean profileView) {
         super(new BorderLayout());
 
+        this.downloadOnly = downloadOnly;
+        this.profileView = profileView;
         this.confFolder = Signum.CONF_FOLDER;
 
         this.currentOsName = DatabaseConfigurationUtils.getOsName();
@@ -298,6 +332,16 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         JsonObject settingsJson = DatabaseConfigurationUtils.loadGlobalSettings();
         this.globalSettings = GSON.fromJson(settingsJson, GlobalSettings.class);
         DatabaseConfigurationUtils.ensureDirectoryStructure();
+
+        if (downloadOnly) {
+            if (profileName == null || !DatabaseConfigurationUtils.isValidProfileName(profileName)) {
+                throw new IllegalArgumentException("Invalid PostgreSQL profile name: " + profileName);
+            }
+            this.currentProfile = readProfile(profileName);
+            this.loadedProfileName = profileName;
+            initDownloadContent();
+            return;
+        }
 
         String lastProfile = ConfigurationUtils
                 .loadAppliedProfile(ConfigurationUtils.getProfileMetadataPath(confFolder, Signum.DATABASE_SUBFOLDER));
@@ -320,7 +364,139 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         initUI();
         this.isInitialized = true;
-        loadProfileInternal(lastProfileName);
+        if (profileView) {
+            bindProfile(readProfile(profileName));
+        } else {
+            loadProfileInternal(lastProfileName);
+        }
+    }
+
+    /** Creates the profile-bound installer used by the profile wizard. */
+    public static PostgreSQLConfigurationPanel downloadContent(String profileName) {
+        return new PostgreSQLConfigurationPanel(profileName, true, false);
+    }
+
+    static PostgreSQLConfigurationPanel forProfile(String profileName) {
+        return new PostgreSQLConfigurationPanel(profileName, false, true);
+    }
+
+    static PostgresProfile readProfile(String profileName) {
+        Path metadata = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
+                .resolve(DatabaseEngine.POSTGRESQL.toString()).resolve(profileName).resolve("profile.json");
+        try {
+            if (Files.exists(metadata)) {
+                try (var reader = Files.newBufferedReader(metadata)) {
+                    return new PostgresProfile(profileName, JsonParser.parseReader(reader).getAsJsonObject());
+                }
+            }
+            return new PostgresProfile(profileName);
+        } catch (IOException | RuntimeException ex) {
+            throw new IllegalStateException("Cannot load PostgreSQL profile " + profileName, ex);
+        }
+    }
+
+    PostgresProfile profile() {
+        return currentProfile;
+    }
+
+    void bindProfile(PostgresProfile profile) {
+        this.currentProfile = java.util.Objects.requireNonNull(profile, "profile");
+        this.loadedProfileName = profile.getProfileName();
+        this.activeProfileName = loadedProfileName;
+        updateUIFromData();
+    }
+
+    private void initDownloadContent() {
+        setOpaque(false);
+        JPanel content = new JPanel(new MigLayout("fillx, insets 0, gap 0 5, wrap", "[grow]", ""));
+        content.setOpaque(false);
+        JLabel heading = new JLabel("Select PostgreSQL version");
+        heading.setName("engine.versionSelectionLabel");
+        content.add(heading, "growx, gaptop 5");
+        JPanel versions = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        versions.setOpaque(false);
+        versions.setName("engine.versionSelection");
+        majorVersionCombo = new JComboBox<>();
+        minorVersionCombo = new JComboBox<>();
+        patchVersionCombo = new JComboBox<>();
+        for (JComboBox<String> combo : List.of(majorVersionCombo, minorVersionCombo, patchVersionCombo)) {
+            combo.setPrototypeDisplayValue("0000");
+            ConfigurationUtils.fixComponentSize(combo);
+        }
+        majorVersionCombo.addActionListener(e -> { updateMinorVersions(); updateDownloadSelection(); });
+        minorVersionCombo.addActionListener(e -> { updatePatchVersions(); updateDownloadSelection(); });
+        patchVersionCombo.addActionListener(e -> updateDownloadSelection());
+        versions.add(majorVersionCombo);
+        versions.add(new JLabel(" . "));
+        versions.add(minorVersionCombo);
+        versions.add(new JLabel(" . "));
+        versions.add(patchVersionCombo);
+        content.add(versions, "growx");
+        selectedVersionLabel = new JLabel();
+        selectedVersionLabel.setName("engine.selectedVersion");
+        content.add(selectedVersionLabel);
+        installedVersionLabel = new JLabel();
+        installedVersionLabel.setForeground(GuiColors.getFaintText());
+        step1StatusIcon = new JLabel();
+        JPanel status = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        status.setOpaque(false);
+        status.add(installedVersionLabel);
+        status.add(step1StatusIcon);
+        content.add(status);
+        downloadStatusLabel = new JLabel();
+        content.add(downloadStatusLabel);
+        pathLabel = new JLabel("Profile Directory: " + getProfilePath(loadedProfileName).toAbsolutePath());
+        pathLabel.setForeground(GuiColors.getFaintText());
+        consoleTextPane = new JTextPane();
+        add(content, BorderLayout.NORTH);
+        add(pathLabel, BorderLayout.SOUTH);
+        updateUIFromData();
+        updateDownloadSelection();
+        updateMajorVersions();
+    }
+
+    public void setStateChangeCallback(Runnable callback) {
+        stateChangeCallback = callback;
+    }
+
+    private void notifyDownloadStateChanged() {
+        if (stateChangeCallback != null) {
+            stateChangeCallback.run();
+        }
+    }
+
+    public boolean isEngineInstalledForProfile() {
+        return currentProfile != null && currentProfile.isStep1Completed()
+                && currentProfile.getInitExecutablePath() != null
+                && Files.isRegularFile(currentProfile.getInitExecutablePath());
+    }
+
+    public boolean isDownloadReady() {
+        return majorVersionCombo.getSelectedItem() != null && minorVersionCombo.getSelectedItem() != null
+                && patchVersionCombo.getSelectedItem() != null;
+    }
+
+    public void triggerDownload() {
+        if (isDownloadReady()) {
+            downloadAndInstall();
+        }
+    }
+
+    private void updateDownloadSelection() {
+        if (selectedVersionLabel == null) {
+            return;
+        }
+        if (!isDownloadReady()) {
+            selectedVersionLabel.setText("Select a version.");
+        } else if (windowsVendorSource) {
+            selectedVersionLabel.setText("Selected version: " + majorVersionCombo.getSelectedItem() + "."
+                    + minorVersionCombo.getSelectedItem() + " (installer revision "
+                    + patchVersionCombo.getSelectedItem() + ")");
+        } else {
+            selectedVersionLabel.setText("Selected version: " + majorVersionCombo.getSelectedItem() + "."
+                    + minorVersionCombo.getSelectedItem() + "." + patchVersionCombo.getSelectedItem());
+        }
+        notifyDownloadStateChanged();
     }
 
     private void initUI() {
@@ -572,32 +748,57 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         JPanel northPanel = new JPanel(new BorderLayout());
         northPanel.add(northTopPanel, BorderLayout.NORTH);
         northPanel.add(searchPanel, BorderLayout.SOUTH);
-        body.add(northPanel, BorderLayout.NORTH);
+        body.add(profileView ? createProfileSearch() : northPanel, BorderLayout.NORTH);
 
         // --- Settings Panel ---
         allPropertyRows.clear();
         JPanel dbSettingsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 10", "[][grow]", ""));
 
         // Step 1: Download
-        addSectionHeader(dbSettingsPanel, "Step 1: Download and Install Database Engine", step1StatusIcon, true);
+        if (!profileView) {
+            addSectionHeader(dbSettingsPanel, "Step 1: Download and Install Database Engine", step1StatusIcon, true);
+        }
         JPanel step1ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5", "[][grow]", ""));
         step1ContentPanel.setOpaque(false);
         populateStep1Content(step1ContentPanel);
-        dbSettingsPanel.add(step1ContentPanel, "span, growx, wrap");
+        if (profileView) {
+            dbSettingsPanel.add(profileSection("Engine & Installation", step1ContentPanel), "span, growx, wrap");
+        } else {
+            dbSettingsPanel.add(step1ContentPanel, "span, growx, wrap");
+        }
 
         // Step 2: Initialize
-        addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
-        step2ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5",
+        if (!profileView) {
+            addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
+        }
+        step2ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5, hidemode 3",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         step2ContentPanel.setOpaque(false);
-        dbSettingsPanel.add(step2ContentPanel, "span, growx, wrap, hidemode 3");
+        if (profileView) {
+            profileInstanceSection = profileSection("Instance", step2ContentPanel);
+            dbSettingsPanel.add(profileInstanceSection, "span, growx, wrap");
+        } else {
+            dbSettingsPanel.add(step2ContentPanel, "span, growx, wrap, hidemode 3");
+        }
 
         // Step 3: Users/DBs
-        addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
-        step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5",
+        if (!profileView) {
+            addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
+        }
+        step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5, hidemode 3",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         step3ContentPanel.setOpaque(false);
-        dbSettingsPanel.add(step3ContentPanel, "span, growx, wrap, hidemode 3");
+        if (profileView) {
+            profileDatabaseSection = profileSection("Databases", step3ContentPanel);
+            dbSettingsPanel.add(profileDatabaseSection, "span, growx, wrap");
+            step4ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5, hidemode 3",
+                    ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
+            step4ContentPanel.setOpaque(false);
+            profileUsersSection = profileSection("Users & Grants", step4ContentPanel);
+            dbSettingsPanel.add(profileUsersSection, "span, growx, wrap");
+        } else {
+            dbSettingsPanel.add(step3ContentPanel, "span, growx, wrap, hidemode 3");
+        }
 
         // --- Content Container (CardLayout) ---
         contentCardLayout = new CardLayout();
@@ -616,11 +817,68 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         bottom.setBorder(new EmptyBorder(5, 10, 5, 5));
         bottom.add(ConfigurationUtils.createLegendPanel(this), BorderLayout.NORTH);
         bottom.add(pathLabel, BorderLayout.CENTER);
-        body.add(bottom, BorderLayout.SOUTH);
+        if (profileView) {
+            step1ContentPanel.add(pathLabel, "span, growx, wrap");
+        } else {
+            body.add(bottom, BorderLayout.SOUTH);
+        }
 
         add(body, BorderLayout.CENTER);
 
         refreshProfileList();
+    }
+
+    private JPanel profileSection(String title, JPanel content) {
+        JPanel section = new JPanel(new BorderLayout());
+        section.setOpaque(false);
+        section.setName("configuration." + title);
+        section.setBorder(BorderFactory.createTitledBorder(title));
+        section.add(content, BorderLayout.CENTER);
+        return section;
+    }
+
+    private JComponent createProfileSearch() {
+        SearchMatchPanel search = new SearchMatchPanel("Search configuration property names.");
+        search.setSearchTextListener(text -> {
+            if (isInitialized) {
+                filterProperties(text);
+            }
+        });
+        CheckboxGroupPanel filter = new CheckboxGroupPanel("Show values");
+        showUnsavedValues = filter.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
+        showSavedValues = filter.addCheckbox("Saved", GuiColors.getSaved(), true);
+        filter.setChangeListener(button -> applyProfileValueFilter());
+        HelpButton help = new HelpButton();
+        help.setToolTipText("Show values information");
+        help.addActionListener(e -> HelpDialog.showValues(help, "Choose which configuration values to show.",
+                List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved", "The value has pending changes."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved", "The value matches its saved state."))));
+        filter.add(help);
+        JPanel row = ConfigurationUtils.compactSearchFilterRow(filter, search);
+        JScrollPane scroll = new ResponsiveToolbarScrollPane(row, new Insets(0, 0, 0, 5), false);
+        scroll.setBorder(new EmptyBorder(4, 0, 4, 0));
+        return scroll;
+    }
+
+    private void applyProfileValueFilter() {
+        if (!profileView || showUnsavedValues == null || currentProfile == null) {
+            return;
+        }
+        for (PropertyRow row : allPropertyRows) {
+            if (row.propertyKey == null || row.input == null) {
+                continue;
+            }
+            Supplier<String> supplier = valueSuppliers.get(row.propertyKey);
+            boolean unsaved = supplier != null && !supplier.get().equals(getProfileValue(row.propertyKey));
+            boolean visible = unsaved ? showUnsavedValues.isSelected() : showSavedValues.isSelected();
+            row.label.setVisible(visible);
+            row.input.setVisible(visible);
+            if (row.help != null) {
+                row.help.setVisible(visible);
+            }
+        }
+        revalidate();
+        repaint();
     }
 
     private void populateStep1Content(JPanel panel) {
@@ -671,6 +929,16 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     public void updateUIFromData() {
         if (currentProfile == null)
             return;
+        if (downloadOnly) {
+            boolean installed = isEngineInstalledForProfile();
+            installedVersionLabel.setText(installed
+                    ? "Installed PostgreSQL version: " + currentProfile.getInstalledVersion()
+                    : "No PostgreSQL version installed for this profile.");
+            installedVersionLabel.setForeground(installed ? GuiColors.getSaved() : GuiColors.getFaintText());
+            setStepStatus(step1StatusIcon, installed);
+            notifyDownloadStateChanged();
+            return;
+        }
         refreshStep2();
         refreshStep3();
 
@@ -704,14 +972,29 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         if (step2HeaderLabel != null)
             step2HeaderLabel.setVisible(s1);
-        if (step2ContentPanel != null)
+        if (step2ContentPanel != null && !profileView)
             step2ContentPanel.setVisible(s1);
         if (step3HeaderLabel != null)
             step3HeaderLabel.setVisible(s2);
-        if (step3ContentPanel != null)
+        if (step3ContentPanel != null && !profileView)
             step3ContentPanel.setVisible(s2);
 
+        if (profileView) {
+            setSectionEnabled(profileInstanceSection, s1);
+            setSectionEnabled(profileDatabaseSection, s2);
+            setSectionEnabled(profileUsersSection, s2);
+            applyProfileValueFilter();
+        }
         updateProfileButtonStates();
+    }
+
+    private static void setSectionEnabled(Component component, boolean enabled) {
+        component.setEnabled(enabled);
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                setSectionEnabled(child, enabled);
+            }
+        }
     }
 
     private String getProfileValue(String key) {
@@ -736,19 +1019,28 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         for (String key : currentProfile.getVisibleProperties()) {
             addProperty(step2ContentPanel, key, key);
         }
+        if (!currentProfile.isStep2Completed()) {
+            addProperty(step2ContentPanel, "adminUsername", "Admin Username");
+            addPasswordProperty(step2ContentPanel, "adminPassword", "Admin Password");
+        }
         addQuickAddSection(step2ContentPanel);
 
         JPanel actions = new JPanel(new MigLayout("insets 0, gap 5"));
         actions.setOpaque(false);
         initializeDatabaseBtn = new JButton("Initialize Database");
         initializeDatabaseBtn.addActionListener(e -> initializeDB());
+        if (profileView) {
+            initializeDatabaseBtn.setVisible(!currentProfile.isStep2Completed());
+        }
         actions.add(initializeDatabaseBtn);
 
         updateConfigFileBtn = new JButton("Save all to postgresql.conf"); // Renamed as per request
         updateConfigFileBtn.addActionListener(e -> updateConfigFile());
+        updateConfigFileBtn.setVisible(currentProfile.isStep2Completed());
         actions.add(updateConfigFileBtn);
 
         openConfigFileBtn = new JButton("Open config");
+        openConfigFileBtn.setVisible(currentProfile.isStep2Completed());
         openConfigFileBtn.addActionListener(e -> {
             try {
                 Desktop.getDesktop().open(new File(currentProfile.getConfigFilePath()));
@@ -766,11 +1058,19 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         if (step3ContentPanel == null || currentProfile == null)
             return;
         step3ContentPanel.removeAll();
+        JPanel userContent = profileView ? step4ContentPanel : step3ContentPanel;
+        if (profileView) {
+            userContent.removeAll();
+        }
+        allPropertyRows.removeIf(row -> row.originalParent == step3ContentPanel
+                || row.originalParent == step4ContentPanel);
 
         // Admin section
-        addSectionHeader(step3ContentPanel, "Admin Credentials", null, false);
-        addProperty(step3ContentPanel, "adminUsername", "Admin Username");
-        addPasswordProperty(step3ContentPanel, "adminPassword", "Admin Password");
+        if (currentProfile.isStep2Completed()) {
+            addSectionHeader(userContent, "Admin Credentials", null, false);
+            addProperty(userContent, "adminUsername", "Admin Username");
+            addPasswordProperty(userContent, "adminPassword", "Admin Password");
+        }
 
         // DB list
         addSectionHeader(step3ContentPanel, "Created Databases", null, false);
@@ -788,8 +1088,12 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             String name = dbNameF.getText().trim();
             if (!name.isEmpty()) {
                 try {
-                    currentProfile.addCreatedDatabase(name, "", "");
+                    currentProfile.addCreatedDatabase(
+                            PostgresSqlIdentifiers.requireDatabaseName(name), "", "");
                     updateUIFromData();
+                } catch (IllegalArgumentException ex) {
+                    JOptionPane.showMessageDialog(this, ex.getMessage(), "Invalid database name",
+                            JOptionPane.WARNING_MESSAGE);
                 } catch (Exception ex) {
                     logger.error("Add DB fail", ex);
                 }
@@ -801,14 +1105,14 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         step3ContentPanel.add(addDbPanel, "span, growx, wrap");
 
         // Users list
-        addSectionHeader(step3ContentPanel, "Database Users", null, false);
+        addSectionHeader(userContent, "Database Users", null, false);
         userListPanel = new JPanel(new MigLayout("fillx, insets 0, gap 5"));
         userListPanel.setOpaque(false);
         updateUserListUI();
-        step3ContentPanel.add(userListPanel, "span, growx, wrap");
+        userContent.add(userListPanel, "span, growx, wrap");
 
         // Add User section
-        addSectionHeader(step3ContentPanel, "Add New User", null, false);
+        addSectionHeader(userContent, "Add New User", null, false);
         JPanel addUserPanel = new JPanel(new MigLayout("insets 0, gap 5, fillx",
                 "[pref!]" + GuiConstants.KEY_VALUE_GAP + "[grow][pref!]"
                         + GuiConstants.KEY_VALUE_GAP + "[grow]", ""));
@@ -837,26 +1141,33 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             String host = newH.getSelectedItem().toString();
             if (!name.isEmpty()) {
                 try {
-                    currentProfile.addCreatedUser(name, pass, host, new ArrayList<>(tempGrantsForNewUser));
+                    String user = PostgresSqlIdentifiers.requireUserName(name);
+                    String h = PostgresSqlIdentifiers.requireHost(host);
+                    currentProfile.addCreatedUser(user, pass, h, new ArrayList<>(tempGrantsForNewUser));
                     tempGrantsForNewUser.clear();
                     updateUIFromData();
                     newU.setText("");
                     newP.setText("");
+                } catch (IllegalArgumentException ex) {
+                    JOptionPane.showMessageDialog(this, ex.getMessage(), "Invalid user",
+                            JOptionPane.WARNING_MESSAGE);
                 } catch (Exception ex) {
                     logger.error("Add user fail", ex);
                 }
             }
         });
         addUserPanel.add(addUserBtn, "span, wrap, gaptop 5");
-        step3ContentPanel.add(addUserPanel, "span, growx, wrap");
+        userContent.add(addUserPanel, "span, growx, wrap");
         updateTempGrantsUI();
 
         JButton runSetupBtn = new JButton("Run Setup (Apply SQL)");
         runSetupBtn.addActionListener(e -> runSetup());
-        step3ContentPanel.add(runSetupBtn, "span, wrap, gaptop 10");
+        userContent.add(runSetupBtn, "span, wrap, gaptop 10");
 
         step3ContentPanel.revalidate();
         step3ContentPanel.repaint();
+        userContent.revalidate();
+        userContent.repaint();
     }
 
     private void updateDatabaseListUI() {
@@ -1078,7 +1389,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         row.input = field;
         panel.add(label, "align label");
         panel.add(field, "split 2, growx, height pref!");
-        panel.add(new HelpButton(), "wrap");
+        row.help = new HelpButton();
+        panel.add(row.help, "wrap");
         allPropertyRows.add(row);
     }
 
@@ -1092,6 +1404,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         ConfigurationUtils.styleInputComponent(pf);
         propertyComponents.put(key, pf);
         valueSuppliers.put(key, () -> new String(pf.getPassword()));
+        row.input = pf;
         panel.add(pf, "split 2, growx, height pref!, wrap");
         allPropertyRows.add(row);
     }
@@ -1169,6 +1482,10 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             row.label.setForeground(color);
             row.label.setText(unsaved ? row.labelText + " *" : row.labelText);
         }
+        if (dirtyStatusCallback != null) {
+            dirtyStatusCallback.run();
+        }
+        applyProfileValueFilter();
     }
 
     private void toggleConsole() {
@@ -1309,7 +1626,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         progressDialog.pack();
         progressDialog.setLocationRelativeTo(this);
 
-        if (!isConsoleExpanded)
+        if (!downloadOnly && !isConsoleExpanded)
             toggleConsole();
         appendLog("\n--- Renaming PostgreSQL profile: " + oldName + " -> " + newName + " ---");
 
@@ -1408,12 +1725,15 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             for (PropertyRow row : allPropertyRows) {
                 if (row.propertyKey != null
                         && (row.propertyKey.toLowerCase().contains(low) || row.labelText.toLowerCase().contains(low))) {
-                    if (row.label != null)
-                        searchResultsPanel.add(row.label, "align label");
-                    if (row.input != null)
-                        searchResultsPanel.add(row.input, "growx, height pref!");
-                    if (row.help != null)
-                        searchResultsPanel.add(row.help, "wrap");
+                    if (row.input instanceof JTextField source && !(source instanceof JPasswordField)) {
+                        JTextField result = new JTextField();
+                        result.setDocument(source.getDocument());
+                        result.setEditable(source.isEditable());
+                        result.setEnabled(source.isEnabled());
+                        ConfigurationUtils.styleInputComponent(result);
+                        searchResultsPanel.add(new JLabel(row.labelText), "align label");
+                        searchResultsPanel.add(result, "growx, wrap");
+                    }
                 }
             }
             contentCardLayout.show(contentContainer, "SEARCH");
@@ -1469,7 +1789,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private void executeDbControlWorker(String actionName, DbControlAction action, String successMsg) {
         if (currentProfile == null)
             return;
-        if (!isConsoleExpanded)
+        if (consoleChevron != null && !isConsoleExpanded)
             toggleConsole();
         appendLog("\n--- " + actionName + " PostgreSQL Operation ---");
 
@@ -1484,6 +1804,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
                 actionName + " PostgreSQL", Dialog.ModalityType.APPLICATION_MODAL);
+        progressDialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
         progressDialog.add(progressPanel);
         progressDialog.pack();
         progressDialog.setMinimumSize(new Dimension(450, progressDialog.getHeight()));
@@ -1512,6 +1833,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
                     JOptionPane.showMessageDialog(PostgreSQLConfigurationPanel.this, successMsg, "Success",
                             JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception e) {
+                    logger.error("{} PostgreSQL operation failed", actionName, e);
                     JOptionPane.showMessageDialog(PostgreSQLConfigurationPanel.this,
                             "Error: " + (e.getCause() != null ? e.getCause().getMessage() : e.getMessage()), "Error",
                             JOptionPane.ERROR_MESSAGE);
@@ -1522,35 +1844,125 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     }
 
     private void updateMajorVersions() {
+        final String versionListingUrl = resolveVersionListingEndpoint();
+        final boolean vendorSource = versionListingUrl.equals(GITHUB_RELEASES_API)
+                || versionListingUrl.equals(PostgresWindowsReleases.RELEASE_PAGE);
+        final int requestGeneration = ++versionRequestGeneration;
+        majorVersionCombo.removeAllItems();
+        windowsReleases = List.of();
+        notifyDownloadStateChanged();
         new SwingWorker<List<MainVersionInfo>, Void>() {
+            private List<PostgresWindowsReleases.Release> fetchedReleases = List.of();
+
             @Override
             protected List<MainVersionInfo> doInBackground() throws Exception {
-                URL url = new URL(GITHUB_RELEASES_API);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                if (vendorSource) {
+                    if (!"windows".equalsIgnoreCase(currentOsName) || !"x64".equalsIgnoreCase(currentOsArch)) {
+                        throw new IOException("Automatic PostgreSQL downloads are currently available for Windows x64 only.");
+                    }
+                    fetchedReleases = PostgresWindowsReleases.fetch();
+                    return vendorVersionModels(fetchedReleases);
+                }
+                HttpURLConnection conn = (HttpURLConnection) new URL(versionListingUrl).openConnection();
                 conn.setRequestProperty("User-Agent", "SignumConfigTool");
-                if (conn.getResponseCode() == 200) {
+                int status = conn.getResponseCode();
+                if (status == 200) {
                     String json = new String(conn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                     JsonArray releasesJson = JsonParser.parseString(json).getAsJsonArray();
                     return PostgresApiModels.parseReleases(releasesJson, currentOsName, currentOsArch);
                 }
-                return Collections.emptyList();
+
+                throw new IOException("Version listing returned HTTP " + status);
             }
 
             @Override
             protected void done() {
+                if (requestGeneration != versionRequestGeneration) {
+                    return;
+                }
                 try {
                     allMainVersions = get();
+                    windowsVendorSource = vendorSource;
+                    windowsReleases = fetchedReleases;
                     majorVersionCombo.removeAllItems();
                     allMainVersions.stream()
+                            .filter(v -> v.name != null && v.name.matches("\\d+"))
                             .sorted(Comparator
                                     .comparingInt((MainVersionInfo v) -> Integer.parseInt(v.name))
                                     .reversed())
                             .forEach(v -> majorVersionCombo.addItem(v.name));
+                    if (downloadOnly && !isDownloadReady()) {
+                        downloadStatusLabel.setText("No downloadable PostgreSQL versions are available.");
+                    } else {
+                        downloadStatusLabel.setText("");
+                    }
                 } catch (Exception e) {
                     logger.warn("Version fetch fail: {}", e.getMessage());
+                    Throwable reason = e.getCause() == null ? e : e.getCause();
+                    downloadStatusLabel.setText("Could not load PostgreSQL versions: " + reason.getMessage());
                 }
+                notifyDownloadStateChanged();
             }
         }.execute();
+    }
+
+    static List<MainVersionInfo> vendorVersionModels(List<PostgresWindowsReleases.Release> releases) {
+        Map<String, MainVersionInfo> majors = new LinkedHashMap<>();
+        for (PostgresWindowsReleases.Release release : releases) {
+            MainVersionInfo major = majors.computeIfAbsent(release.major(), key -> {
+                MainVersionInfo value = new MainVersionInfo();
+                value.name = key;
+                return value;
+            });
+            SubVersionInfo minor = major.subVersions.stream()
+                    .filter(value -> value.name.equals(release.minor())).findFirst().orElse(null);
+            if (minor == null) {
+                minor = new SubVersionInfo();
+                minor.name = release.minor();
+                major.subVersions.add(minor);
+            }
+            PostgresApiModels.DownloadEntry entry = new PostgresApiModels.DownloadEntry();
+            entry.file = release.version() + ".zip";
+            minor.downloads.add(entry);
+        }
+        return new ArrayList<>(majors.values());
+    }
+
+    /**
+     * Resolves the version-listing endpoint the panel fetches releases from.
+     * <p>
+     * The single source of truth is {@code database/settings.json} (the
+     * {@code postgresql} section's {@code versionInfoUrl}/{@code versionListUrl}),
+     * read through {@link DatabaseReleaseConfig}. When the configuration is absent
+     * or leaves the endpoint blank, the built-in GitHub releases API
+     * ({@link #GITHUB_RELEASES_API}) is the fallback default, so a fresh install
+     * still lists versions.
+     * </p>
+     *
+     * @return the version-listing endpoint (never null, never blank)
+     */
+    private String resolveVersionListingEndpoint() {
+        try {
+            return resolveVersionListingUrl(DatabaseReleaseConfig.load(DatabaseEngine.POSTGRESQL));
+        } catch (DatabaseConfigException ex) {
+            logger.warn("Falling back to the default PostgreSQL version-listing endpoint: {}",
+                    ex.getMessage());
+            return GITHUB_RELEASES_API;
+        }
+    }
+
+    /**
+     * Chooses the version-listing endpoint: the configured URL when present, the
+     * built-in default otherwise.
+     *
+     * @param config the release configuration (null: use the default)
+     * @return the endpoint to fetch (never null, never blank)
+     */
+    static String resolveVersionListingUrl(DatabaseReleaseConfig config) {
+        if (config != null && config.versionInfoUrl() != null && !config.versionInfoUrl().isBlank()) {
+            return config.versionInfoUrl();
+        }
+        return GITHUB_RELEASES_API;
     }
 
     private void updateMinorVersions() {
@@ -1598,22 +2010,205 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             return;
         String ver = String.format("%s.%s.%s", majorVersionCombo.getSelectedItem(), minorVersionCombo.getSelectedItem(),
                 patch);
-        String os = currentOsName.equalsIgnoreCase("windows") ? "windows" : "linux";
+        if (windowsVendorSource) {
+            PostgresWindowsReleases.Release release = windowsReleases.stream()
+                    .filter(candidate -> candidate.version().equals(ver)).findFirst().orElse(null);
+            if (release == null) {
+                JOptionPane.showMessageDialog(this, "The selected PostgreSQL release is no longer available.",
+                        "Download PostgreSQL", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            executeDbControlWorker("Downloading", l -> currentProfile.installWindowsRelease(release, l),
+                    "Installation successful.");
+            return;
+        }
+        // getOsName()/getOsArch() already return the platform tokens the
+        // configuration understands (windows/macos/linux, x64/arm64).
+        String os = currentOsName;
         String arch = currentOsArch.equalsIgnoreCase("x64") ? "amd64" : "arm64";
-        String url = String.format(
-                "https://github.com/zonkyio/embedded-postgres-binaries/releases/download/v%s/embedded-postgres-binaries-%s-%s-%s.zip",
-                ver, os, arch, ver);
+        String url;
+        try {
+            // The URL is resolved from database/settings.json (the user-editable
+            // patterns), never hard-coded here.
+            DatabaseReleaseConfig config = DatabaseReleaseConfig.load(
+                    DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL);
+            url = config.resolveDownloadUrl(ver, os, arch);
+        } catch (DatabaseConfigException ex) {
+            logger.error("Cannot resolve the PostgreSQL download URL: {}", ex.getMessage());
+            appendLog("Cannot resolve the download URL: " + ex.getMessage());
+            JOptionPane.showMessageDialog(this,
+                    "Cannot resolve the download URL:\n" + ex.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
 
-        executeDbControlWorker("Downloading", l -> currentProfile.install(url, ver, currentOsArch, l),
+        executeDbControlWorker("Downloading", l -> {
+            if (downloadOnly) {
+                Files.createDirectories(getProfilePath(loadedProfileName));
+            }
+            currentProfile.install(url, ver, currentOsArch, l);
+        },
                 "Installation successful.");
     }
 
     private void initializeDB() {
-        executeDbControlWorker("Initializing", currentProfile::initializeInstance, "Database instance initialized.");
+        Path dataPath = currentProfile.getDataPath();
+        if (dataPath != null && Files.exists(dataPath)) {
+            JOptionPane.showMessageDialog(this,
+                    "The PostgreSQL data directory already exists. Initialization was not started; "
+                            + "inspect the directory before proceeding.",
+                    "Initialize PostgreSQL", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        PostgresProfile target = currentProfile;
+        String oldUser = target.getAdminUsername();
+        String oldPassword = target.getAdminPassword();
+        Map<String, String> oldSettings = new LinkedHashMap<>(target.getConfiguration());
+        try {
+            stageInitializationInputs();
+        } catch (IllegalArgumentException | IllegalStateException | IOException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Initialize PostgreSQL", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        executeDbControlWorker("Initializing", listener -> {
+            try {
+                target.initializeInstance(listener);
+            } catch (IOException | InterruptedException | RuntimeException ex) {
+                if (ex instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                target.setAdminUsername(oldUser);
+                target.setAdminPassword(oldPassword);
+                target.getConfiguration().clear();
+                target.getConfiguration().putAll(oldSettings);
+                throw new IOException("Initialization failed. A data directory may have been created; "
+                        + "inspect it before retrying.", ex);
+            }
+        }, "Database instance initialized.");
+    }
+
+    void stageInitializationInputs() throws IOException {
+        Map<String, String> settings = new LinkedHashMap<>();
+        for (String key : currentProfile.getVisibleProperties()) {
+            Supplier<String> supplier = valueSuppliers.get(key);
+            if (supplier != null) {
+                settings.put(key, supplier.get());
+            }
+        }
+        currentProfile.configureInitialization(valueSuppliers.get("adminUsername").get(),
+                valueSuppliers.get("adminPassword").get(), settings);
     }
 
     private void runSetup() {
-        executeDbControlWorker("Setup", currentProfile::setupDatabase, "SQL setup complete.");
+        executeDbControlWorker("Setup", listener -> runProvisioning(listener), "SQL setup complete.");
+    }
+
+    /**
+     * Applies the profile's databases and users through the validated, idempotent
+     * {@link PostgresProvisioningService} (replacing the previous inline
+     * SQL-concatenation path). Every identifier is validated and
+     * escaped, a password never reaches logs or error messages, and a partial
+     * failure preserves the successful items while surfacing what did not apply.
+     *
+     * @param listener progress callback (may be null)
+     * @throws Exception when one or more items failed, so the caller shows the error
+     */
+    private void runProvisioning(DatabaseConfigurationUtils.ProgressListener listener) throws Exception {
+        PostgresProvisioningService service = PostgresProvisioningService.production(currentProfile);
+        List<PostgresProfile.DatabaseInfo> databases = currentProfile.getCreatedDatabases();
+        List<String> failures = new ArrayList<>();
+
+        List<String> dbNames = new ArrayList<>();
+        for (PostgresProfile.DatabaseInfo db : databases) {
+            dbNames.add(db.name);
+        }
+        for (PostgresProvisioningService.ProvisioningResult r : service.createDatabases(dbNames, listener)) {
+            if (r.isFailure()) {
+                failures.add("database '" + r.name() + "': " + r.error());
+            }
+        }
+
+        for (PostgresProfile.UserInfo user : currentProfile.getCreatedUsers()) {
+            Map<String, String> grants = grantsForProvisioning(databases, user.grants);
+            PostgresProvisioningService.ProvisioningResult r = service.provisionUser(
+                    user.username, user.host, user.password, grants, listener);
+            if (r.isFailure()) {
+                failures.add("user '" + r.name() + "': " + r.error());
+            }
+        }
+
+        if (failures.isEmpty()) {
+            currentProfile.saveToProfileJson(Collections.singletonMap("step3Completed", true));
+            currentProfile.updateReadiness();
+        } else {
+            throw new DatabaseProvisioningException(failures);
+        }
+    }
+
+    /**
+     * Translates the panel's per-user grant rows into the service's target→token
+     * form.
+     * <p>
+     * The panel stores a grant's target as a database UUID (or the literal
+     * {@code global}); the service addresses it by database name (or its
+     * {@code *} global token). The permission token is mapped to {@code ALL},
+     * preserving the previous effective behaviour — the old raw-SQL path always
+     * applied {@code ALL PRIVILEGES} and ignored the per-row selection.
+     * </p>
+     *
+     * @param databases the profile's databases (the UUID → name source)
+     * @param grants    the user's grant rows (may be null or empty)
+     * @return the service's grants map (never null)
+     */
+    static Map<String, String> grantsForProvisioning(List<PostgresProfile.DatabaseInfo> databases,
+            List<PostgresProfile.UserGrant> grants) {
+        Map<String, String> dbIdToName = new HashMap<>();
+        for (PostgresProfile.DatabaseInfo db : databases) {
+            dbIdToName.put(db.id, db.name);
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        if (grants != null) {
+            for (PostgresProfile.UserGrant grant : grants) {
+                String key = "global".equals(grant.databaseId)
+                        ? PostgresProvisioningService.GLOBAL_GRANT
+                        : dbIdToName.getOrDefault(grant.databaseId, grant.databaseId);
+                result.put(key, normalizeGrantToken(grant.permissions));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Normalizes a stored permission token to a form the provisioning service will
+     * accept: the PostgreSQL database-level set (CONNECT, CREATE, TEMPORARY) or ALL.
+     * <p>
+     * Tokens from the legacy (table-level) list are not valid database privileges, so
+     * a selection containing any of them degrades to ALL — preserving the previous
+     * effective behaviour instead of failing the setup.
+     * </p>
+     *
+     * @param permissions the stored permission string (may be null or empty)
+     * @return a service-acceptable token (never null)
+     */
+    static String normalizeGrantToken(String permissions) {
+        if (permissions == null || permissions.trim().isEmpty()) {
+            return PostgresProvisioningService.ALL_PERMISSIONS;
+        }
+        java.util.Set<String> valid = new java.util.HashSet<>(PostgresProvisioningService.GRANULAR_PERMISSIONS);
+        valid.add(PostgresProvisioningService.ALL_PERMISSIONS);
+        List<String> tokens = new ArrayList<>();
+        for (String part : permissions.split(",")) {
+            String t = part.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!t.isEmpty()) {
+                tokens.add(t);
+            }
+        }
+        for (String t : tokens) {
+            if (!valid.contains(t)) {
+                return PostgresProvisioningService.ALL_PERMISSIONS;
+            }
+        }
+        return tokens.isEmpty() ? PostgresProvisioningService.ALL_PERMISSIONS : String.join(", ", tokens);
     }
 
     private void reloadProfile() {
@@ -1629,10 +2224,31 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
     private void updateConfigFile() {
         try {
-            currentProfile.writeConfigFile();
+            for (String key : List.of("adminUsername", "adminPassword")) {
+                Supplier<String> supplier = valueSuppliers.get(key);
+                if (supplier != null && !supplier.get().equals(getProfileValue(key))) {
+                    JOptionPane.showMessageDialog(this,
+                            "Administrator credentials cannot be changed by saving postgresql.conf. "
+                                    + "Restore those fields before saving the configuration.",
+                            "Save configuration", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+            }
+            Map<String, String> changes = new LinkedHashMap<>();
+            for (String key : currentProfile.getVisibleProperties()) {
+                Supplier<String> supplier = valueSuppliers.get(key);
+                if (supplier != null && !supplier.get().equals(currentProfile.getConfiguration().get(key))) {
+                    changes.put(key, supplier.get());
+                }
+            }
+            if (!changes.isEmpty()) {
+                currentProfile.saveConfiguration(changes);
+            }
             updateUIFromData();
-        } catch (Exception e) {
-            logger.error("Update fail", e);
+        } catch (IOException e) {
+            logger.error("Could not save PostgreSQL configuration", e);
+            JOptionPane.showMessageDialog(this, "Could not save PostgreSQL configuration:\n" + e.getMessage(),
+                    "Save configuration", JOptionPane.ERROR_MESSAGE);
         }
     }
 

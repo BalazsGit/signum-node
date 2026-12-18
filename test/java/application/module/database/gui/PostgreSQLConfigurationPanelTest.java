@@ -5,19 +5,414 @@ import application.utils.gui.GuiConstants;
 import jiconfont.icons.font_awesome.FontAwesome;
 import jiconfont.swing.IconFontSwing;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.border.TitledBorder;
+import java.awt.Component;
+import java.awt.Container;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 class PostgreSQLConfigurationPanelTest {
+    @Test
+    void vendorReleaseAppearsInVersionSelectorModel() {
+        var release = new application.module.database.api.PostgresWindowsReleases.Release(
+                "17", "12", "4", "https://get.enterprisedb.com/postgresql/postgresql-17.12-4-windows-x64-binaries.zip");
+        var versions = PostgreSQLConfigurationPanel.vendorVersionModels(java.util.List.of(release));
+        assertEquals("17", versions.get(0).name);
+        assertEquals("12", versions.get(0).subVersions.get(0).name);
+        assertEquals("17.12.4.zip", versions.get(0).subVersions.get(0).downloads.get(0).file);
+    }
+
+    @Test
+    void installedProfileRetainsItsVersionAndBinaryDirectory(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+        Files.createDirectories(root);
+        Path zip = root.resolve("fixture.zip");
+        try (java.util.zip.ZipOutputStream out =
+                new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("postgres/bin/initdb"));
+            out.write(new byte[] {1});
+            out.closeEntry();
+        }
+        try (MockedStatic<application.utils.io.PathUtils> paths =
+                mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                    application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                    .thenReturn(databaseDir);
+            application.module.database.profile.PostgresProfile profile =
+                    new application.module.database.profile.PostgresProfile("fixture");
+            profile.install("https://example.invalid/fixture.zip", "17.6.0", "x64", (message, percent) -> {});
+            application.module.database.profile.PostgresProfile reloaded =
+                    PostgreSQLConfigurationPanel.readProfile("fixture");
+            assertTrue(reloaded.isStep1Completed());
+            assertEquals("17.6.0", reloaded.getInstalledVersion());
+            assertEquals(root.resolve("postgres"), reloaded.getBaseDir());
+        }
+    }
+
+    @Test
+    void initializationDoesNotDeleteExistingData(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+        Path bin = root.resolve("bin");
+        Path data = root.resolve("data");
+        Files.createDirectories(bin);
+        Files.createDirectories(data);
+        String executable = "windows".equalsIgnoreCase(
+                application.module.database.utils.DatabaseConfigurationUtils.getOsName())
+                ? "initdb.exe" : "initdb";
+        Files.createFile(bin.resolve(executable));
+        Path existing = Files.writeString(data.resolve("existing"), "keep");
+        try (MockedStatic<application.utils.io.PathUtils> paths =
+                mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                    application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                    .thenReturn(databaseDir);
+            application.module.database.profile.PostgresProfile profile =
+                    new application.module.database.profile.PostgresProfile("fixture");
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    () -> profile.initializeInstance((message, percent) -> {}));
+            assertEquals("keep", Files.readString(existing));
+        }
+    }
+
+    @Test
+    void invalidConfigurationIsRejectedBeforeCreatingDataDirectory(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+        Path bin = Files.createDirectories(root.resolve("bin"));
+        String executable = "windows".equalsIgnoreCase(
+                application.module.database.utils.DatabaseConfigurationUtils.getOsName()) ? "initdb.exe" : "initdb";
+        Files.createFile(bin.resolve(executable));
+        try (MockedStatic<application.utils.io.PathUtils> paths =
+                mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                    application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                    .thenReturn(databaseDir);
+            var profile = new application.module.database.profile.PostgresProfile("fixture");
+            profile.getConfiguration().put("shared_buffers", "128MB\nport=1");
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    () -> profile.initializeInstance((message, percent) -> {}));
+            assertFalse(Files.exists(root.resolve("data")));
+        }
+    }
+
+    @Test
+    void initializationPassesStagedCredentialsAndPortToInitdb(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+        Path bin = Files.createDirectories(root.resolve("bin"));
+        String os = application.module.database.utils.DatabaseConfigurationUtils.getOsName();
+        Files.createFile(bin.resolve("windows".equalsIgnoreCase(os) ? "initdb.exe" : "initdb"));
+        Files.writeString(root.resolve("profile.json"), "{}");
+        try (MockedStatic<application.utils.io.PathUtils> paths =
+                mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS);
+                MockedStatic<application.module.database.utils.DatabaseConfigurationUtils> database =
+                        mockStatic(application.module.database.utils.DatabaseConfigurationUtils.class)) {
+            paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                    application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                    .thenReturn(databaseDir);
+            database.when(application.module.database.utils.DatabaseConfigurationUtils::getOsName).thenReturn(os);
+            database.when(() -> application.module.database.utils.DatabaseConfigurationUtils.executeExternalProcess(
+                    org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any(java.io.File.class),
+                    org.mockito.ArgumentMatchers.eq("Postgres Init"), org.mockito.ArgumentMatchers.any()))
+                    .thenAnswer(invocation -> {
+                        java.util.List<String> command = invocation.getArgument(0);
+                        assertEquals("custom_admin", command.get(command.indexOf("-U") + 1));
+                        String passwordArg = command.stream().filter(arg -> arg.startsWith("--pwfile="))
+                                .findFirst().orElseThrow();
+                        assertEquals("secret", Files.readString(Path.of(passwordArg.substring("--pwfile=".length()))));
+                        Files.writeString(root.resolve("data").resolve("postgresql.conf"), "# initdb defaults\n");
+                        return null;
+                    });
+            var profile = new application.module.database.profile.PostgresProfile("fixture");
+            profile.configureInitialization("custom_admin", "secret", java.util.Map.of("port", "5544"));
+            profile.initializeInstance((message, percent) -> {});
+            assertTrue(profile.isStep2Completed());
+            assertTrue(Files.readString(root.resolve("data").resolve("postgresql.conf")).contains("port = '5544'"));
+            var reloaded = application.module.database.profile.PostgresProfile.loadExisting("fixture");
+            assertEquals("custom_admin", reloaded.getAdminUsername());
+            assertEquals("secret", reloaded.getAdminPassword());
+            assertEquals("5544", reloaded.getPort());
+            try (var files = Files.list(root)) {
+                assertFalse(files.anyMatch(path -> path.getFileName().toString().startsWith("postgres-init-")));
+            }
+        }
+    }
+
+    @Test
+    void profileInitializationUsesVisibleAdminAndPortInputs(@TempDir Path databaseDir) throws Exception {
+        Path root = Files.createDirectories(databaseDir.resolve("PostgreSQL").resolve("fixture"));
+        Path metadata = root.resolve("profile.json");
+        String original = "{\"step1Completed\":true}";
+        Files.writeString(metadata, original);
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS);
+                    MockedStatic<application.module.database.utils.DatabaseReleaseConfig> releases =
+                            mockStatic(application.module.database.utils.DatabaseReleaseConfig.class)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                releases.when(() -> application.module.database.utils.DatabaseReleaseConfig.load(
+                        DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL))
+                        .thenReturn(new application.module.database.utils.DatabaseReleaseConfig(
+                                "invalid-url", "", null, null, java.util.List.of(), java.util.List.of(),
+                                "", "", "", "", ""));
+                IconFontSwing.register(FontAwesome.getIconFont());
+                PostgreSQLConfigurationPanel panel = PostgreSQLConfigurationPanel.forProfile("fixture");
+                var port = (javax.swing.JTextField) panel.getPropertyComponents().get("port");
+                var admin = (javax.swing.JTextField) panel.getPropertyComponents().get("adminUsername");
+                var password = (javax.swing.JPasswordField) panel.getPropertyComponents().get("adminPassword");
+                assertTrue(admin.isEnabled());
+                assertTrue(password.isEnabled());
+                assertEquals(port.getParent(), admin.getParent());
+                assertEquals(port.getParent(), password.getParent());
+                admin.setText("custom_admin");
+                password.setText("");
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        panel::stageInitializationInputs);
+                password.setText("secret");
+                for (String invalidPort : java.util.List.of("0", "65536", "invalid")) {
+                    port.setText(invalidPort);
+                    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                            panel::stageInitializationInputs);
+                }
+                assertEquals("postgres", panel.profile().getAdminUsername());
+                assertEquals("5432", panel.profile().getPort());
+                port.setText("5544");
+                panel.stageInitializationInputs();
+                assertEquals("custom_admin", panel.profile().getAdminUsername());
+                assertEquals("secret", panel.profile().getAdminPassword());
+                assertEquals("5544", panel.profile().getPort());
+                assertEquals(original, Files.readString(metadata));
+                assertFalse(Files.exists(root.resolve("data")));
+            } catch (java.io.IOException ex) {
+                throw new AssertionError(ex);
+            }
+        });
+    }
+
+    @Test
+    void provisioningStepsLoadTheSelectedProfilesSavedConfiguration(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+        Path config = root.resolve("custom").resolve("data").resolve("postgresql.conf");
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, "port = 5544\n");
+        Files.writeString(root.resolve("profile.json"),
+                "{\"binaryFolderName\":\"custom\",\"adminUsername\":\"saved_admin\",\"adminPassword\":\"saved\"}");
+        try (MockedStatic<application.utils.io.PathUtils> paths =
+                mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                    application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                    .thenReturn(databaseDir);
+            application.module.node.gui.wizard.WizardContext context =
+                    new application.module.node.gui.wizard.WizardContext();
+            context.setName("fixture");
+            var databaseService = application.module.node.gui.wizard.steps.PostgresDatabasesStep.defaultService(context);
+            assertEquals("5544", databaseService.getProfile().getPort());
+            assertEquals("saved_admin", databaseService.getProfile().getAdminUsername());
+            context.setAdminUsername("verified_admin");
+            context.setAdminPassword("verified");
+            var userService = application.module.node.gui.wizard.steps.PostgresUsersStep.defaultService(context);
+            assertEquals("5544", userService.getProfile().getPort());
+            assertEquals("verified_admin", userService.getProfile().getAdminUsername());
+            assertEquals("verified", userService.getProfile().getAdminPassword());
+            context.setName("missing");
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                    () -> application.module.node.gui.wizard.steps.PostgresDatabasesStep.defaultService(context));
+        }
+    }
+
+    @Test
+    void configurationSavePreservesOtherLinesAndRejectsExternalChanges(@TempDir Path databaseDir) throws Exception {
+            Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+            Path config = root.resolve("data").resolve("postgresql.conf");
+            Files.createDirectories(config.getParent());
+            Files.writeString(root.resolve("profile.json"), "{}");
+            Files.writeString(config, "# original\nport = 5432 # previous\nshared_buffers = '128MB'\n");
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                var profile = application.module.database.profile.PostgresProfile.loadExisting("fixture");
+                profile.saveConfiguration(java.util.Map.of("port", "5544"));
+                String saved = Files.readString(config);
+                assertTrue(saved.contains("# original\n"));
+                assertTrue(saved.contains("port = '5544'"));
+                assertTrue(saved.contains("shared_buffers = '128MB'"));
+                Files.writeString(config, saved + "# external change\n");
+                org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                        () -> profile.saveConfiguration(java.util.Map.of("port", "5555")));
+                assertEquals(saved + "# external change\n", Files.readString(config));
+                var loaded = application.module.database.profile.PostgresProfile.loadExisting("fixture");
+                org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                        () -> loaded.saveConfiguration(java.util.Map.of("port", "5555\nshared_buffers=0")));
+                assertEquals(saved + "# external change\n", Files.readString(config));
+        }
+    }
+
+    @Test
+    void metadataUpdatePreservesOtherFieldsAndRejectsCorruptJson(@TempDir Path databaseDir) throws Exception {
+            Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+            Files.createDirectories(root);
+            Path metadata = root.resolve("profile.json");
+            Files.writeString(metadata, "{\"other\":\"keep\"}");
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                var profile = new application.module.database.profile.PostgresProfile("fixture");
+                profile.saveToProfileJson(java.util.Map.of("step2Completed", true));
+                var saved = com.google.gson.JsonParser.parseString(Files.readString(metadata)).getAsJsonObject();
+                assertEquals("keep", saved.get("other").getAsString());
+                assertTrue(saved.get("step2Completed").getAsBoolean());
+                Files.writeString(metadata, "{broken");
+                org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                        () -> profile.saveToProfileJson(java.util.Map.of("step2Completed", true)));
+                assertEquals("{broken", Files.readString(metadata));
+        }
+    }
+
+    @Test
+    void postgresTabStripUsesTheSharedMariaDbNewProfileButton(@TempDir Path databaseDir) throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IconFontSwing.register(FontAwesome.getIconFont());
+            PostgresPanel panel = new PostgresPanel(databaseDir);
+            try {
+                javax.swing.JTabbedPane tabs = (javax.swing.JTabbedPane) panel.getComponent(0);
+                JPanel trailing = (JPanel) tabs.getClientProperty("JTabbedPane.trailingComponent");
+                assertNotNull(trailing);
+                assertTrue(trailing.getComponent(0) instanceof ProfileTabNewButton);
+                javax.swing.JButton button = (javax.swing.JButton) trailing.getComponent(0);
+                assertNotNull(button.getIcon());
+                assertEquals(Boolean.TRUE, tabs.getClientProperty("JTabbedPane.tabClosable"));
+            } finally {
+                panel.dispose();
+            }
+        });
+    }
+
+    @Test
+    void profileConfigurationUsesSectionsAndTheSelectedProfile(@TempDir Path databaseDir) throws Exception {
+        Path first = databaseDir.resolve("PostgreSQL").resolve("first");
+        Path second = databaseDir.resolve("PostgreSQL").resolve("second");
+        Files.createDirectories(first);
+        Files.createDirectories(second);
+        Files.writeString(first.resolve("profile.json"), "{\"installedVersion\":\"15.0.0\"}");
+        Files.writeString(second.resolve("profile.json"), "{\"installedVersion\":\"17.0.0\"}");
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                PostgreSQLConfigurationPanel panel = PostgreSQLConfigurationPanel.forProfile("second");
+                assertEquals("second", panel.getLoadedProfileName());
+                assertEquals("17.0.0", panel.profile().getInstalledVersion());
+                for (String title : java.util.List.of("Engine & Installation", "Instance",
+                        "Databases", "Users & Grants")) {
+                    assertTrue(hasTitledSection(panel, title), title);
+                }
+                assertFalse(hasVisibleLabel(panel, "Console Output"));
+                assertFalse(hasVisibleLabel(panel, "Profile:"));
+            }
+        });
+    }
+
+    @Test
+    void profileSearchAndValueFiltersKeepTheOriginalEditor(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
+        Files.createDirectories(root);
+        Files.writeString(root.resolve("profile.json"), "{}");
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                PostgreSQLConfigurationPanel panel = PostgreSQLConfigurationPanel.forProfile("fixture");
+                javax.swing.JTextField port = (javax.swing.JTextField) panel.getPropertyComponents().get("port");
+                Container originalParent = port.getParent();
+                application.utils.gui.SearchMatchPanel search =
+                        findComponent(panel, application.utils.gui.SearchMatchPanel.class, null);
+                search.getSearchField().setText("port");
+                search.getSearchField().setText("");
+                assertEquals(originalParent, port.getParent());
+                javax.swing.JCheckBox unsaved = findComponent(panel, javax.swing.JCheckBox.class, "Unsaved");
+                port.setText("5544");
+                unsaved.doClick();
+                assertFalse(port.isVisible());
+                unsaved.doClick();
+                assertTrue(port.isVisible());
+            }
+        });
+    }
+
+    private static <T extends Component> T findComponent(Component component, Class<T> type, String text) {
+        if (type.isInstance(component)
+                && (text == null || component instanceof javax.swing.AbstractButton button
+                        && text.equals(button.getText()))) {
+            return type.cast(component);
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                T found = findComponent(child, type, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasTitledSection(Component component, String title) {
+        if (component instanceof JPanel panel && panel.getBorder() instanceof TitledBorder border
+                && title.equals(border.getTitle())) {
+            return true;
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                if (hasTitledSection(child, title)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasVisibleLabel(Component component, String text) {
+        if (!component.isVisible()) {
+            return false;
+        }
+        if (component instanceof JLabel label && text.equals(label.getText())) {
+            return true;
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                if (hasVisibleLabel(child, text)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @Test
     void propertiesAndCredentialsKeepTheSharedGapWhenResized() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
@@ -100,5 +495,82 @@ class PostgreSQLConfigurationPanelTest {
             assertFalse(label.getText().endsWith(" *"),
                     "the saved row label carries no asterisk, was: " + label.getText());
         });
+    }
+
+    @Test
+    void versionListingUrlPrefersTheConfiguredEndpoint() {
+        application.module.database.utils.DatabaseReleaseConfig config = new application.module.database.utils.DatabaseReleaseConfig(
+                "https://example.com/releases", "", null, null,
+                java.util.List.of(), java.util.List.of(), "", "", "", "", "");
+        assertEquals("https://example.com/releases",
+                PostgreSQLConfigurationPanel.resolveVersionListingUrl(config),
+                "a configured versionInfoUrl must be used verbatim");
+    }
+
+    @Test
+    void versionListingUrlFallsBackToTheGithubDefaultWhenBlank() {
+        application.module.database.utils.DatabaseReleaseConfig config = new application.module.database.utils.DatabaseReleaseConfig(
+                "", "", null, null,
+                java.util.List.of(), java.util.List.of(), "", "", "", "", "");
+        String endpoint = PostgreSQLConfigurationPanel.resolveVersionListingUrl(config);
+        assertNotNull(endpoint, "the endpoint must never be null");
+        assertTrue(endpoint.startsWith("https://api.github.com/repos/zonkyio/embedded-postgres-binaries"),
+                "a blank configuration must fall back to the built-in GitHub releases API, was: " + endpoint);
+    }
+
+    @Test
+    void versionListingUrlFallsBackWhenConfigIsNull() {
+        assertEquals(
+                "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100",
+                PostgreSQLConfigurationPanel.resolveVersionListingUrl(null),
+                "a null configuration must fall back to the built-in default");
+    }
+
+    @Test
+    void grantsForProvisioningMapsGlobalAndUuidTargetsToTheServiceForm() {
+        application.module.database.profile.PostgresProfile.DatabaseInfo db =
+                new application.module.database.profile.PostgresProfile.DatabaseInfo("abc123", "signum", "", "");
+        application.module.database.profile.PostgresProfile.UserGrant global =
+                new application.module.database.profile.PostgresProfile.UserGrant("global", "ALL");
+        application.module.database.profile.PostgresProfile.UserGrant onDb =
+                new application.module.database.profile.PostgresProfile.UserGrant("abc123", "SELECT");
+
+        java.util.Map<String, String> result = PostgreSQLConfigurationPanel.grantsForProvisioning(
+                java.util.List.of(db), java.util.List.of(global, onDb));
+
+        assertEquals(2, result.size(), "one entry per grant row");
+        assertEquals(application.module.database.profile.PostgresProvisioningService.ALL_PERMISSIONS,
+                result.get(application.module.database.profile.PostgresProvisioningService.GLOBAL_GRANT),
+                "the 'global' target must map to the service's * token");
+        assertEquals(application.module.database.profile.PostgresProvisioningService.ALL_PERMISSIONS,
+                result.get("signum"),
+                "a UUID target must be resolved to the database name");
+    }
+
+    @Test
+    void grantsForProvisioningAppliesValidDatabaseLevelTokens() {
+        application.module.database.profile.PostgresProfile.DatabaseInfo db =
+                new application.module.database.profile.PostgresProfile.DatabaseInfo("abc123", "signum", "", "");
+        application.module.database.profile.PostgresProfile.UserGrant connectCreate =
+                new application.module.database.profile.PostgresProfile.UserGrant("abc123", "CONNECT, CREATE");
+
+        java.util.Map<String, String> result = PostgreSQLConfigurationPanel.grantsForProvisioning(
+                java.util.List.of(db), java.util.List.of(connectCreate));
+
+        assertEquals("CONNECT, CREATE", result.get("signum"),
+                "valid database-level tokens are applied, not forced to ALL");
+    }
+
+    @Test
+    void grantsForProvisioningDegradesLegacyTableLevelTokensToAll() {
+        application.module.database.profile.PostgresProfile.UserGrant legacy =
+                new application.module.database.profile.PostgresProfile.UserGrant("global", "SELECT, INSERT");
+
+        java.util.Map<String, String> result =
+                PostgreSQLConfigurationPanel.grantsForProvisioning(java.util.List.of(), java.util.List.of(legacy));
+
+        assertEquals(application.module.database.profile.PostgresProvisioningService.ALL_PERMISSIONS,
+                result.get(application.module.database.profile.PostgresProvisioningService.GLOBAL_GRANT),
+                "legacy table-level tokens are not valid database privileges, so they degrade to ALL");
     }
 }
