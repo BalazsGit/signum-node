@@ -44,6 +44,12 @@ that list) and a `profile.json` with the **engine settings only** (`DB.SqliteJou
 the next save. There is no "file vs memory" storage option: an in-memory node database is not
 supported (a node would have to re-sync from scratch on every start).
 
+The journal mode and cache size stored in a database profile are currently not applied by any
+module. The node uses its own `DB.SqliteJournalMode`, `DB.SqliteSynchronous`, and
+`DB.SqliteCacheSize` properties instead. A future module using the database-profile settings
+should prefer its own explicit values and fall back to the profile; if no module uses these
+settings, they may instead be removed from database profiles.
+
 # Further Configuration
 
 ## Optimization
