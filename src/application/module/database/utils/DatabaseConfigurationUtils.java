@@ -21,6 +21,7 @@ import application.module.database.profile.MariadbProfile;
 import application.module.database.profile.MariadbProfile.DatabaseInfo;
 import application.module.database.profile.MariadbProfile.UserGrant;
 import application.module.database.profile.MariadbProfile.UserInfo;
+import application.module.database.profile.PostgresProfile;
 import application.module.database.profile.SQLiteProfile;
 import application.utils.io.PathUtils;
 
@@ -622,10 +623,24 @@ public class DatabaseConfigurationUtils {
         mariaDbSettings.addProperty("defaultAppUserPassword", "signum_pwd");
         defaultSettings.add("mariaDb", mariaDbSettings);
 
-        // PostgreSQL defaults
+        // PostgreSQL defaults (pattern-based: the user-editable download patterns)
         JsonObject postgresqlSettings = new JsonObject();
-        postgresqlSettings.addProperty("versionListUrl", "https://example.com/api/postgresql/versions.json");
-        postgresqlSettings.addProperty("downloadBaseUrl", "https://example.com/downloads/postgresql/");
+        postgresqlSettings.addProperty("versionListUrl",
+                "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100");
+        postgresqlSettings.addProperty("downloadBaseUrl",
+                "https://github.com/zonkyio/embedded-postgres-binaries/releases/download/");
+        postgresqlSettings.addProperty("versionPattern", "v{version}");
+        postgresqlSettings.addProperty("filePattern",
+                "embedded-postgres-binaries-{os}-{arch}-{version}.zip");
+        JsonArray postgresSupportedOs = new JsonArray();
+        postgresSupportedOs.add("windows");
+        postgresSupportedOs.add("linux");
+        postgresSupportedOs.add("macos");
+        postgresqlSettings.add("supportedOs", postgresSupportedOs);
+        JsonArray postgresSupportedArch = new JsonArray();
+        postgresSupportedArch.add("amd64");
+        postgresSupportedArch.add("arm64");
+        postgresqlSettings.add("supportedArch", postgresSupportedArch);
         postgresqlSettings.addProperty("defaultDatabaseName", "signum");
         postgresqlSettings.addProperty("defaultAdminUsername", "postgres");
         postgresqlSettings.addProperty("defaultAdminPassword", "");
@@ -857,11 +872,55 @@ public class DatabaseConfigurationUtils {
                     profile.databases.add(db);
                 }
             }
+            if (engine.equalsIgnoreCase("PostgreSQL")
+                    && (json.has("createdDatabases") || json.has("createdUsers"))) {
+                PostgresProfile postgres = new PostgresProfile(profileName, json);
+                if (!json.equals(ProfileMetadataStore.read(jsonPath))) {
+                    throw new IOException("PostgreSQL profile metadata changed while loading.");
+                }
+                addPostgresInstances(profile, postgres);
+            }
             return profile;
         } catch (IOException | RuntimeException e) {
             logger.warn("Could not load {} database profile '{}' ({})",
                     engine, profileName, e.getClass().getSimpleName());
             return null;
+        }
+
+    }
+
+    private static void addPostgresInstances(DbProfile profile, PostgresProfile postgres) {
+        for (PostgresProfile.DatabaseInfo database : postgres.getCreatedDatabases()) {
+            String url = "jdbc:postgresql://localhost:" + postgres.getPort() + "/" + database.name;
+            DbInstance instance = profile.databases.stream()
+                    .filter(existing -> url.equals(existing.url))
+                    .findFirst().orElse(null);
+            if (instance == null) {
+                instance = new DbInstance();
+                instance.name = database.name;
+                instance.url = url;
+                profile.databases.add(instance);
+            }
+            for (PostgresProfile.UserInfo account : postgres.getCreatedUsers()) {
+                for (PostgresProfile.UserGrant grant : account.grants) {
+                    boolean matches = database.id.equals(grant.databaseId)
+                            || database.name.equals(grant.databaseId)
+                            || ("global".equals(grant.databaseId) && "postgres".equals(database.name));
+                    if (matches) {
+                        DbUser user = instance.users.stream()
+                                .filter(existing -> account.username.equals(existing.username))
+                                .findFirst().orElse(null);
+                        if (user == null) {
+                            user = new DbUser();
+                            instance.users.add(user);
+                        }
+                        user.username = account.username;
+                        user.password = account.password;
+                        user.host = account.host;
+                        user.permissions = grant.permissions;
+                    }
+                }
+            }
         }
     }
 

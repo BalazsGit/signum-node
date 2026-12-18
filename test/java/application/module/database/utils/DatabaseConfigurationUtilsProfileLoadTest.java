@@ -111,6 +111,59 @@ class DatabaseConfigurationUtilsProfileLoadTest {
     }
 
     @Test
+    void postgresPortableConnectionsMergeWithGenericConnectionsWithoutChangingMetadata(@TempDir Path temp)
+            throws Exception {
+        String metadata = """
+                {
+                  "binaryFolderName":"pgsql",
+                  "createdDatabases":[{"id":"db1","name":"first"},{"id":"db2","name":"second"},
+                                      {"id":"db3","name":"postgres"}],
+                  "createdUsers":[
+                    {"username":"node","password":"portable","host":"localhost",
+                     "grants":[{"databaseId":"first","permissions":"CONNECT"}]},
+                    {"username":"other","password":"secret","host":"localhost",
+                     "grants":[{"databaseId":"db2","permissions":"ALL"}]},
+                    {"username":"admin","password":"admin-secret","host":"localhost",
+                     "grants":[{"databaseId":"global","permissions":"ALL"}]}],
+                  "databases":[
+                    {"name":"first","url":"jdbc:postgresql://localhost:5544/first",
+                     "users":[{"username":"node","password":"generic"}]},
+                    {"name":"remote","url":"jdbc:postgresql://remote:5432/remote",
+                     "users":[{"username":"remote","password":"remote-secret"}]}]
+                }
+                """;
+        Path root = temp.resolve("PostgreSQL").resolve("profile");
+        Files.createDirectories(root.resolve("pgsql").resolve("data"));
+        Path file = Files.writeString(root.resolve("profile.json"), metadata);
+        Files.writeString(root.resolve("pgsql").resolve("data").resolve("postgresql.conf"), "port = 5544\n");
+        try (MockedStatic<PathUtils> paths = isolatedPaths(temp)) {
+            var profile = DatabaseConfigurationUtils.loadProfile(null, "PostgreSQL", "profile");
+            assertNotNull(profile);
+            assertEquals(4, profile.databases.size());
+            assertEquals("portable", profile.databases.get(0).users.get(0).password);
+            assertEquals("remote-secret", profile.databases.get(1).users.get(0).password);
+            assertEquals("jdbc:postgresql://localhost:5544/second", profile.databases.get(2).url);
+            assertEquals("other", profile.databases.get(2).users.get(0).username);
+            assertEquals(1, profile.databases.get(2).users.size());
+            assertEquals("admin", profile.databases.get(3).users.get(0).username);
+            assertEquals(metadata, Files.readString(file));
+        }
+    }
+
+    @Test
+    void invalidPostgresPortableMetadataDoesNotReturnPartialGenericConnections(@TempDir Path temp)
+            throws Exception {
+        Path root = temp.resolve("PostgreSQL").resolve("broken");
+        Files.createDirectories(root);
+        Files.writeString(root.resolve("profile.json"),
+                "{\"databases\":[{\"name\":\"x\",\"url\":\"jdbc:postgresql://localhost/x\"}],"
+                        + "\"createdDatabases\":[5]}");
+        try (MockedStatic<PathUtils> paths = isolatedPaths(temp)) {
+            assertNull(DatabaseConfigurationUtils.loadProfile(null, "PostgreSQL", "broken"));
+        }
+    }
+
+    @Test
     void missingOrDisappearingMetadataIsNotCreatedOrReportedAsEmpty(@TempDir Path temp) throws Exception {
         Path file = writeProfile(temp, "disappearing", "{\"createdDatabases\":[]}");
         try (MockedStatic<PathUtils> paths = isolatedPaths(temp);

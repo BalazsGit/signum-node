@@ -1,5 +1,14 @@
 {
   "version": "1.0",
   "maxConcurrentNodes": 1,
-  "profiles": {}
+  "profiles": {
+    "create-db-profile-link": {
+      "autoStart": false,
+      "enabled": true,
+      "description": "",
+      "databaseProfileLink": "MariaDB:mariadb-created-by-test",
+      "databaseAutoStart": false,
+      "databaseAutoStop": false
+    }
+  }
 }
