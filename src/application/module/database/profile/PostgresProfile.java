@@ -7,17 +7,16 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 
 import application.module.database.gui.DatabaseConfigurationPanel;
+import application.module.database.api.PostgresWindowsReleases;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.database.utils.DatabaseConfigurationUtils.ProgressListener;
+import application.module.database.utils.ProfileMetadataStore;
 import application.utils.io.PathUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.Statement;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -106,6 +105,9 @@ public class PostgresProfile {
 
     private final Map<String, String> configuration = new LinkedHashMap<>();
     private final Set<String> visibleProperties = new LinkedHashSet<>();
+    private byte[] loadedConfigBytes;
+    private JsonObject loadedMetadata;
+    private boolean checkMetadataConflicts;
 
     public PostgresProfile(String profileName) {
         this.profileName = profileName;
@@ -119,6 +121,36 @@ public class PostgresProfile {
         initDefaultConfiguration();
     }
 
+    /**
+     * Loads a previously saved profile without substituting defaults for missing metadata.
+     *
+     * @param profileName the existing profile name
+     * @return the profile with its saved installation and configuration
+     * @throws IOException if the metadata cannot be read
+     */
+    public static PostgresProfile loadExisting(String profileName) throws IOException {
+        if (profileName == null || profileName.isBlank()) {
+            throw new IllegalArgumentException("The profile name is missing.");
+        }
+        Path name = Path.of(profileName);
+        if (name.isAbsolute() || name.getNameCount() != 1
+                || profileName.equals(".") || profileName.equals("..")) {
+            throw new IllegalArgumentException("Invalid PostgreSQL profile name.");
+        }
+        Path metadata = PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
+                .resolve(DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL.toString())
+                .resolve(profileName).resolve("profile.json");
+        try (BufferedReader reader = Files.newBufferedReader(metadata, StandardCharsets.UTF_8)) {
+            JsonElement document = com.google.gson.JsonParser.parseReader(reader);
+            if (!document.isJsonObject()) {
+                throw new IOException("Invalid PostgreSQL profile metadata: " + metadata);
+            }
+            return new PostgresProfile(profileName, document.getAsJsonObject());
+        } catch (com.google.gson.JsonParseException ex) {
+            throw new IOException("Invalid PostgreSQL profile metadata: " + metadata, ex);
+        }
+    }
+
     private void initDefaultConfiguration() {
         configuration.put(CFG_PORT, DEFAULT_PORT);
         visibleProperties.add(CFG_PORT);
@@ -126,6 +158,7 @@ public class PostgresProfile {
 
     public PostgresProfile(String profileName, JsonObject json) {
         this(profileName);
+        this.loadedMetadata = json.deepCopy();
         this.installedVersion = getString(json, "installedVersion", null);
         this.downloadedVersion = getString(json, "downloadedVersion", null);
         this.downloadedOs = getString(json, "downloadedOs", null);
@@ -262,6 +295,11 @@ public class PostgresProfile {
         return data != null ? data.resolve(CONFIG_FILE) : null;
     }
 
+    /** Whether the current configuration file was read successfully. */
+    public boolean hasLoadedConfiguration() {
+        return loadedConfigBytes != null;
+    }
+
     public Path getHbaPath() {
         Path data = getDataPath();
         return data != null ? data.resolve(HBA_FILE) : null;
@@ -365,6 +403,44 @@ public class PostgresProfile {
         this.adminPassword = adminPassword;
     }
 
+    /**
+     * Validates and stages settings for a new instance without writing profile metadata.
+     *
+     * @param username initial PostgreSQL administrator name
+     * @param password initial administrator password
+     * @param settings configuration values, including the port if changed
+     * @throws IllegalArgumentException if the administrator, password, or port is invalid
+     * @throws IllegalStateException if the instance has already been initialized
+     * @throws IOException if a configuration setting cannot be written safely
+     */
+    public void configureInitialization(String username, String password, Map<String, String> settings)
+            throws IOException {
+        if (step2Completed) {
+            throw new IllegalStateException("The PostgreSQL profile is already initialized.");
+        }
+        String validatedUsername = PostgresSqlIdentifiers.requireUserName(username);
+        if (password == null || password.isEmpty()) {
+            throw new IllegalArgumentException("Admin password must not be empty.");
+        }
+        Map<String, String> staged = new LinkedHashMap<>(configuration);
+        staged.putAll(Objects.requireNonNull(settings, "settings"));
+        validateConfigurationSettings(staged);
+        int port;
+        try {
+            port = Integer.parseInt(staged.getOrDefault(CFG_PORT, "").trim());
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("Port must be between 1 and 65535.", ex);
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Port must be between 1 and 65535.");
+        }
+        staged.put(CFG_PORT, Integer.toString(port));
+        adminUsername = validatedUsername;
+        adminPassword = password;
+        configuration.clear();
+        configuration.putAll(staged);
+    }
+
     public void addVisibleProperty(String key, String value) {
         visibleProperties.add(key);
         configuration.put(key, value);
@@ -387,88 +463,243 @@ public class PostgresProfile {
         }
         this.binaryFolderName = DatabaseConfigurationUtils.detectRootFolder(archiveFile);
         DatabaseConfigurationUtils.extractZip(archiveFile, this.profileRoot, listener);
+        completeInstallation(version, arch);
+    }
+
+    /**
+     * Downloads a vendor archive into an isolated staging directory, verifies its
+     * SHA-256 checksum, and installs it without replacing an existing directory.
+     */
+    public void installWindowsRelease(PostgresWindowsReleases.Release release, ProgressListener listener)
+            throws IOException {
+        if (profileRoot == null || release == null || listener == null) {
+            throw new IllegalArgumentException("Profile, release and progress listener are required.");
+        }
+        Files.createDirectories(profileRoot);
+        Path target = profileRoot.resolve("pgsql");
+        if (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("The PostgreSQL installation directory already exists: " + target);
+        }
+        String checksum = PostgresWindowsReleases.checksum(release);
+        Path staging = Files.createTempDirectory(profileRoot, ".postgres-install-");
+        try {
+            Path archive = staging.resolve("postgresql.zip");
+            PostgresWindowsReleases.download(release, archive, listener);
+            verifyArchiveChecksum(archive, checksum);
+            Path extracted = staging.resolve("contents");
+            DatabaseConfigurationUtils.extractZip(archive, extracted, listener);
+            Path binaryRoot = extracted.resolve("pgsql");
+            if (!Files.isRegularFile(binaryRoot.resolve("bin").resolve("initdb.exe"))
+                    || !Files.isRegularFile(binaryRoot.resolve("bin").resolve("pg_ctl.exe"))
+                    || !Files.isRegularFile(binaryRoot.resolve("bin").resolve("postgres.exe"))) {
+                throw new IOException("The downloaded archive is missing PostgreSQL server binaries.");
+            }
+            Files.move(binaryRoot, target);
+            binaryFolderName = "pgsql";
+            completeInstallation(release.version(), "x64");
+        } finally {
+            DatabaseConfigurationUtils.deleteDirectoryRecursively(staging);
+        }
+    }
+
+    static void verifyArchiveChecksum(Path archive, String expected) throws IOException {
+        final java.security.MessageDigest digest;
+        try {
+            digest = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IOException("SHA-256 is unavailable.", ex);
+        }
+        try (InputStream input = Files.newInputStream(archive)) {
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                digest.update(buffer, 0, count);
+            }
+        }
+        String actual = java.util.HexFormat.of().formatHex(digest.digest());
+        if (!actual.equalsIgnoreCase(expected)) {
+            throw new IOException("PostgreSQL archive checksum verification failed.");
+        }
+    }
+
+    private void completeInstallation(String version, String arch) throws IOException {
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("step1Completed", true);
+        metadata.put("installedVersion", version);
+        metadata.put("downloadedVersion", version);
+        metadata.put("downloadedOs", currentOsName);
+        metadata.put("downloadedArch", arch);
+        metadata.put("binaryFolderName", binaryFolderName);
+        saveToProfileJson(metadata);
         this.downloadedVersion = version;
         this.installedVersion = version;
         this.downloadedOs = currentOsName;
         this.downloadedArch = arch;
         this.step1Completed = true;
         this.updateReadiness();
-        saveToProfileJson(Collections.singletonMap("step1Completed", true));
     }
 
     public void initializeInstance(ProgressListener listener) throws IOException, InterruptedException {
         Path dataPath = getDataPath();
         listener.onProgress("Preparing data directory...", 10);
-        if (Files.exists(dataPath))
-            DatabaseConfigurationUtils.deleteDirectoryRecursively(dataPath);
-        Files.createDirectories(dataPath);
+        Path initExe = getInitExecutablePath();
+        if (dataPath == null || initExe == null || !Files.isRegularFile(initExe)) {
+            throw new IOException("PostgreSQL binaries are not installed for this profile.");
+        }
+        validateConfigurationSettings(configuration);
+        Files.createDirectory(dataPath);
 
         listener.onProgress("Running initdb...", 40);
-        Path initExe = getInitExecutablePath();
-        List<String> command = Arrays.asList(initExe.toAbsolutePath().toString(), "-D",
-                dataPath.toAbsolutePath().toString(), "-U", adminUsername, "--auth=md5", "--pwfile=pw.txt");
-
-        // Temporary creation of password file
-        Path pwFile = getBaseDir().resolve("pw.txt");
-        Files.write(pwFile, adminPassword.getBytes(StandardCharsets.UTF_8));
-
-        DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "Postgres Init", listener);
-        Files.deleteIfExists(pwFile);
+        Path pwFile = Files.createTempFile(getBaseDir(), "postgres-init-", ".pw");
+        try {
+            Files.write(pwFile, adminPassword.getBytes(StandardCharsets.UTF_8));
+            List<String> command = Arrays.asList(initExe.toAbsolutePath().toString(), "-D",
+                    dataPath.toAbsolutePath().toString(), "-U", adminUsername, "--auth=md5",
+                    "--pwfile=" + pwFile.toAbsolutePath());
+            DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "Postgres Init", listener);
+        } finally {
+            Files.deleteIfExists(pwFile);
+        }
 
         listener.onProgress("Writing configuration...", 70);
-        writeConfigFile();
-        updateHbaFile();
+        Map<String, String> initialConfiguration = new LinkedHashMap<>(configuration);
+        loadSettingsFromConfig();
+        saveConfiguration(initialConfiguration);
 
+        String initializedConfigPath = getConfigPath().toAbsolutePath().toString();
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("step2Completed", true);
+        metadata.put("configFilePath", initializedConfigPath);
+        metadata.put("adminUsername", adminUsername);
+        metadata.put("adminPassword", adminPassword);
+        saveToProfileJson(metadata);
+        this.configFilePath = initializedConfigPath;
         this.step2Completed = true;
         this.updateReadiness();
-        this.configFilePath = getConfigPath().toAbsolutePath().toString();
-        saveToProfileJson(Collections.singletonMap("step2Completed", true));
     }
 
-    public void writeConfigFile() throws IOException {
+    /**
+     * Saves only the supplied settings, preserving all other configuration lines.
+     * A changed file is rejected rather than overwriting another editor's changes.
+     *
+     * @param updates settings to save
+     * @throws IOException if the file changed or cannot be saved
+     */
+    public void saveConfiguration(Map<String, String> updates) throws IOException {
+        validateConfigurationSettings(updates);
         Path configPath = getConfigPath();
-        if (configPath == null)
-            return;
-        List<String> lines = new ArrayList<>();
-        for (Map.Entry<String, String> entry : configuration.entrySet()) {
-            lines.add(entry.getKey() + " = '" + entry.getValue() + "'");
+        if (configPath == null || loadedConfigBytes == null) {
+            throw new IOException("PostgreSQL configuration has not been loaded.");
         }
-        Files.write(configPath, lines, StandardCharsets.UTF_8);
+        byte[] current = Files.readAllBytes(configPath);
+        if (!Arrays.equals(loadedConfigBytes, current)) {
+            throw new IOException("PostgreSQL configuration changed externally. Reload the profile and retry.");
+        }
+        String text = new String(current, StandardCharsets.UTF_8);
+        for (Map.Entry<String, String> entry : updates.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(
+                    "(?m)^[\\t ]*" + java.util.regex.Pattern.quote(key) + "[\\t ]*=.*$");
+            java.util.regex.Matcher matcher = pattern.matcher(text);
+            int start = -1;
+            int end = -1;
+            while (matcher.find()) {
+                start = matcher.start();
+                end = matcher.end();
+            }
+
+            String replacement = key + " = '" + value.replace("\\", "\\\\").replace("'", "''") + "'";
+            if (start >= 0) {
+                text = text.substring(0, start) + replacement + text.substring(end);
+            } else {
+                text += (text.isEmpty() || text.endsWith("\n") ? "" : System.lineSeparator())
+                        + replacement + System.lineSeparator();
+            }
+        }
+        Path temporary = Files.createTempFile(configPath.getParent(), ".postgresql-conf-", ".tmp");
+        try {
+            byte[] updated = text.getBytes(StandardCharsets.UTF_8);
+            Files.write(temporary, updated);
+            if (!Arrays.equals(current, Files.readAllBytes(configPath))) {
+                throw new IOException("PostgreSQL configuration changed externally. Reload the profile and retry.");
+            }
+            Files.move(temporary, configPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            loadedConfigBytes = updated;
+            configuration.putAll(updates);
+            visibleProperties.addAll(updates.keySet());
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
     }
 
-    private void updateHbaFile() throws IOException {
-        Path hbaPath = getHbaPath();
-        if (hbaPath == null)
-            return;
-        List<String> lines = Arrays.asList(
-                "# TYPE  DATABASE        USER            ADDRESS                 METHOD",
-                "host    all             all             127.0.0.1/32            md5",
-                "host    all             all             ::1/128                 md5",
-                "local   all             all                                     trust");
-        Files.write(hbaPath, lines, StandardCharsets.UTF_8);
+    private static void validateConfigurationSettings(Map<String, String> settings) throws IOException {
+        for (Map.Entry<String, String> entry : settings.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || !key.matches("[A-Za-z_][A-Za-z0-9_.]*") || value == null
+                    || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\0') >= 0) {
+                throw new IOException("Invalid PostgreSQL configuration setting: " + key);
+            }
+        }
     }
 
     public void loadSettingsFromConfig() {
         Path configPath = getConfigPath();
         if (configPath == null || !Files.exists(configPath))
             return;
-        try (BufferedReader reader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (line.isEmpty() || line.startsWith("#"))
-                    continue;
-                if (line.contains("=")) {
-                    String[] parts = line.split("=", 2);
-                    String key = parts[0].trim();
-                    String val = parts[1].trim().replace("'", "");
-                    configuration.put(key, val);
-                    visibleProperties.add(key);
+        loadedConfigBytes = null;
+        try {
+            byte[] contents = Files.readAllBytes(configPath);
+            try (BufferedReader reader = new BufferedReader(
+                    new StringReader(new String(contents, StandardCharsets.UTF_8)))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#"))
+                        continue;
+                    if (line.contains("=")) {
+                        String[] parts = line.split("=", 2);
+                        String key = parts[0].trim();
+                        String val = parseConfigValue(parts[1]);
+                        configuration.put(key, val);
+                        visibleProperties.add(key);
+                    }
                 }
             }
+            loadedConfigBytes = contents;
         } catch (IOException e) {
             logger.error("Error reading Postgres config: {}", e.getMessage());
         }
+    }
+
+    private static String parseConfigValue(String value) {
+        StringBuilder parsed = new StringBuilder();
+        boolean quoted = false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\\' && quoted && i + 1 < value.length()) {
+                parsed.append(c).append(value.charAt(++i));
+            } else if (c == '\'') {
+                if (quoted && i + 1 < value.length() && value.charAt(i + 1) == '\'') {
+                    parsed.append("''");
+                    i++;
+                } else {
+                    quoted = !quoted;
+                    parsed.append(c);
+                }
+            } else if (c == '#' && !quoted) {
+                break;
+            } else {
+                parsed.append(c);
+            }
+        }
+        String result = parsed.toString().trim();
+        if (result.length() >= 2 && result.startsWith("'") && result.endsWith("'")) {
+            result = result.substring(1, result.length() - 1).replace("''", "'").replace("\\\\", "\\");
+        }
+        return result;
     }
 
     public boolean isInstanceRunning() {
@@ -478,6 +709,39 @@ public class PostgresProfile {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * Starts this profile's data directory, or confirms that it is already running.
+     * A different service listening on the configured port is not treated as this instance.
+     *
+     * @param listener process output listener
+     * @throws IOException if the instance state cannot be determined or startup fails
+     * @throws InterruptedException if the status or startup operation is interrupted
+     */
+    public void startProfileInstance(ProgressListener listener) throws IOException, InterruptedException {
+        Path ctl = getCtlExecutablePath();
+        Path data = getDataPath();
+        if (!isStep2Completed() || ctl == null || data == null || !Files.isRegularFile(ctl)) {
+            throw new IOException("The PostgreSQL profile is not initialized.");
+        }
+        Process status = new ProcessBuilder(ctl.toAbsolutePath().toString(), "status", "-D",
+                data.toAbsolutePath().toString()).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        if (!status.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+            status.destroyForcibly();
+            throw new IOException("Timed out checking the PostgreSQL instance.");
+        }
+        if (status.exitValue() == 0) {
+            return;
+        }
+        if (status.exitValue() != 3) {
+            throw new IOException("Could not check the PostgreSQL instance (exit " + status.exitValue() + ").");
+        }
+        DatabaseConfigurationUtils.executeExternalProcess(Arrays.asList(ctl.toAbsolutePath().toString(), "start",
+                "-D", data.toAbsolutePath().toString(), "-l",
+                data.resolve("postgresql.log").toAbsolutePath().toString(), "-w"), getBaseDir().toFile(),
+                "Postgres Start", listener);
     }
 
     public void ensureInstanceRunning(ProgressListener listener) throws Exception {
@@ -523,21 +787,52 @@ public class PostgresProfile {
             return;
         Files.createDirectories(profileRoot);
         Path profileJson = profileRoot.resolve("profile.json");
-        JsonObject json = Files.exists(profileJson)
-                ? GSON.fromJson(Files.newBufferedReader(profileJson), JsonObject.class)
-                : new JsonObject();
-        updates.forEach((k, v) -> {
-            if (v == null)
-                json.add(k, com.google.gson.JsonNull.INSTANCE);
-            else if (v instanceof String)
-                json.addProperty(k, (String) v);
-            else if (v instanceof Boolean)
-                json.addProperty(k, (Boolean) v);
-            else
-                json.add(k, GSON.toJsonTree(v));
+        Map<String, JsonElement> expected = new HashMap<>();
+        if (checkMetadataConflicts) {
+            for (String key : updates.keySet()) {
+                expected.put(key, loadedMetadata.get(key));
+            }
+        }
+        JsonObject committed = ProfileMetadataStore.update(profileJson, expected, json -> {
+            updates.forEach((k, v) -> {
+                if (v == null)
+                    json.add(k, com.google.gson.JsonNull.INSTANCE);
+                else if (v instanceof String)
+                    json.addProperty(k, (String) v);
+                else if (v instanceof Boolean)
+                    json.addProperty(k, (Boolean) v);
+                else
+                    json.add(k, GSON.toJsonTree(v));
+            });
+            return json;
         });
-        try (BufferedWriter writer = Files.newBufferedWriter(profileJson)) {
-            writer.write(GSON.toJson(json));
+        if (checkMetadataConflicts) {
+            for (String key : updates.keySet()) {
+                JsonElement value = committed.get(key);
+                if (value == null) {
+                    loadedMetadata.remove(key);
+                } else {
+                    loadedMetadata.add(key, value.deepCopy());
+                }
+            }
+        }
+    }
+
+    void enableMetadataConflictChecks() {
+        if (loadedMetadata == null) {
+            throw new IllegalStateException("The existing PostgreSQL profile has not been loaded.");
+        }
+        checkMetadataConflicts = true;
+    }
+
+    void verifyMetadataUnchanged() throws IOException {
+        if (!checkMetadataConflicts) return;
+        JsonObject current = ProfileMetadataStore.read(profileRoot.resolve("profile.json"));
+        for (String key : List.of("createdDatabases", "createdUsers", "adminUsername", "adminPassword",
+                "binaryFolderName", "step2Completed")) {
+            if (!Objects.equals(loadedMetadata.get(key), current.get(key))) {
+                throw new IOException("The PostgreSQL profile changed. Reopen the wizard and retry.");
+            }
         }
     }
 
@@ -558,45 +853,100 @@ public class PostgresProfile {
         saveToProfileJson(new HashMap<>());
     }
 
-    public void setupDatabase(ProgressListener listener) throws Exception {
-        ensureInstanceRunning(listener);
-        String url = "jdbc:postgresql://127.0.0.1:" + getPort() + "/postgres";
-        try (Connection conn = DriverManager.getConnection(url, adminUsername, adminPassword);
-                Statement stmt = conn.createStatement()) {
-            for (DatabaseInfo db : createdDatabases) {
-                stmt.execute("CREATE DATABASE " + db.name);
-            }
-            for (UserInfo user : createdUsers) {
-                stmt.execute(String.format("CREATE USER %s WITH PASSWORD '%s'", user.username, user.password));
-                for (UserGrant grant : user.grants) {
-                    stmt.execute(String.format("GRANT ALL PRIVILEGES ON DATABASE %s TO %s",
-                            grant.databaseId.equals("global") ? "postgres" : grant.databaseId, user.username));
-                }
-            }
-        }
-        step3Completed = true;
-        this.updateReadiness();
-        saveToProfileJson(Collections.singletonMap("step3Completed", true));
-    }
-
     public void updateReadiness() {
         this.isReady = step1Completed && step2Completed && step3Completed;
     }
 
     public void addCreatedDatabase(String name, String user, String permissions) throws IOException {
-        createdDatabases.removeIf(db -> db.name.equalsIgnoreCase(name));
-        createdDatabases.add(new DatabaseInfo(UUID.randomUUID().toString().substring(0, 8), name, user, permissions));
-        saveToProfileJson(Collections.singletonMap("createdDatabases", createdDatabases));
+        DatabaseInfo existing = createdDatabases.stream().filter(db -> db.name.equals(name)).findFirst().orElse(null);
+        if (existing == null) {
+            createdDatabases.add(new DatabaseInfo(UUID.randomUUID().toString().substring(0, 8), name, user, permissions));
+        } else {
+            if (user != null && !user.isBlank()) {
+                existing.user = user;
+            }
+            if (permissions != null && !permissions.isBlank()) {
+                existing.permissions = permissions;
+            }
+        }
+        DatabaseInfo saved = createdDatabases.stream().filter(db -> db.name.equals(name)).findFirst().orElseThrow();
+        saveCreatedRecord("createdDatabases", "name", saved.name, GSON.toJsonTree(saved).getAsJsonObject());
     }
 
     public void addCreatedUser(String username, String password, String host, List<UserGrant> grants)
             throws IOException {
-        createdUsers.removeIf(u -> u.username.equalsIgnoreCase(username));
-        UserInfo newUser = new UserInfo(UUID.randomUUID().toString().substring(0, 8), username, password, host);
-        if (grants != null)
-            newUser.grants.addAll(grants);
-        createdUsers.add(newUser);
-        saveToProfileJson(Collections.singletonMap("createdUsers", createdUsers));
+        UserInfo existing = createdUsers.stream().filter(u -> u.username.equals(username)).findFirst().orElse(null);
+        List<UserGrant> savedGrants = grants == null ? Collections.emptyList() : new ArrayList<>(grants);
+        if (existing == null) {
+            existing = new UserInfo(UUID.randomUUID().toString().substring(0, 8), username, password, host);
+            createdUsers.add(existing);
+        } else {
+            existing.password = password;
+            existing.host = host != null ? host : "localhost";
+            existing.grants.clear();
+        }
+        existing.grants.addAll(savedGrants);
+        JsonObject serialized = GSON.toJsonTree(existing).getAsJsonObject();
+        if (existing.password == null) serialized.add("password", com.google.gson.JsonNull.INSTANCE);
+        saveCreatedRecord("createdUsers", "username", existing.username, serialized);
+    }
+
+    private void saveCreatedRecord(String field, String identity, String name, JsonObject replacement)
+            throws IOException {
+        if (profileRoot == null) throw new IOException("The PostgreSQL profile has no directory.");
+        Files.createDirectories(profileRoot);
+        Path metadata = profileRoot.resolve("profile.json");
+        Map<String, JsonElement> expected = new HashMap<>();
+        if (checkMetadataConflicts) expected.put(field, loadedMetadata.get(field));
+        JsonObject committed = ProfileMetadataStore.update(metadata, expected, root -> {
+            JsonArray records = root.has(field) && !root.get(field).isJsonNull()
+                    ? root.getAsJsonArray(field) : new JsonArray();
+            JsonObject target = null;
+            for (JsonElement element : records) {
+                if (element.isJsonObject()) {
+                    JsonObject candidate = element.getAsJsonObject();
+                    if (candidate.has(identity) && !candidate.get(identity).isJsonNull()
+                            && name.equals(candidate.get(identity).getAsString())) {
+                        target = candidate;
+                        break;
+                    }
+                }
+            }
+            if (target == null) {
+                records.add(replacement);
+            } else {
+                if (replacement.has("grants") && target.has("grants") && !target.get("grants").isJsonNull()) {
+                    preserveGrantFields(target.getAsJsonArray("grants"), replacement.getAsJsonArray("grants"));
+                }
+                for (Map.Entry<String, JsonElement> entry : replacement.entrySet()) {
+                    target.add(entry.getKey(), entry.getValue());
+                }
+            }
+            root.add(field, records);
+            return root;
+        });
+        if (checkMetadataConflicts) {
+            loadedMetadata.add(field, committed.get(field).deepCopy());
+        }
+    }
+
+    private static void preserveGrantFields(JsonArray previous, JsonArray replacements) {
+        for (int i = 0; i < replacements.size(); i++) {
+            JsonObject replacement = replacements.get(i).getAsJsonObject();
+            for (JsonElement element : previous) {
+                if (element.isJsonObject()) {
+                    JsonObject existing = element.getAsJsonObject();
+                    if (Objects.equals(existing.get("databaseId"), replacement.get("databaseId"))) {
+                        JsonObject merged = existing.deepCopy();
+                        for (Map.Entry<String, JsonElement> entry : replacement.entrySet()) {
+                            merged.add(entry.getKey(), entry.getValue());
+                        }
+                        replacements.set(i, merged);
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     public void removeDatabase(String id) throws IOException {
