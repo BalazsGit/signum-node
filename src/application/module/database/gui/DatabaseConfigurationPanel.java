@@ -2,6 +2,7 @@ package application.module.database.gui;
 import application.utils.config.ModuleIds;
 
 import application.module.database.api.MariaDbApiModels.MainVersionInfo;
+import application.module.database.profile.ServerDatabaseAssignmentResolver.Engine;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.Constants;
 import application.module.node.Signum;
@@ -271,28 +272,32 @@ public class DatabaseConfigurationPanel extends JPanel {
         // Null is passed for the internal 'switch' actions as they are now handled by
         // tabs.
         SQLiteConfigurationPanel sqliteConfig = new SQLiteConfigurationPanel();
-        PostgreSQLConfigurationPanel postgresqlConfig = new PostgreSQLConfigurationPanel();
         MariaDBPanel mariadbProfiles = new MariaDBPanel();
-        MariaDBAssignmentsPanel mariadbAssignments = new MariaDBAssignmentsPanel(confFolder);
+        ServerDatabaseAssignmentsPanel mariadbAssignments = new ServerDatabaseAssignmentsPanel(confFolder, Engine.MARIADB);
+        PostgresPanel pgProfiles = new PostgresPanel();
+        ServerDatabaseAssignmentsPanel postgresAssignments =
+                new ServerDatabaseAssignmentsPanel(confFolder, Engine.POSTGRESQL);
 
         tabbedPane.addTab("SQLite", sqliteConfig);
-        tabbedPane.addTab("PostgreSQL", postgresqlConfig);
 
         // MariaDB: engine-level "Profiles | Assignments" split (mirrors the SQLite
         // engine tab). Profiles = the per-profile browser strip; Assignments = the
         // read-only resolver-driven table (redesign plan §4).
-        JTabbedPane mariadbTabs = new JTabbedPane();
-        GuiUtils.applyDefaultTabLayoutPolicy(mariadbTabs);
-        mariadbTabs.addTab("Profiles", mariadbProfiles);
-        mariadbTabs.addTab("Assignments", mariadbAssignments);
-        mariadbTabs.addChangeListener(e -> {
-            if (mariadbTabs.getSelectedComponent() == mariadbAssignments) {
-                mariadbAssignments.refresh();
-            }
-        });
-        tabbedPane.addTab("MariaDB", mariadbTabs);
+        tabbedPane.addTab("MariaDB", serverEngineTabs(mariadbProfiles, mariadbAssignments, mariadbAssignments::refresh));
+        tabbedPane.addTab("PostgreSQL", serverEngineTabs(pgProfiles, postgresAssignments, postgresAssignments::refresh));
 
         add(tabbedPane, BorderLayout.CENTER);
+    }
+
+    static JTabbedPane serverEngineTabs(JComponent profiles, JComponent assignments, Runnable refreshAssignments) {
+        JTabbedPane tabs = new JTabbedPane();
+        GuiUtils.applyDefaultTabLayoutPolicy(tabs);
+        tabs.addTab("Profiles", profiles);
+        tabs.addTab("Assignments", assignments);
+        tabs.addChangeListener(event -> {
+            if (tabs.getSelectedComponent() == assignments) refreshAssignments.run();
+        });
+        return tabs;
     }
 
     static class PropertyRow {

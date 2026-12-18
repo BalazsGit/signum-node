@@ -3,6 +3,7 @@ package application.module.node.gui.wizard.steps;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.node.gui.wizard.MariaDbProfileChoiceDialog;
 import application.module.node.gui.wizard.MariaDBProfileWizard;
+import application.module.node.gui.wizard.PostgresProfileWizard;
 import application.module.node.gui.wizard.ServerDatabaseProfileWizard;
 import application.module.node.gui.wizard.SqliteDatabaseProfileWizard;
 import application.module.node.gui.wizard.WizardContext;
@@ -228,6 +229,15 @@ public class DatabaseSelectionStep implements WizardStep {
             }
             return choice == MariaDbProfileChoiceDialog.Choice.INSTALL_LOCAL
                     ? MariaDBProfileWizard.show(null, suggestedProfileName)
+                    : ServerDatabaseProfileWizard.show(null, engine, suggestedProfileName);
+        }
+        if (engine == DatabaseEngine.POSTGRESQL) {
+            MariaDbProfileChoiceDialog.Choice choice = MariaDbProfileChoiceDialog.show(null, "PostgreSQL");
+            if (choice == null) {
+                return null; // cancelled at the choice
+            }
+            return choice == MariaDbProfileChoiceDialog.Choice.INSTALL_LOCAL
+                    ? PostgresProfileWizard.show(null, suggestedProfileName)
                     : ServerDatabaseProfileWizard.show(null, engine, suggestedProfileName);
         }
         return ServerDatabaseProfileWizard.show(null, engine, suggestedProfileName);

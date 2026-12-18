@@ -8,6 +8,7 @@ import application.module.node.Signum;
 import application.module.node.crypto.Crypto;
 import application.module.node.gui.NodePanel;
 import application.module.node.gui.wizard.MariaDBProfileAttachWizard;
+import application.module.node.gui.wizard.PostgresProfileAttachWizard;
 import application.module.node.gui.wizard.steps.DatabaseSelectionStep;
 import application.module.node.profile.EffectiveNodeProps;
 import application.module.node.profile.NodeProfile;
@@ -2089,6 +2090,9 @@ public class NodeConfigurationPanel extends JPanel {
         if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
             return "Create a new MariaDB profile (install, databases, users) or attach an existing one";
         }
+        if (engine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL) {
+            return "Create a new PostgreSQL profile (install, databases, users) or attach an existing one";
+        }
         if (engine == DatabaseConfigurationPanel.DatabaseEngine.SQLITE) {
             return "Create a SQLite database profile";
         }
@@ -2108,6 +2112,9 @@ public class NodeConfigurationPanel extends JPanel {
      */
     private DatabaseSelectionStep.DatabaseProfileWizardLauncher dbProfileWizardLauncher =
             productionDbProfileWizardLauncher();
+    private boolean customDbProfileWizardLauncher;
+    private java.util.function.BiFunction<Component, String, PostgresProfileAttachWizard.Selection>
+            postgresAttachWizardLauncher = PostgresProfileAttachWizard::show;
 
     /**
      * The panel's production launcher: MariaDB opens the attach variant
@@ -2120,15 +2127,25 @@ public class NodeConfigurationPanel extends JPanel {
             if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
                 return MariaDBProfileAttachWizard.show(null, suggested);
             }
+            if (engine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL) {
+                PostgresProfileAttachWizard.Selection selection = PostgresProfileAttachWizard.show(null, suggested);
+                return selection == null ? null : selection.profileName();
+            }
             return DatabaseSelectionStep.defaultProfileWizardLauncher(engine, suggested);
         };
     }
 
     /** @param launcher the substitute launcher (null restores the production SSOT). */
     void setDbProfileWizardLauncher(DatabaseSelectionStep.DatabaseProfileWizardLauncher launcher) {
+        customDbProfileWizardLauncher = launcher != null;
         this.dbProfileWizardLauncher = launcher != null
                 ? launcher
                 : productionDbProfileWizardLauncher();
+    }
+
+    void setPostgresAttachWizardLauncher(
+            java.util.function.BiFunction<Component, String, PostgresProfileAttachWizard.Selection> launcher) {
+        postgresAttachWizardLauncher = launcher != null ? launcher : PostgresProfileAttachWizard::show;
     }
 
     /**
@@ -2152,16 +2169,37 @@ public class NodeConfigurationPanel extends JPanel {
                 ? loadedProfileName.trim()
                 : ProfileNameSuggester.baseName(false, null, false, 0);
         String created;
+        PostgresProfileAttachWizard.Selection postgresSelection = null;
         try {
-            created = dbProfileWizardLauncher.create(engine, suggested);
+            if (engine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL && !customDbProfileWizardLauncher) {
+                postgresSelection = postgresAttachWizardLauncher.apply(this, suggested);
+                created = postgresSelection == null ? null : postgresSelection.profileName();
+            } else {
+                created = dbProfileWizardLauncher.create(engine, suggested);
+            }
         } catch (RuntimeException e) {
             nodeContextLogger().warn("The database profile wizard failed", e);
+            JOptionPane.showMessageDialog(this, "The database profile wizard failed: " + e.getMessage(),
+                    "Database profile", JOptionPane.ERROR_MESSAGE);
             return;
         } finally {
             jdbc.refreshProfiles();
         }
         if (created == null || created.trim().isEmpty()) {
             return; // cancelled
+        }
+        if (postgresSelection != null) {
+            try {
+                jdbc.linkPostgresSelection(created, postgresSelection.url(), postgresSelection.username());
+            } catch (IllegalStateException ex) {
+                nodeContextLogger().warn("The selected PostgreSQL connection could not be linked", ex);
+                JOptionPane.showMessageDialog(this, ex.getMessage(), "Database profile", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            updateAutoDbCheckboxesState();
+            updateDirtyStatus();
+            refreshUIColors();
+            return;
         }
         // Re-discover the profiles (the new one exists on disk now), select the
         // created profile, then enable the link mode (the link-change callback

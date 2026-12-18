@@ -30,10 +30,9 @@ import java.util.function.Function;
 /**
  * Wizard step 1.1 — database installation ("ha szükséges").
  * <p>
- * For server engines this step embeds the <b>existing</b> Database-module engine panel
- * (SSOT — no duplicated installer UI), which provides the complete flow: version
- * selection, <b>Download</b> (+ progress), extract, <b>Initialize</b> and configuration
- * (my.ini / postgres settings). An installed engine is detected via
+ * For server engines this step embeds the Database-module installer. Profile
+ * wizards show only version selection and download; subsequent steps handle
+ * instance configuration. An installed engine is detected via
  * {@link DatabaseConfigurationUtils#isDatabaseInstalled(DatabaseEngine)}; when the
  * engine is already installed the "Skip" option is pre-selected (the installation is
  * only mandatory when actually needed).
@@ -65,7 +64,7 @@ public class DatabaseInstallationStep implements WizardStep {
     private String builtForProfileName;
     private boolean builtForNewProfile;
     private DatabaseEngine currentEngine = null;
-    /** The (in-progress) profile name from the context — the download/install target for MariaDB. */
+    /** The (in-progress) profile name from the context — the download/install target. */
     private String currentProfileName = null;
     private boolean initialized = false;
     /** The lazily-built embedded installer panel (SSOT) — kept so the primary action can drive it. */
@@ -77,7 +76,7 @@ public class DatabaseInstallationStep implements WizardStep {
 
     /** Production wiring (node-setup wizard): real panels + disk check, with the Skip option. */
     public DatabaseInstallationStep() {
-        this(true, DatabaseInstallationStep::defaultEmbeddedPanel, DatabaseConfigurationUtils::isDatabaseInstalled);
+        this(true);
     }
 
     /**
@@ -127,8 +126,10 @@ public class DatabaseInstallationStep implements WizardStep {
                 if (!skipCheck.isSelected()) {
                     ensureEmbeddedPanel(); // lazily build when the user (un)checks "skip"
                 }
+                updateInstallationHeading();
                 content.revalidate();
                 content.repaint();
+                fireChangeListeners();
             });
             skipCheck.setAlignmentX(0f);
             content.add(skipCheck);
@@ -149,10 +150,13 @@ public class DatabaseInstallationStep implements WizardStep {
     /** Lazily builds the embedded installer panel for the current engine and profile. */
     private void ensureEmbeddedPanel() {
         if (currentEngine == null || (builtFor == currentEngine
-                && (currentEngine != DatabaseEngine.MARIADB || Objects.equals(builtForProfileName, currentProfileName)))) {
+                && Objects.equals(builtForProfileName, currentProfileName))) {
             return;
         }
         if (embeddedPanel instanceof MariaDBLegacyProfilePanel oldPanel) {
+            oldPanel.setStateChangeCallback(null);
+        }
+        if (embeddedPanel instanceof PostgreSQLConfigurationPanel oldPanel) {
             oldPanel.setStateChangeCallback(null);
         }
         embeddedSlot.removeAll();
@@ -161,7 +165,7 @@ public class DatabaseInstallationStep implements WizardStep {
         // needs to fill the window: no fixed preferred size (which would force a
         // horizontal scrollbar) and the horizontal policy is NEVER. The border is
         // removed so the content is not in a separate bordered panel.
-        Path profilePath = currentEngine == DatabaseEngine.MARIADB && !showSkip
+        Path profilePath = !showSkip
                 && currentProfileName != null && !currentProfileName.isBlank()
                 ? PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)
                         .resolve(currentEngine.toString()).resolve(currentProfileName) : null;
@@ -173,7 +177,14 @@ public class DatabaseInstallationStep implements WizardStep {
         // the primary button re-labels ("Download & Install" → "Next") immediately.
         if (content instanceof MariaDBLegacyProfilePanel mariaDBPanel) {
             mariaDBPanel.setStateChangeCallback(() -> {
-                updateMariaDbInstallationHeading();
+                updateInstallationHeading();
+                fireChangeListeners();
+            });
+        }
+        if (content instanceof PostgreSQLConfigurationPanel postgresPanel && currentProfileName != null
+                && !currentProfileName.isBlank()) {
+            postgresPanel.setStateChangeCallback(() -> {
+                updateInstallationHeading();
                 fireChangeListeners();
             });
         }
@@ -193,7 +204,8 @@ public class DatabaseInstallationStep implements WizardStep {
     /** The SSOT installer UI for a server engine (the Database module's own panel). */
     public static JComponent defaultEmbeddedPanel(DatabaseEngine engine, String profileName) {
         if (engine == DatabaseEngine.POSTGRESQL) {
-            return new PostgreSQLConfigurationPanel();
+            return profileName == null || profileName.isBlank()
+                    ? new PostgreSQLConfigurationPanel() : PostgreSQLConfigurationPanel.downloadContent(profileName);
         }
         // MariaDB: the headerless download/install content (version selection +
         // Download & Install + path), bound to the profile being created — its folder
@@ -236,7 +248,11 @@ public class DatabaseInstallationStep implements WizardStep {
         }
         boolean installed = embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel
                 ? Objects.equals(builtForProfileName, context.getName()) && mariaDBPanel.isEngineInstalledForProfile()
-                : installedCheck.apply(engine);
+                : embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                        && builtForProfileName != null && !builtForProfileName.isBlank()
+                        ? Objects.equals(builtForProfileName, context.getName())
+                                && postgresPanel.isEngineInstalledForProfile()
+                        : installedCheck.apply(engine);
         if (!installed) {
             return showSkip
                     ? "Complete the download & install below, or select 'Skip'."
@@ -278,7 +294,7 @@ public class DatabaseInstallationStep implements WizardStep {
             ensureEmbeddedPanel();
             statusLabel.setText(WizardTexts.wrap(
                     "Select the " + engine.getDisplayName() + " version and download & install it into this profile."));
-            updateMariaDbInstallationHeading();
+            updateInstallationHeading();
             panel.revalidate();
         } else {
             String status = installed
@@ -289,22 +305,36 @@ public class DatabaseInstallationStep implements WizardStep {
             if (!skipCheck.isSelected()) {
                 ensureEmbeddedPanel();
             }
-
+            updateInstallationHeading();
         }
     }
 
-    private void updateMariaDbInstallationHeading() {
+    private void updateInstallationHeading() {
         if (!showSkip) {
             statusLabel.setVisible(!(embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel)
                     || !mariaDBPanel.isEngineInstalledForProfile());
+            if (embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                    && builtForProfileName != null && !builtForProfileName.isBlank()) {
+                statusLabel.setVisible(!postgresPanel.isEngineInstalledForProfile());
+            }
             panel.revalidate();
             panel.repaint();
+        } else if (skipCheck.isSelected() && currentEngine == DatabaseEngine.POSTGRESQL) {
+            statusLabel.setText(WizardTexts.wrap(
+                    "Skip selected. Configure the database connection in the next step."));
+        } else if (!skipCheck.isSelected() && embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                && builtForProfileName != null && !builtForProfileName.isBlank()) {
+            String status = postgresPanel.isEngineInstalledForProfile()
+                    ? "PostgreSQL is installed for this profile. Initialize it in the Database module before connecting."
+                    : "PostgreSQL is not installed for this profile yet — use the installer below.";
+            statusLabel.setText(WizardTexts.wrap(status));
         }
     }
 
     @Override
     public boolean autoSkip(WizardContext context) {
-        return context.getEngine() == DatabaseEngine.SQLITE;
+        return context.getEngine() == DatabaseEngine.SQLITE
+                || (context.getEngine() == DatabaseEngine.POSTGRESQL && context.isAttachToExistingProfile());
     }
 
     /**
@@ -313,9 +343,8 @@ public class DatabaseInstallationStep implements WizardStep {
      * the engine is installed the button reverts to the default "Next"/"Finish"
      * label (this method returns {@code null}).
      * <p>
-     * The label is only offered when the embedded installer actually exposes a
-     * programmatic download trigger ({@link MariaDBLegacyProfilePanel#triggerDownload()}),
-     * so engines without one keep the normal navigation flow.
+     * The label is only offered when the embedded installer exposes a
+     * programmatic download trigger.
      * </p>
      */
     @Override
@@ -337,6 +366,11 @@ public class DatabaseInstallationStep implements WizardStep {
             // MariaDB, which is wrong for a new profile that hasn't downloaded yet.)
             return Objects.equals(builtForProfileName, context.getName()) && mariaDBPanel.isEngineInstalledForProfile()
                     ? null : "Download & Install";
+        }
+        if (embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                && builtForProfileName != null && !builtForProfileName.isBlank()) {
+            return Objects.equals(builtForProfileName, context.getName())
+                    && postgresPanel.isEngineInstalledForProfile() ? null : "Download & Install";
         }
         // Non-MariaDB engines: use the system-level check (no profile-specific panel).
         DatabaseEngine engine = context.getEngine() == null ? DatabaseEngine.SQLITE : context.getEngine();
@@ -364,6 +398,10 @@ public class DatabaseInstallationStep implements WizardStep {
                 && Objects.equals(builtForProfileName, context.getName())) {
             return mariaDBPanel.isDownloadReady();
         }
+        if (embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                && Objects.equals(builtForProfileName, context.getName())) {
+            return postgresPanel.isDownloadReady();
+        }
         // Defensive fallback: the label is declared but the panel is not the
         // expected installer for this profile — keep the action reachable (the
         // normal fall-through behavior of performPrimaryAction).
@@ -382,6 +420,12 @@ public class DatabaseInstallationStep implements WizardStep {
                 && Objects.equals(builtForProfileName, context.getName())) {
             mariaDBPanel.triggerDownload();
             return true; // stay on the step until the install completes
+        }
+        if (embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                && builtForProfileName != null && !builtForProfileName.isBlank()
+                && Objects.equals(builtForProfileName, context.getName())) {
+            postgresPanel.triggerDownload();
+            return true;
         }
         return false;
     }
@@ -428,6 +472,11 @@ public class DatabaseInstallationStep implements WizardStep {
                 && Files.isDirectory(mariaDBPanel.getProfile().getProfileRootPath())) {
             context.markDbProfileCreated(builtForProfileName);
         }
+        if (!showSkip && builtForNewProfile && context != null
+                && embeddedPanel instanceof PostgreSQLConfigurationPanel postgresPanel
+                && postgresPanel.isEngineInstalledForProfile()) {
+            context.markDbProfileCreated(builtForProfileName);
+        }
     }
 
     /**
@@ -435,7 +484,7 @@ public class DatabaseInstallationStep implements WizardStep {
      * <p>
      * The profile name is the download/install target for the server engines
      * (e.g. MariaDB downloads into {@code ./database/MariaDB/<name>/}), so the
-     * factory needs it in addition to the engine (PostgreSQL ignores it).
+     * factory needs it in addition to the engine.
      * </p>
      */
     @FunctionalInterface

@@ -54,6 +54,61 @@ import static org.mockito.Mockito.mockStatic;
 @DisplayName("JdbcConfigurationPanel (mode-aware unified JDBC row)")
 class JdbcConfigurationPanelTest {
 
+    @Test
+    void linkedPostgresProfileSelectsPortableDatabaseAndUser(@org.junit.jupiter.api.io.TempDir Path root)
+            throws Exception {
+        Path profile = root.resolve("PostgreSQL").resolve("pg");
+        Files.createDirectories(profile);
+        Files.writeString(profile.resolve("profile.json"), """
+                {"createdDatabases":[{"id":"one","name":"first"},{"id":"two","name":"second"}],
+                 "createdUsers":[
+                   {"username":"alice","password":"one","grants":[{"databaseId":"first","permissions":"ALL"}]},
+                   {"username":"bob","password":"two","grants":[{"databaseId":"second","permissions":"CONNECT"}]}]}
+                """);
+        onEdt(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
+                JdbcConfigurationPanel panel = buildPanel(new ArrayList<>());
+                panel.loadInitial("PostgreSQL:pg", "jdbc:postgresql://localhost:5432/second", "bob", "two");
+                assertTrue(panel.isLinkedMode());
+                assertEquals("jdbc:postgresql://localhost:5432/second", panel.getJdbcUrl());
+                assertEquals("bob", panel.getUsername());
+                assertEquals("two", panel.getPassword());
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void linkedPostgresSelectionPrefersExactCaseForDatabaseAndRole(
+            @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        Path profile = root.resolve("PostgreSQL").resolve("pg");
+        Files.createDirectories(profile);
+        Files.writeString(profile.resolve("profile.json"), """
+                {"databases":[
+                   {"name":"ledger","url":"jdbc:postgresql://localhost:5432/ledger",
+                    "users":[{"username":"alice","password":"wrong-database"}]},
+                   {"name":"Ledger","url":"jdbc:postgresql://localhost:5432/Ledger",
+                    "users":[{"username":"Alice","password":"wrong-user"},
+                             {"username":"alice","password":"correct"}]}]}
+                """);
+        onEdt(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(root);
+                JdbcConfigurationPanel panel = buildPanel(new ArrayList<>());
+                panel.loadInitial("PostgreSQL:pg", "jdbc:postgresql://localhost:5432/Ledger", "alice", "correct");
+                assertEquals("jdbc:postgresql://localhost:5432/Ledger", panel.getJdbcUrl());
+                assertEquals("alice", panel.getUsername());
+                assertEquals("correct", panel.getPassword());
+            }
+            return null;
+        });
+    }
+
     private static final String PROFILE = "jdbc-panel-unit-test";
     private static final String PROFILE_URL = "jdbc:sqlite:file:./database/SQLite/" + PROFILE + "/signum.sqlite.db";
     private static final Path PROFILE_DIR = Path.of("database", "SQLite", PROFILE);
@@ -83,6 +138,18 @@ class JdbcConfigurationPanelTest {
 
     private static JdbcConfigurationPanel buildPanel(List<JdbcConfigurationPanel.JdbcState> changes) {
         return new JdbcConfigurationPanel("./conf", null, (panel, state) -> changes.add(state));
+    }
+
+    private static void assertUnsavedSelection(JComponent component) throws Exception {
+        onEdt(() -> {
+            JComboBox<?> combo = (JComboBox<?>) component;
+            assertTrue(combo.isEnabled());
+            assertFalse(combo.isEditable());
+            assertEquals(ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR ? GuiColors.getSelected() : GuiColors.getUnsaved(),
+                    combo.getForeground());
+            assertEquals("Status: Unsaved", combo.getToolTipText());
+            return null;
+        });
     }
 
     private static JLabel findLabel(java.awt.Container root, String text) {
@@ -173,6 +240,104 @@ class JdbcConfigurationPanelTest {
                 } finally {
                     frame.dispose();
                 }
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void postgresRefreshPreservesConnectionWhenProfileDisappearsOrCannotLoad() throws Exception {
+        onEdt(() -> {
+            for (boolean removeName : List.of(true, false)) {
+                List<String> profiles = new ArrayList<>(List.of("chosen", "other"));
+                java.util.concurrent.atomic.AtomicBoolean available = new java.util.concurrent.atomic.AtomicBoolean(true);
+                DatabaseConfigurationUtils.DbProfile profile = new DatabaseConfigurationUtils.DbProfile();
+                DatabaseConfigurationUtils.DbInstance database = new DatabaseConfigurationUtils.DbInstance();
+                database.name = "app";
+                database.url = "jdbc:postgresql://localhost:5432/app";
+                DatabaseConfigurationUtils.DbUser account = new DatabaseConfigurationUtils.DbUser();
+                account.username = "alice";
+                account.password = "secret";
+                account.host = "localhost";
+                database.users.add(account);
+                profile.databases.add(database);
+                try (MockedStatic<DatabaseConfigurationUtils> utils =
+                        mockStatic(DatabaseConfigurationUtils.class, CALLS_REAL_METHODS)) {
+                    utils.when(() -> DatabaseConfigurationUtils.getProfileNames("./conf", "PostgreSQL"))
+                            .thenAnswer(invocation -> new ArrayList<>(profiles));
+                    utils.when(() -> DatabaseConfigurationUtils.loadProfile("./conf", "PostgreSQL", "chosen"))
+                            .thenAnswer(invocation -> available.get() ? profile : null);
+                    JdbcConfigurationPanel panel = buildPanel(linkChanges);
+                    panel.loadInitial("PostgreSQL:chosen", database.url, "alice", "secret");
+                    assertEquals("PostgreSQL:chosen", panel.getLink());
+                    available.set(false);
+                    if (removeName) profiles.remove("chosen");
+                    panel.refreshProfiles();
+                    assertFalse(panel.isLinkedMode());
+                    assertEquals("PostgreSQL:chosen", panel.getUnresolvedRecordedLink());
+                    assertEquals(database.url, panel.getJdbcUrl());
+                    assertEquals("alice", panel.getUsername());
+                    assertEquals("secret", panel.getPassword());
+                    assertTrue(labelTexts(panel).stream().anyMatch(text -> text.contains("Cannot load the linked profile")));
+                }
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void missingRecordedPostgresProfileRetainsItsAssignmentAndCredentials() throws Exception {
+        onEdt(() -> {
+            try (MockedStatic<DatabaseConfigurationUtils> utils =
+                    mockStatic(DatabaseConfigurationUtils.class, CALLS_REAL_METHODS)) {
+                utils.when(() -> DatabaseConfigurationUtils.getProfileNames("./conf", "PostgreSQL"))
+                        .thenReturn(List.of());
+                utils.when(() -> DatabaseConfigurationUtils.loadProfile("./conf", "PostgreSQL", "missing"))
+                        .thenReturn(null);
+                JdbcConfigurationPanel panel = buildPanel(linkChanges);
+                String url = "jdbc:postgresql://localhost:5432/app";
+                panel.loadInitial("PostgreSQL:missing", url, "alice", "secret");
+                assertFalse(panel.isLinkedMode());
+                assertEquals("PostgreSQL:missing", panel.getUnresolvedRecordedLink());
+                assertEquals(url, panel.getJdbcUrl());
+                assertEquals("alice", panel.getUsername());
+                assertEquals("secret", panel.getPassword());
+                assertTrue(labelTexts(panel).stream().anyMatch(text -> text.contains("Cannot load the linked profile")));
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void postgresUrlDoesNotPreserveAnUnrelatedMissingSqliteLink() throws Exception {
+        onEdt(() -> {
+            JdbcConfigurationPanel panel = buildPanel(linkChanges);
+            panel.loadInitial("SQLite:missing-" + java.util.UUID.randomUUID(),
+                    "jdbc:postgresql://localhost:5432/app", "alice", "secret");
+            assertFalse(panel.isLinkedMode());
+            assertEquals("", panel.getUnresolvedRecordedLink());
+            return null;
+        });
+    }
+
+    @Test
+    void postgresIncompleteProfileRequiresAnAvailableUser() throws Exception {
+        onEdt(() -> {
+            DatabaseConfigurationUtils.DbProfile profile = new DatabaseConfigurationUtils.DbProfile();
+            DatabaseConfigurationUtils.DbInstance database = new DatabaseConfigurationUtils.DbInstance();
+            database.name = "app";
+            database.url = "jdbc:postgresql://localhost:5432/app";
+            profile.databases.add(database);
+            try (MockedStatic<DatabaseConfigurationUtils> utils =
+                    mockStatic(DatabaseConfigurationUtils.class, CALLS_REAL_METHODS)) {
+                utils.when(() -> DatabaseConfigurationUtils.getProfileNames("./conf", "PostgreSQL"))
+                        .thenReturn(List.of("chosen"));
+                utils.when(() -> DatabaseConfigurationUtils.loadProfile("./conf", "PostgreSQL", "chosen"))
+                        .thenReturn(profile);
+                JdbcConfigurationPanel panel = buildPanel(linkChanges);
+                panel.loadInitial("PostgreSQL:chosen", database.url, "", "");
+                assertEquals("Select a user for the linked profile.", panel.getValidationError());
+                assertTrue(labelTexts(panel).contains("Select a user."));
             }
             return null;
         });
@@ -466,8 +631,7 @@ class JdbcConfigurationPanelTest {
                 panel.refreshColors();
                 return null;
             });
-            assertEquals(GuiColors.getUnsaved(), panel.getProfileComboComponent().getForeground(),
-                    "the switched profile must color the row unsaved");
+            assertUnsavedSelection(panel.getProfileComboComponent());
         } finally {
             Files.deleteIfExists(otherDir);
         }
@@ -834,9 +998,7 @@ class JdbcConfigurationPanelTest {
             });
             assertTrue(labelTexts(panel).stream().anyMatch(t -> t.startsWith("Profile") && t.endsWith(" *")),
                     "the Profile row must be flagged after the selection; " + labelTexts(panel));
-            assertEquals(GuiColors.getUnsaved(),
-                    onEdt(() -> panel.getProfileComboComponent().getForeground()),
-                    "the profile select must be unsaved after the selection");
+            assertUnsavedSelection(panel.getProfileComboComponent());
             assertEquals(GuiColors.getUnsaved(),
                     onEdt(() -> panel.getPreviewField().getForeground()),
                     "the URL preview must be unsaved after the selection (the URL differs)");
@@ -889,9 +1051,7 @@ class JdbcConfigurationPanelTest {
             });
             assertEquals("jdbc:sqlite:file:./database/SQLite/" + PROFILE + "/alt-unit.db",
                     panel.getJdbcUrl(), "the composed URL must follow the selection");
-            assertEquals(GuiColors.getUnsaved(),
-                    onEdt(() -> panel.getDbFileComboComponent().getForeground()),
-                    "a switched DB file must be unsaved immediately");
+            assertUnsavedSelection(panel.getDbFileComboComponent());
 
             // 2) manual mode: the select is editable again and the composed URL
             //    and the row must track the LIVE editor text, not the uncommitted
@@ -1245,7 +1405,7 @@ class JdbcConfigurationPanelTest {
     }
 
     @Test
-    @DisplayName("selecting another profile is an unsaved (red) change against the unchanged baseline")
+    @DisplayName("selecting another profile is an unsaved change against the unchanged baseline")
     void selectingAnotherProfileIsUnsavedNotSaved() throws Exception {
         Path otherDir = Path.of("database", "SQLite", "zzz-other-profile");
         boolean otherCreated = false;
@@ -1273,9 +1433,7 @@ class JdbcConfigurationPanelTest {
                 panel.refreshColors();
                 return null;
             });
-            assertEquals(GuiColors.getUnsaved(),
-                    onEdt(() -> panel.getProfileComboComponent().getForeground()),
-                    "a link change is UNSAVED against the baseline — never SAVED (yellow) before an explicit save");
+            assertUnsavedSelection(panel.getProfileComboComponent());
         } finally {
             if (otherCreated) {
                 Files.deleteIfExists(otherDir);
@@ -1345,9 +1503,7 @@ class JdbcConfigurationPanelTest {
                 panel.refreshColors();
                 return null;
             });
-            assertEquals(GuiColors.getUnsaved(),
-                    onEdt(() -> panel.getProfileComboComponent().getForeground()),
-                    "the restored change is still unsaved (the baselines did not move)");
+            assertUnsavedSelection(panel.getProfileComboComponent());
 
             // ...and after an explicit save (the baselines move), the same
             // round trip restores it as APPLIED (green).
@@ -1452,9 +1608,7 @@ class JdbcConfigurationPanelTest {
                 panel.refreshColors();
                 return null;
             });
-            assertEquals(GuiColors.getUnsaved(),
-                    onEdt(() -> panel.getDbFileComboComponent().getForeground()),
-                    "the restored pick is still unsaved (the baselines did not move)");
+            assertUnsavedSelection(panel.getDbFileComboComponent());
         } finally {
             if (mariaCreated) {
                 Files.deleteIfExists(mariaDir.resolve("profile.json"));

@@ -69,6 +69,16 @@ class SQLiteConfigurationPanelTest {
     private Path temporaryConfRoot;
 
     @Test
+    void showsNoticeThatProfileSettingsAreNotUsed() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IconFontSwing.register(FontAwesome.getIconFont());
+            SQLiteConfigurationPanel panel = new SQLiteConfigurationPanel();
+            panel.loadProfile("notice-test-" + System.nanoTime(), new GlobalSettings());
+            assertNotNull(findLabel(panel, SQLiteConfigurationPanel.UNUSED_SETTINGS_NOTICE));
+        });
+    }
+
+    @Test
     void sqliteRowsUseSharedTableHoverInSectionsAndSearch() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             IconFontSwing.register(FontAwesome.getIconFont());

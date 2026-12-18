@@ -57,6 +57,21 @@ class SqliteProfileConfigDialogTest {
     }
 
     @Test
+    void showsNoticeThatProfileSettingsAreNotUsed() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        runOnEdt(() -> {
+            JDialog dialog = SqliteProfileConfigDialog.buildDialog(null, "notice-test");
+            try {
+                JPanel header = (JPanel) contentOf(dialog).getComponent(0);
+                assertEquals(SQLiteConfigurationPanel.UNUSED_SETTINGS_NOTICE,
+                        ((JLabel) header.getComponent(1)).getText());
+            } finally {
+                dialog.dispose();
+            }
+        });
+    }
+
+    @Test
     void settingRowsHaveHoverAndNoTopBorder() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
         runOnEdt(() -> {

@@ -759,19 +759,24 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         String url = getJdbcUrl();
         previewField.setText(url.isEmpty() ? "(no database URL)" : url);
         updateValidationDisplay();
-        updateMissingMariaDbSelections();
+        updateMissingServerSelections();
     }
 
-    private void updateMissingMariaDbSelections() {
+    private static boolean isServerEngine(DatabaseConfigurationPanel.DatabaseEngine engine) {
+        return engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB
+                || engine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL;
+    }
+
+    private void updateMissingServerSelections() {
         boolean failedLink = !linked && !unavailableLink.isEmpty()
-                && getEngine() == DatabaseConfigurationPanel.DatabaseEngine.MARIADB;
-        boolean mariaDbProfile = linked && getEngine() == DatabaseConfigurationPanel.DatabaseEngine.MARIADB
+                && isServerEngine(getEngine());
+        boolean serverProfile = linked && isServerEngine(getEngine())
                 && !getProfileName().isEmpty();
-        boolean profileUnavailable = mariaDbProfile && currentProfile == null;
+        boolean profileUnavailable = serverProfile && currentProfile == null;
         DbInstance instance = selectedInstance();
-        boolean databaseMissing = mariaDbProfile && !profileUnavailable
+        boolean databaseMissing = serverProfile && !profileUnavailable
                 && (instance == null || instance.name == null || instance.name.isBlank());
-        boolean userMissing = mariaDbProfile && !profileUnavailable && getUsername().isBlank();
+        boolean userMissing = serverProfile && !profileUnavailable && getUsername().isBlank();
         missingDatabaseLabel.setForeground(GuiColors.getContrastRed());
         missingUserLabel.setForeground(GuiColors.getContrastRed());
         missingDatabaseLabel.setText(failedLink ? "<html>Cannot load the linked profile."
@@ -793,12 +798,12 @@ public class JdbcConfigurationPanel extends RowTablePanel {
 
     /**
      * The save-block for the editor: SQLite requires a {@code .db} file; a
-     * linked MariaDB profile requires the minimum the node needs to connect —
+     * linked server profile requires the minimum the node needs to connect —
      * a database and a user. Both return {@code null} when saveable.
      */
     public String getValidationError() {
         if (!isSqlite()) {
-            return linkedMariaDbValidationError();
+            return linkedServerValidationError();
         }
         SqliteDatabasePaths.SqliteUrlParts parts = SqliteDatabasePaths.splitUrl(getJdbcUrl());
         return parts != null && SqliteDatabasePaths.isDbFile(parts.fileName())
@@ -807,20 +812,20 @@ public class JdbcConfigurationPanel extends RowTablePanel {
     }
 
     /**
-     * A linked MariaDB profile is saveable only when it provides the minimum
+     * A linked server profile is saveable only when it provides the minimum
      * the node needs to connect: a database and a user. A half-finished
      * profile (either missing) keeps its red "Select a database / user"
-     * warning (shown by {@link #updateMissingMariaDbSelections}) and blocks
+     * warning (shown by {@link #updateMissingServerSelections}) and blocks
      * the save; the user may still complete the profile later (the wizard and
      * the Database module allow it) — the node simply refuses to link to an
      * incomplete one.
      *
-     * @return an error message when the linked MariaDB profile is incomplete,
+     * @return an error message when the linked server profile is incomplete,
      *         {@code null} when saveable (or the profile is not a linked
-     *         MariaDB one)
+     *         server profile)
      */
-    private String linkedMariaDbValidationError() {
-        if (getEngine() != DatabaseConfigurationPanel.DatabaseEngine.MARIADB
+    private String linkedServerValidationError() {
+        if (!isServerEngine(getEngine())
                 || !linked || getProfileName().isEmpty()) {
             return null;
         }
@@ -840,7 +845,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
     private void updateValidationDisplay() {
         String error = getValidationError();
         // Only the SQLite file check uses the general validation label and the
-        // red database combo; the linked-MariaDB incompleteness is reported by
+        // red database combo; linked-server incompleteness is reported by
         // the per-field labels (missingDatabaseLabel / missingUserLabel). Both
         // cases still block the save via getValidationError().
         boolean show = error != null && isSqlite();
@@ -942,7 +947,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         return linked;
     }
 
-    /** A recorded link retained while its MariaDB profile cannot be loaded. */
+    /** A recorded link retained while its server profile cannot be loaded. */
     public String getUnresolvedRecordedLink() {
         return unresolvedRecordedLink;
     }
@@ -1071,7 +1076,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
             engineCombo.setSelectedItem(engine);
             refreshProfileList();
             profileCombo.setSelectedItem(profileName);
-            if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB
+            if (isServerEngine(engine)
                     && !profileName.equals(getProfileName())) {
                 LOGGER.warn("Database link '{}' disappeared from the profile list while loading", value);
                 loadFailedLink(value, preferredUrl, preferredUser, preferredPassword, recorded);
@@ -1079,7 +1084,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
             }
             setLinkedInternal(true);
             refreshInstanceList();
-            if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB && currentProfile == null) {
+            if (isServerEngine(engine) && currentProfile == null) {
                 LOGGER.warn("Database link '{}' became unavailable while loading", value);
                 loadFailedLink(value, preferredUrl, preferredUser, preferredPassword, recorded);
                 return;
@@ -1095,11 +1100,67 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         updatePreviewText();
     }
 
+    /** Links the exact PostgreSQL connection chosen in the profile wizard. */
+    public void linkPostgresSelection(String profileName, String url, String username) {
+        if (getEngine() != DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL) {
+            throw new IllegalStateException("Select the PostgreSQL engine before linking a PostgreSQL profile.");
+        }
+        DbProfile profile = DatabaseConfigurationUtils.loadProfile(confFolder, "PostgreSQL", profileName);
+        DbInstance instance = null;
+        DbUser account = null;
+        if (profile != null) {
+            for (DbInstance candidate : profile.databases) {
+                if (java.util.Objects.equals(candidate.url, url)) {
+                    for (DbUser user : candidate.users) {
+                        if (java.util.Objects.equals(user.username, username)) {
+                            instance = candidate;
+                            account = user;
+                            break;
+                        }
+                    }
+                }
+                if (account != null) break;
+            }
+        }
+        if (instance == null || account == null) {
+            throw new IllegalStateException("The selected PostgreSQL connection is no longer available.");
+        }
+        refreshProfileList();
+        if (!comboContains(profileCombo, profileName)) {
+            throw new IllegalStateException("The selected PostgreSQL profile is no longer available.");
+        }
+        programmaticDepth++;
+        try {
+            engineCombo.setSelectedItem(DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL);
+            profileCombo.setSelectedItem(profileName);
+            setLinkedInternal(true);
+            currentProfile = profile;
+            dbCombo.removeAllItems();
+            profile.databases.forEach(dbCombo::addItem);
+            dbCombo.setSelectedItem(instance);
+            refreshUserList();
+            userCombo.setSelectedItem(account);
+            syncPasswordFromUser();
+            unavailableLink = "";
+            unresolvedRecordedLink = "";
+        } finally {
+            programmaticDepth--;
+        }
+        applyModeVisibility();
+        lastProfileLink = getLink();
+        fireLinkChanged();
+    }
+
     private void loadFailedLink(String value, String url, String username, String password, boolean recorded) {
         String previousRecorded = unresolvedRecordedLink;
         loadManual(url, username, password);
+        DatabaseConfigurationPanel.DatabaseEngine urlEngine = engineFromUrl(url);
+        int separator = value == null ? -1 : value.indexOf(':');
+        boolean postgresLink = separator > 0 && parseEngine(value.substring(0, separator).trim())
+                == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL;
         if (value != null && !value.isBlank()
-                && engineFromUrl(url) == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
+                && (urlEngine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB
+                        || (urlEngine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL && postgresLink))) {
             unresolvedRecordedLink = recorded ? value.trim() : previousRecorded;
             unavailableLink = unresolvedRecordedLink.isEmpty() ? value.trim() : unresolvedRecordedLink;
             updatePreviewText();
@@ -1529,8 +1590,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
     /** Re-scans the database profiles of the current engine into the select. */
     public void refreshProfiles() {
         JdbcState previous = getState();
-        boolean hadMariaDbProfile = linked
-                && getEngine() == DatabaseConfigurationPanel.DatabaseEngine.MARIADB && currentProfile != null;
+        boolean hadServerProfile = linked && isServerEngine(getEngine()) && currentProfile != null;
         boolean failedProfileRefresh = false;
         String selectedProfile = getProfileName();
         DbUser selectedUser = (DbUser) userCombo.getSelectedItem();
@@ -1548,7 +1608,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
             refreshSqlitePathOptions();
             if (linked) {
                 refreshInstanceList();
-                if (hadMariaDbProfile && currentProfile == null) {
+                if (hadServerProfile && currentProfile == null) {
                     LOGGER.warn("Database link '{}' became unavailable during profile refresh", previous.link());
                     loadFailedLink(previous.link(), previous.url(), previous.username(), previous.password(), true);
                     if (!comboContains(profileCombo, selectedProfile)) {
@@ -1732,9 +1792,18 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         DbInstance wanted = null;
         for (int i = 0; i < dbCombo.getItemCount(); i++) {
             Object item = dbCombo.getItemAt(i);
-            if (item instanceof DbInstance d && d.url != null && wantedUrl.equalsIgnoreCase(d.url.trim())) {
+            if (item instanceof DbInstance d && d.url != null && wantedUrl.equals(d.url.trim())) {
                 wanted = d;
                 break;
+            }
+        }
+        if (wanted == null) {
+            for (int i = 0; i < dbCombo.getItemCount(); i++) {
+                Object item = dbCombo.getItemAt(i);
+                if (item instanceof DbInstance d && d.url != null && wantedUrl.equalsIgnoreCase(d.url.trim())) {
+                    wanted = d;
+                    break;
+                }
             }
         }
         if (wanted == null && dbCombo.getItemCount() > 0) {
@@ -1743,12 +1812,25 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         dbCombo.setSelectedItem(wanted);
         refreshUserList();
         if (preferredUser != null && !preferredUser.trim().isEmpty()) {
+            DbUser preferred = null;
             for (int i = 0; i < userCombo.getItemCount(); i++) {
                 DbUser user = userCombo.getItemAt(i);
-                if (user != null && preferredUser.trim().equalsIgnoreCase(user.username)) {
-                    userCombo.setSelectedItem(user);
+                if (user != null && preferredUser.trim().equals(user.username)) {
+                    preferred = user;
                     break;
                 }
+            }
+            if (preferred == null) {
+                for (int i = 0; i < userCombo.getItemCount(); i++) {
+                    DbUser user = userCombo.getItemAt(i);
+                    if (user != null && preferredUser.trim().equalsIgnoreCase(user.username)) {
+                        preferred = user;
+                        break;
+                    }
+                }
+            }
+            if (preferred != null) {
+                userCombo.setSelectedItem(preferred);
             }
         }
     }
@@ -1933,7 +2015,7 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         paint(passField, passLabel,
                 statusOfValue(getPassword(), appliedState.password(), savedState.password()));
         updateValidationDisplay();
-        updateMissingMariaDbSelections();
+        updateMissingServerSelections();
     }
 
     /**

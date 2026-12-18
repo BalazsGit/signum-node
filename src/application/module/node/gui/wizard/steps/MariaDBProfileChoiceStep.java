@@ -72,6 +72,7 @@ public class MariaDBProfileChoiceStep implements WizardStep {
     private final javax.swing.JEditorPane statusLabel = WizardTexts.info("");
     private final Supplier<Set<String>> existingProfiles;
     private final Function<String, Boolean> loadable;
+    private final String engine;
 
     /** Live navigation context (bound by the controller; null in standalone use). */
     private WizardContext boundContext = null;
@@ -83,8 +84,13 @@ public class MariaDBProfileChoiceStep implements WizardStep {
      * and the database-module loader as the loadability check.
      */
     public MariaDBProfileChoiceStep() {
-        this(MariaDBProfileChoiceStep::repositoryProfiles,
-                MariaDBProfileChoiceStep::repositoryLoadable);
+        this(MARIADB_ENGINE);
+    }
+
+    /** Uses the same profile-choice presentation for either server engine. */
+    public MariaDBProfileChoiceStep(String engine) {
+        this(engine, () -> new HashSet<>(DatabaseConfigurationUtils.getProfileNames(null, engine)),
+                name -> DatabaseConfigurationUtils.loadProfile(null, engine, name) != null);
     }
 
     /**
@@ -95,6 +101,15 @@ public class MariaDBProfileChoiceStep implements WizardStep {
      */
     public MariaDBProfileChoiceStep(Supplier<Set<String>> existingProfiles,
             Function<String, Boolean> loadable) {
+        this(MARIADB_ENGINE, existingProfiles, loadable);
+    }
+
+    public MariaDBProfileChoiceStep(String engine, Supplier<Set<String>> existingProfiles,
+            Function<String, Boolean> loadable) {
+        if (!MARIADB_ENGINE.equals(engine) && !"PostgreSQL".equals(engine)) {
+            throw new IllegalArgumentException("Unsupported server engine: " + engine);
+        }
+        this.engine = engine;
         this.existingProfiles = existingProfiles;
         this.loadable = loadable;
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
@@ -102,7 +117,7 @@ public class MariaDBProfileChoiceStep implements WizardStep {
         content.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
         panel.setOpaque(false);
 
-        javax.swing.JEditorPane title = WizardTexts.heading("Select a MariaDB profile");
+        javax.swing.JEditorPane title = WizardTexts.heading("Select a " + engine + " profile");
         title.setAlignmentX(0f);
         title.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         content.add(title);
@@ -114,7 +129,7 @@ public class MariaDBProfileChoiceStep implements WizardStep {
         content.add(Box.createVerticalStrut(12));
 
         javax.swing.JTextArea info = createInfoArea(
-                "Choose an existing MariaDB profile to attach the node connection to it, "
+                "Choose an existing " + engine + " profile to attach the node connection to it, "
                         + "or type a name to create a new one.");
         info.setAlignmentX(0f);
         content.add(info);
@@ -136,16 +151,6 @@ public class MariaDBProfileChoiceStep implements WizardStep {
                 onChanged();
             }
         });
-    }
-
-    /** The production candidate list (SSOT: the database-module discovery). */
-    private static Set<String> repositoryProfiles() {
-        return new HashSet<>(DatabaseConfigurationUtils.getProfileNames(null, MARIADB_ENGINE));
-    }
-
-    /** The production loadability check (the profile.json must parse). */
-    private static boolean repositoryLoadable(String name) {
-        return DatabaseConfigurationUtils.loadProfile(null, MARIADB_ENGINE, name) != null;
     }
 
     /** Creates a wrapped, non-editable info area (same look as the name step). */
@@ -229,12 +234,12 @@ public class MariaDBProfileChoiceStep implements WizardStep {
 
     @Override
     public String getId() {
-        return "mariadb-profile-choice";
+        return "PostgreSQL".equals(engine) ? "postgresql-profile-choice" : "mariadb-profile-choice";
     }
 
     @Override
     public String getTitle() {
-        return "MariaDB profile";
+        return engine + " profile";
     }
 
     @Override
@@ -342,7 +347,7 @@ public class MariaDBProfileChoiceStep implements WizardStep {
         clearConnectionData(context);
         try {
             DatabaseConfigurationUtils.DbProfile profile =
-                    DatabaseConfigurationUtils.loadProfile(null, MARIADB_ENGINE, profileName);
+                    DatabaseConfigurationUtils.loadProfile(null, engine, profileName);
             if (profile == null || profile.databases.isEmpty()) {
                 return;
             }
@@ -438,6 +443,12 @@ public class MariaDBProfileChoiceStep implements WizardStep {
         context.setDbJdbcUrl(null);
         context.setDbUser("");
         context.setDbPassword("");
+        if ("PostgreSQL".equals(engine)) {
+            context.setDbName("");
+            context.setDbPort(-1);
+            context.setAdminUsername(null);
+            context.setAdminPassword(null);
+        }
         context.setPrimaryDatabase(null);
         context.setPrimaryUser(null);
         context.setPrimaryUserHost(null);

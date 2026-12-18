@@ -284,7 +284,7 @@ public final class SqliteProfileConfigDialog {
         header.add(name);
         // A plain JLabel: the description text must NOT be selectable — a
         // JEditorPane (even non-editable) still allows click-drag selection.
-        JLabel subtitle = new JLabel("Modify the engine settings of this SQLite database profile.");
+        JLabel subtitle = new JLabel(SQLiteConfigurationPanel.UNUSED_SETTINGS_NOTICE);
         subtitle.setOpaque(false);
         subtitle.setBorder(BorderFactory.createEmptyBorder(0, ROW_LEFT_INSET, SUBTITLE_MARGIN, 0));
         GuiFontManager.applyDefaultFont(subtitle);

@@ -41,6 +41,12 @@ import java.util.Map;
  * {@code DB.Url} key in an older {@code profile.json} is ignored — no
  * migration path exists, the URL is derived — and is dropped on the next save.
  * </p>
+ * <p>
+ * The stored engine settings are currently not applied by any module. The node
+ * uses its own properties instead. If a module uses these settings in future,
+ * its explicit settings should take precedence over the profile values;
+ * otherwise, consider removing the unused profile settings.
+ * </p>
  */
 public class SQLiteProfile {
     private static final Logger logger = LoggerFactory.getLogger(SQLiteProfile.class);

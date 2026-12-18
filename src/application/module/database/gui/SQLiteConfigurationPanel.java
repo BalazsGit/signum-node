@@ -68,6 +68,9 @@ import application.module.node.NodeModule;
  * SQLite specific configuration and profile management.
  */
 public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePanel {
+    static final String UNUSED_SETTINGS_NOTICE = "<html>Journal Mode and Cache Size are saved in this profile, "
+            + "but are not currently used by any module.<br>"
+            + "The node uses its own settings under Node &gt; Configuration &gt; Database.</html>";
 
     private static final Logger logger = LoggerFactory.getLogger(SQLiteConfigurationPanel.class);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
@@ -300,6 +303,9 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
         topArea.setOpaque(false);
         topArea.add(profileScroll, BorderLayout.NORTH);
         topArea.add(searchRow, BorderLayout.CENTER);
+        JLabel settingsNotice = new JLabel(UNUSED_SETTINGS_NOTICE);
+        settingsNotice.setBorder(new EmptyBorder(0, 10, 0, 5));
+        topArea.add(settingsNotice, BorderLayout.SOUTH);
         profileEditor.add(topArea, BorderLayout.NORTH);
 
         // --- Content ---

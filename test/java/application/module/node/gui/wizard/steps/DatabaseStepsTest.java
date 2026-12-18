@@ -2,7 +2,10 @@ package application.module.node.gui.wizard.steps;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.database.gui.MariaDBLegacyProfilePanel;
+import application.module.database.gui.PostgreSQLConfigurationPanel;
+import application.module.database.profile.PostgresProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
+import application.module.database.utils.DatabaseReleaseConfig;
 import application.module.node.gui.configuration.JdbcConfigurationPanel;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
@@ -283,6 +286,99 @@ class DatabaseStepsTest {
                 download.setEnabled(false);
                 assertFalse(step.isPrimaryActionEnabled(ctx),
                         "a lost readiness must re-gate the primary action");
+            }
+        });
+    }
+
+    @Test
+    void postgresInstallerUsesOnlyTheNamedProfileAndShowsTheDownloadView(@TempDir Path databaseDir)
+            throws Exception {
+        Path installed = databaseDir.resolve("PostgreSQL").resolve("installed");
+        java.nio.file.Files.createDirectories(installed.resolve("bin"));
+        String executable = "windows".equalsIgnoreCase(DatabaseConfigurationUtils.getOsName())
+                ? PostgresProfile.WIN_INIT_EXE : PostgresProfile.LIN_INIT_EXE;
+        java.nio.file.Files.createFile(installed.resolve("bin").resolve(executable));
+        java.nio.file.Files.writeString(installed.resolve("profile.json"),
+                "{\"step1Completed\":true,\"installedVersion\":\"17.0.0\"}");
+
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                WizardContext context = new WizardContext();
+                context.setEngine(DatabaseEngine.POSTGRESQL);
+                context.setName("fresh");
+                DatabaseInstallationStep step = new DatabaseInstallationStep(false,
+                        DatabaseInstallationStep::defaultEmbeddedPanel, engine -> true);
+                step.onEnter(context);
+                PostgreSQLConfigurationPanel installer =
+                        findByType(step.getPanel(), PostgreSQLConfigurationPanel.class);
+                assertNotNull(installer);
+                assertNotNull(findLabel(step.getPanel(), "Select PostgreSQL version"));
+                assertNull(findLabel(step.getPanel(), "Console Output"));
+                assertNull(findLabel(step.getPanel(), "Profile:"));
+                assertNotNull(step.validate(context), "another profile's installation must not unlock this profile");
+                assertEquals("Download & Install", step.getPrimaryButtonLabel(context));
+                assertFalse(installer.isEngineInstalledForProfile());
+
+                context.setName("installed");
+                step.onEnter(context);
+                assertNull(step.validate(context));
+                assertNull(step.getPrimaryButtonLabel(context));
+            }
+        });
+    }
+
+    @Test
+    void nodeSetupPostgresInstallerUsesProfileDownloadViewAndSkipUpdatesAction(@TempDir Path databaseDir)
+            throws Exception {
+        Path installed = databaseDir.resolve("PostgreSQL").resolve("installed");
+        java.nio.file.Files.createDirectories(installed.resolve("bin"));
+        String executable = "windows".equalsIgnoreCase(DatabaseConfigurationUtils.getOsName())
+                ? PostgresProfile.WIN_INIT_EXE : PostgresProfile.LIN_INIT_EXE;
+        java.nio.file.Files.createFile(installed.resolve("bin").resolve(executable));
+        java.nio.file.Files.writeString(installed.resolve("profile.json"),
+                "{\"step1Completed\":true,\"installedVersion\":\"17.0.0\"}");
+
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS);
+                    MockedStatic<DatabaseReleaseConfig> releases = mockStatic(DatabaseReleaseConfig.class)) {
+                paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                releases.when(() -> DatabaseReleaseConfig.load(DatabaseEngine.POSTGRESQL))
+                        .thenReturn(new DatabaseReleaseConfig("invalid-url", "", null, null,
+                                java.util.List.of(), java.util.List.of(), "", "", "", "", ""));
+                WizardContext context = new WizardContext();
+                context.setEngine(DatabaseEngine.POSTGRESQL);
+                context.setName("fresh");
+                DatabaseInstallationStep step = new DatabaseInstallationStep(true);
+                AtomicInteger changes = new AtomicInteger();
+                step.addChangeListener(ignored -> changes.incrementAndGet());
+                step.onEnter(context);
+                JCheckBox skip = findCheck(step.getPanel());
+                assertTrue(skip.isSelected(), "an existing installation initially selects skip");
+
+                skip.doClick();
+                assertNotNull(findLabel(step.getPanel(), "Select PostgreSQL version"));
+                assertNull(findLabel(step.getPanel(), "Console Output"));
+                assertNull(findLabel(step.getPanel(), "Profile:"));
+                assertEquals("Download & Install", step.getPrimaryButtonLabel(context));
+                assertFalse(step.isPrimaryActionEnabled(context));
+                assertNotNull(step.validate(context), "another profile must not unlock this installer");
+                assertTrue(changes.get() > 0, "the skip toggle must refresh the wizard action");
+
+                skip.doClick();
+                assertNull(step.getPrimaryButtonLabel(context));
+                assertNull(step.validate(context));
+                assertNotNull(findEditorPane(step.getPanel(),
+                        "Skip selected. Configure the database connection in the next step."));
+                context.setName("installed");
+                step.onEnter(context);
+                skip.doClick();
+                assertNull(step.getPrimaryButtonLabel(context));
+                assertNull(step.validate(context), "the selected profile's installation is usable");
+                assertNotNull(findEditorPane(step.getPanel(),
+                        "PostgreSQL is installed for this profile. Initialize it in the Database module before connecting."));
             }
         });
     }
