@@ -39,7 +39,7 @@ import java.io.InputStream;
  * constructor variant that never creates {@code profile.json}.
  *
  * @see MariaDbAssignmentResolver
- * @see MariaDBAssignmentsPanel
+ * @see ServerDatabaseAssignmentsPanel
  */
 final class MariaDbAssignmentReader {
 

@@ -1,7 +1,7 @@
 package application.module.database.gui;
 
-import application.module.database.profile.MariaDbAssignmentResolver.NodeLink;
-import application.module.database.profile.MariaDbAssignmentResolver.ProfileRef;
+import application.module.database.profile.ServerDatabaseAssignmentResolver.NodeLink;
+import application.module.database.profile.ServerDatabaseAssignmentResolver.ProfileRef;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -18,7 +18,8 @@ class MariaDBAssignmentsPanelTest {
                 new NodeLink("b", "jdbc:mariadb://localhost/second", "MariaDB:prod"),
                 new NodeLink("c", "jdbc:mariadb://remote/missing", null));
 
-        var rows = MariaDBAssignmentsPanel.rowsFor(links, profiles);
+        var rows = ServerDatabaseAssignmentsPanel.rowsFor(links, profiles,
+                application.module.database.profile.ServerDatabaseAssignmentResolver.Engine.MARIADB);
 
         assertEquals(3, rows.size());
         assertEquals("Node/a", rows.get(0).moduleProfile());

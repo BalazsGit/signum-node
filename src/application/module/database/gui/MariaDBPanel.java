@@ -1247,45 +1247,14 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
      * trailing element). Clicking it opens the creation dialog.
      */
     private JButton buildNewProfileButton() {
-        JButton button = new NewProfileButton();
+        JButton button = new ProfileTabNewButton();
         // Static glyph — no grow-on-hover (the surrounding profile tabs don't
         // grow, so neither does the "+"). The rounded hover highlight
-        // (NewProfileButton#paintComponent) still marks it as a clickable control.
+        // (ProfileTabNewButton#paintComponent) still marks it as a clickable control.
         button.setIcon(ProfileActionIcon.NEW_PROFILE.normal(11));
         button.setToolTipText("Create a new MariaDB profile");
         button.addActionListener(e -> openNewProfile());
         return button;
-    }
-
-    /**
-     * The trailing new-profile "+" button: the app's plus glyph drawn as a flat
-     * button that paints a rounded hover highlight on rollover — the same
-     * selection behaviour the browser tab strip's new-tab "+" and close "X"
-     * icons get — so it reads as a clickable control.
-     */
-    private static final class NewProfileButton extends JButton {
-
-        NewProfileButton() {
-            setContentAreaFilled(false);
-            setFocusPainted(false);
-            setBorderPainted(false);
-            setBorder(BorderFactory.createEmptyBorder(2, 4, 2, 4));
-            setRolloverEnabled(true);
-        }
-
-        @Override
-        protected void paintComponent(java.awt.Graphics g) {
-            if (getModel().isRollover()) {
-                java.awt.Graphics2D g2 = (java.awt.Graphics2D) g.create();
-                g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
-                        java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
-                java.awt.Color c = javax.swing.UIManager.getColor("TabbedPane.hoverBackground");
-                g2.setColor(c != null ? c : new java.awt.Color(0x80, 0x80, 0x80, 48));
-                g2.fillRoundRect(1, 1, getWidth() - 2, getHeight() - 2, 10, 10);
-                g2.dispose();
-            }
-            super.paintComponent(g);
-        }
     }
 
     /** The profile tab's close "X" glyph (theme-aware color), the same size as the new-profile "+". */
