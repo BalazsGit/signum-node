@@ -149,21 +149,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private final Set<String> configurationKeysTracked = new LinkedHashSet<>();
     private JButton resetDefaultsBtn;
 
-    /** PostgreSQL's documented built-in defaults for the parameters offered in the editor. */
-    private static final Map<String, String> INSTANCE_DEFAULTS = Map.ofEntries(
-            Map.entry(PostgresProfile.CFG_PORT, PostgresProfile.DEFAULT_PORT),
-            Map.entry("max_connections", "100"),
-            Map.entry("shared_buffers", "128MB"),
-            Map.entry("effective_cache_size", "4GB"),
-            Map.entry("maintenance_work_mem", "64MB"),
-            Map.entry("work_mem", "4MB"),
-            Map.entry("checkpoint_completion_target", "0.9"),
-            Map.entry("wal_buffers", "-1"),
-            Map.entry("default_statistics_target", "100"),
-            Map.entry("random_page_cost", "4"),
-            Map.entry("huge_pages", "try"),
-            Map.entry("min_wal_size", "80MB"),
-            Map.entry("max_wal_size", "1GB"));
+    /** PostgreSQL's documented built-in defaults for the parameters offered in the editor (SSOT: {@link PostgresProfile#KNOWN_DEFAULTS}). */
+    private static final Map<String, String> INSTANCE_DEFAULTS = PostgresProfile.KNOWN_DEFAULTS;
     private JPanel dbControlPanel;
 
     // Permission Constants

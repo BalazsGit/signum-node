@@ -85,6 +85,27 @@ public class PostgresProfile {
     public static final String CFG_PORT = "port";
     public static final String DEFAULT_PORT = "5432";
 
+    /**
+     * PostgreSQL's documented built-in defaults for the parameters offered in the
+     * instance editors (the wizard's initialization step and the profile panel),
+     * so both surfaces share one source of truth for the known parameter set and
+     * the "reset to defaults" action.
+     */
+    public static final Map<String, String> KNOWN_DEFAULTS = Map.ofEntries(
+            Map.entry(CFG_PORT, DEFAULT_PORT),
+            Map.entry("max_connections", "100"),
+            Map.entry("shared_buffers", "128MB"),
+            Map.entry("effective_cache_size", "4GB"),
+            Map.entry("maintenance_work_mem", "64MB"),
+            Map.entry("work_mem", "4MB"),
+            Map.entry("checkpoint_completion_target", "0.9"),
+            Map.entry("wal_buffers", "-1"),
+            Map.entry("default_statistics_target", "100"),
+            Map.entry("random_page_cost", "4"),
+            Map.entry("huge_pages", "try"),
+            Map.entry("min_wal_size", "80MB"),
+            Map.entry("max_wal_size", "1GB"));
+
     private String profileName;
     private Path profileRoot;
     private final String currentOsName;

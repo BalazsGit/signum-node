@@ -4,40 +4,112 @@ import application.module.database.profile.PostgresProfile;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardTexts;
+import application.utils.gui.CheckboxGroupPanel;
+import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.FilteredComboBoxModel;
 import application.utils.gui.GuiColors;
+import application.utils.gui.GuiConstants;
+import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
+import application.utils.gui.IconFontCache;
+import application.utils.gui.SearchMatchPanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 import net.miginfocom.swing.MigLayout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.UIManager;
+import javax.swing.Icon;
 import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Window;
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
-/** Configures and initializes the newly installed PostgreSQL instance. */
+/**
+ * Configures and initializes the newly installed PostgreSQL instance.
+ * <p>
+ * Mirrors the MariaDB initialization step's parameter editor: a toolbar of
+ * icon actions (reset to defaults, reset to saved, open postgresql.conf),
+ * a "Show values" (Unsaved/Saved) filter, a parameter-name search, one row
+ * per value (port, administrator, password and any added server parameters)
+ * with per-row help, an "Add Parameter" quick-add row and a status line with
+ * a success/error icon.
+ * </p>
+ * <p>
+ * Each part is gated by a {@link PostgresInitializationFeatures} flag
+ * (default enabled), so the feature set stays visible in code and easy to
+ * customize; {@link PostgresInitializationFeatures#none()} reproduces the
+ * classic three-field form. The flags are presentation-only.
+ * </p>
+ * <p>
+ * The saved baseline is the value loaded from the profile when the step
+ * entered. Unsaved values differ from it and are marked with the unsaved
+ * color and a label asterisk. Initializing the instance collects the port
+ * and every displayed parameter into the profile, then runs initdb; an
+ * existing data directory is never overwritten.
+ * </p>
+ *
+ * @see PostgresInitializationFeatures
+ * @see MariaDBInitializationStep
+ */
 public class PostgresInitializationStep implements WizardStep {
+
     private static final Logger LOG = LoggerFactory.getLogger(PostgresInitializationStep.class);
+
+    /** Row key of the administrator username (not a server parameter). */
+    private static final String KEY_ADMIN = "adminUsername";
+    /** Row key of the administrator password (not a server parameter). */
+    private static final String KEY_PASSWORD = "adminPassword";
+
+    private final PostgresInitializationFeatures features;
     private final JPanel panel = new JPanel(new BorderLayout(0, 8));
     private final JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
-    private final JTextField port = new JTextField();
-    private final JTextField admin = new JTextField();
-    private final JPasswordField password = new JPasswordField();
-    private final javax.swing.JTextArea status = new javax.swing.JTextArea();
-    private final javax.swing.JProgressBar busy = new javax.swing.JProgressBar();
+    private final JPanel content = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 6", "[grow]", ""));
+    private final JPanel extraRowsPanel = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 0", "[grow]", ""));
+    private final List<PropertyRow> rows = new ArrayList<>();
+    private final Map<String, PropertyRow> rowsByKey = new LinkedHashMap<>();
+    /** The saved value per key (port, admin, password and saved parameters), captured in {@link #onEnter}. */
+    private final Map<String, String> baseline = new LinkedHashMap<>();
     private final List<Consumer<WizardContext>> listeners = new ArrayList<>();
+
+    private JButton resetDefaultsBtn;
+    private JButton resetSavedBtn;
+    private JButton openConfigBtn;
+    private JCheckBox showUnsaved;
+    private JCheckBox showSaved;
+    private JTextField search;
+    private FilteredComboBoxModel<String> addNameModel;
+    private JComboBox<String> addNameCombo;
+    private JTextField addValueField;
+    private JButton addButton;
+    private final JLabel statusIcon = new JLabel();
+    private final JTextArea status = new JTextArea();
+    private final javax.swing.JProgressBar busy = new javax.swing.JProgressBar();
+
     private WizardContext context;
     private PostgresProfile profile;
     private String profileName;
@@ -46,45 +118,284 @@ public class PostgresInitializationStep implements WizardStep {
     private boolean started;
 
     public PostgresInitializationStep() {
+        this(PostgresInitializationFeatures.defaults());
+    }
+
+    /**
+     * @param features the feature flags gating the parameter-editor parts (never null)
+     */
+    public PostgresInitializationStep(PostgresInitializationFeatures features) {
+        this.features = Objects.requireNonNull(features, "features");
         panel.setOpaque(false);
         panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
+        buildHeader();
+        buildContent();
+    }
+
+    private void buildHeader() {
         header.setOpaque(false);
         JComponent heading = WizardTexts.responsiveHeading("Initialize the database");
         heading.setMinimumSize(new Dimension(0, 0));
         JComponent intro = WizardTexts.responsiveInfo(
                 "Configure the port and administrator for this PostgreSQL instance.<br>"
-                + "Initialize the database when ready. An existing data directory is never overwritten.");
+                        + "Initialize the database when ready. An existing data directory is never overwritten.");
         intro.setMinimumSize(new Dimension(0, 0));
         header.add(heading, "growx");
         header.add(intro, "growx");
         panel.add(header, BorderLayout.NORTH);
-        JPanel fields = new JPanel(new MigLayout("fillx, wrap 2, insets 0, gap 6 6", "[::150][grow,fill]", ""));
-        fields.setOpaque(false);
-        fields.add(new JLabel("Port"));
-        fields.add(port, "growx");
-        fields.add(new JLabel("Admin user"));
-        fields.add(admin, "growx");
-        fields.add(new JLabel("Admin password"));
-        fields.add(password, "growx");
+    }
+
+    private void buildContent() {
+        content.setOpaque(false);
+        if (features.hasToolbarActions()) {
+            content.add(buildToolbar(), "span, growx, wrap");
+        }
+        if (features.showValues() || features.search()) {
+            content.add(buildFilterRow(), "span, growx, wrap");
+        }
+        addPropertyRow(PostgresProfile.CFG_PORT, "Port", false, false, false);
+        addPropertyRow(KEY_ADMIN, "Admin user", false, false, false);
+        addPropertyRow(KEY_PASSWORD, "Admin password", true, false, false);
+        content.add(extraRowsPanel, "span, growx, wrap");
+        if (features.addParameter()) {
+            content.add(buildAddParameterSection(), "span, growx, wrap, gaptop 5");
+        }
+        content.add(buildStatusRow(), "span, growx, wrap, gaptop 2");
+        busy.setIndeterminate(true);
+        busy.setVisible(false);
+        content.add(busy, "span, growx");
+        panel.add(content, BorderLayout.CENTER);
+    }
+
+    /** The icon toolbar (each button gated by its own feature flag, MariaDB-style). */
+    private JPanel buildToolbar() {
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        actions.setOpaque(false);
+        if (features.resetDefaults()) {
+            resetDefaultsBtn = new JButton();
+            resetDefaultsBtn.setName("initialization.resetDefaults");
+            ConfigurationUtils.configureProfileToolbar(null, null, null, null, null, null, null,
+                    resetDefaultsBtn, null, null);
+            resetDefaultsBtn.setToolTipText("Reset displayed parameters with known defaults (does not save)");
+            resetDefaultsBtn.addActionListener(e -> resetToDefaults());
+            actions.add(resetDefaultsBtn);
+        }
+        if (features.showValues()) {
+            resetSavedBtn = new JButton();
+            resetSavedBtn.setName("initialization.resetSaved");
+            ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                    GuiConstants.getToolBarIconSize());
+            resetSavedBtn.setToolTipText("Reset displayed parameters to the saved values");
+            resetSavedBtn.addActionListener(e -> resetToSaved());
+            actions.add(resetSavedBtn);
+        }
+        if (features.openConfig()) {
+            openConfigBtn = new JButton();
+            openConfigBtn.setName("initialization.openConfig");
+            ConfigurationUtils.styleProfileIconButton(openConfigBtn, FontAwesome.FOLDER_OPEN, GuiColors.getButtonIcon(),
+                    GuiConstants.getToolBarIconSize());
+            openConfigBtn.setToolTipText("Open postgresql.conf");
+            openConfigBtn.setEnabled(false);
+            openConfigBtn.addActionListener(e -> openConfigFile());
+            actions.add(openConfigBtn);
+        }
+        HelpButton help = new HelpButton();
+        help.setToolTipText("PostgreSQL initialization editor help");
+        help.addActionListener(e -> HelpDialog.show(help, "PostgreSQL initialization",
+                HelpDialog.profileContent("Initialization",
+                        "Unsaved values differ from the saved profile values; Saved values match them. "
+                                + "Search matches parameter names, not values; Show values filters the "
+                                + "displayed rows. The icon actions reset displayed values to known "
+                                + "defaults, reset them to the saved values, or open postgresql.conf once "
+                                + "it exists. Resetting does not save. The primary button saves all "
+                                + "displayed values and initializes the instance, which is required before "
+                                + "continuing.")));
+        actions.add(help);
+        return actions;
+    }
+
+    /** The "Show values" filter and the parameter-name search, MariaDB-style. */
+    private JComponent buildFilterRow() {
+        CheckboxGroupPanel statuses = null;
+        if (features.showValues()) {
+            statuses = new CheckboxGroupPanel("Show values");
+            showUnsaved = statuses.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
+            showSaved = statuses.addCheckbox("Saved", GuiColors.getSaved(), true);
+            showUnsaved.addActionListener(e -> applyFilters());
+            showSaved.addActionListener(e -> applyFilters());
+            HelpButton valuesHelp = new HelpButton();
+            valuesHelp.setName("initialization.valuesHelp");
+            valuesHelp.setToolTipText("Show values information");
+            valuesHelp.addActionListener(e -> HelpDialog.showValues(valuesHelp,
+                    "Choose which values to show. Status compares the current editor value with the "
+                            + "value loaded from the profile; a missing entry is unsaved. Unsaved rows "
+                            + "carry the unsaved color and a label asterisk.",
+                    List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                    "The value differs from the saved value, or the parameter was added in this editor."),
+                            new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                    "The value matches the saved value loaded from the profile."))));
+            statuses.add(valuesHelp);
+        }
+        SearchMatchPanel searchPanel = null;
+        if (features.search()) {
+            searchPanel = new SearchMatchPanel("Filter PostgreSQL parameter names; values are not searched.");
+            searchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40::,fill][][][]", ""));
+            search = searchPanel.getSearchField();
+            search.setName("initialization.search");
+            search.setMinimumSize(new Dimension(40, search.getMinimumSize().height));
+            searchPanel.setSearchTextListener(ignored -> applyFilters());
+        }
+        if (statuses != null && searchPanel != null) {
+            return ConfigurationUtils.compactSearchFilterRow(statuses, searchPanel);
+        }
+        return statuses != null ? statuses : searchPanel;
+    }
+
+    /**
+     * One parameter row: label (with the unsaved asterisk), the value input and
+     * its optional trailing remove/help controls.
+     *
+     * @param key       the stable row key (parameter name or core field key)
+     * @param labelText the human-readable row label
+     * @param password  whether the value input is a password field
+     * @param removable whether the row carries a remove action (added parameters)
+     * @param extra     whether the row belongs to the extra-rows block (between the
+     *                  core rows and the quick-add section)
+     * @return the created row (already added to the content)
+     */
+    private PropertyRow addPropertyRow(String key, String labelText, boolean password, boolean removable, boolean extra) {
+        JPanel rowPanel = new JPanel(new MigLayout("fillx, insets 0, gap 6, hidemode 3", "[::150][][]", ""));
+        rowPanel.setOpaque(false);
+        JLabel label = new JLabel(labelText);
+        rowPanel.add(label);
+        JComponent input = password ? new JPasswordField() : new JTextField();
+        input.setName("initialization." + key);
+        ConfigurationUtils.styleInputComponent(input);
+        ConfigurationUtils.fixComponentSize(input);
+        attachChangeListener(input);
+        rowPanel.add(input, "growx");
+        if (removable) {
+            JButton remove = new JButton(IconFontCache.buildIcon(FontAwesome.TRASH, GuiConstants.getHelpIconSize(),
+                    GuiColors.getContrastRed()));
+            remove.setName("initialization.remove." + key);
+            remove.setContentAreaFilled(false);
+            remove.setBorderPainted(false);
+            remove.setFocusPainted(false);
+            remove.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            remove.setToolTipText("Remove this parameter from the instance configuration");
+            remove.addActionListener(e -> removeExtraRow(key));
+            rowPanel.add(remove);
+        }
+        HelpButton help = null;
+        if (features.rowHelp()) {
+            help = createRowHelp(key, labelText);
+            rowPanel.add(help);
+        }
+        PropertyRow row = new PropertyRow(key, labelText, rowPanel, label, input, help, removable);
+        rows.add(row);
+        rowsByKey.put(key, row);
+        (extra ? extraRowsPanel : content).add(rowPanel, "span, growx, wrap");
+        return row;
+    }
+
+    /** The "Add Parameter:" quick-add section (MariaDB-style), gated by {@code addParameter}. */
+    private JComponent buildAddParameterSection() {
+        JPanel section = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 5", "[grow]", ""));
+        section.setOpaque(false);
+        section.add(new JLabel("Add Parameter:"), "span, wrap");
+        addNameModel = new FilteredComboBoxModel<>(availableCandidates());
+        addNameCombo = new JComboBox<>(addNameModel);
+        addNameCombo.setName("initialization.addName");
+        addNameCombo.setEditable(true);
+        addNameCombo.setPrototypeDisplayValue("XXXXXXXXXXXXXXXXXXXX");
+        addNameCombo.setMaximumRowCount(10);
+        ConfigurationUtils.styleInputComponent(addNameCombo);
+        ConfigurationUtils.fixComponentSize(addNameCombo);
+        if (addNameCombo.getEditor() != null && addNameCombo.getEditor().getEditorComponent() instanceof JTextField editor) {
+            editor.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+                @Override
+                public void insertUpdate(javax.swing.event.DocumentEvent e) {
+                    filterCandidates();
+                }
+
+                @Override
+                public void removeUpdate(javax.swing.event.DocumentEvent e) {
+                    filterCandidates();
+                }
+
+                @Override
+                public void changedUpdate(javax.swing.event.DocumentEvent e) {
+                    filterCandidates();
+                }
+            });
+        }
+        section.add(addNameCombo, "growx");
+        addValueField = new JTextField();
+        addValueField.setName("initialization.addValue");
+        addValueField.putClientProperty("JTextField.placeholderText", "Value");
+        ConfigurationUtils.styleInputComponent(addValueField);
+        ConfigurationUtils.fixComponentSize(addValueField);
+        section.add(addValueField, "growx");
+        addButton = new JButton();
+        addButton.setName("initialization.add");
+        ConfigurationUtils.styleNewProfileButton(addButton);
+        addButton.setToolTipText("Add selected parameter to the instance configuration.");
+        addButton.getAccessibleContext().setAccessibleName("Add parameter");
+        addButton.addActionListener(e -> addParameter());
+        section.add(addButton);
+        HelpButton help = new HelpButton();
+        help.setToolTipText("Add parameter information");
+        help.addActionListener(e -> HelpDialog.show(help, "PostgreSQL Parameter Information",
+                HelpDialog.profileContent("Add Parameter",
+                        "Select or type a PostgreSQL server parameter, enter its value, and click add. "
+                                + "The parameter is written to postgresql.conf during initialization. "
+                                + "Consult the PostgreSQL documentation for supported parameters and values.")));
+        section.add(help);
+        return section;
+    }
+
+    /** The status line (text plus the optional success/error icon). */
+    private JComponent buildStatusRow() {
         status.setOpaque(false);
         status.setEditable(false);
         status.setFocusable(false);
         status.setLineWrap(true);
         status.setWrapStyleWord(true);
         status.setBorder(null);
-        status.setMinimumSize(new Dimension(0, 0));
-        status.setFont(javax.swing.UIManager.getFont("Label.font"));
-        fields.add(status, "span, growx, wmin 0");
-        busy.setIndeterminate(true);
-        busy.setVisible(false);
-        fields.add(busy, "span, growx");
-        panel.add(fields, BorderLayout.CENTER);
+        status.setName("initialization.status");
+        status.setFont(UIManager.getFont("Label.font"));
+        status.setForeground(GuiColors.getFaintText());
+        status.setText("Database not initialized.");
+        JPanel statusRow = new JPanel(new BorderLayout());
+        statusRow.setOpaque(false);
+        statusRow.add(status, BorderLayout.CENTER);
+        if (features.statusIcon()) {
+            statusIcon.setName("initialization.statusIcon");
+            statusIcon.setIcon(errorIcon());
+            statusRow.add(statusIcon, BorderLayout.EAST);
+        }
+        return statusRow;
     }
 
-    @Override public String getId() { return "postgresql-initialization"; }
-    @Override public String getTitle() { return "Initialize the database"; }
-    @Override public FontAwesome getHeaderIcon() { return FontAwesome.COG; }
-    @Override public JComponent getPanel() { return panel; }
+    @Override
+    public String getId() {
+        return "postgresql-initialization";
+    }
+
+    @Override
+    public String getTitle() {
+        return "Initialize the database";
+    }
+
+    @Override
+    public FontAwesome getHeaderIcon() {
+        return FontAwesome.COG;
+    }
+
+    @Override
+    public JComponent getPanel() {
+        return panel;
+    }
 
     /** Removes the wizard title and introduction when the step is hosted by a titled section. */
     public void hideEmbeddedHeading() {
@@ -106,39 +417,76 @@ public class PostgresInitializationStep implements WizardStep {
         }
         profile = null;
         started = false;
+        loadError = null;
         profileName = name;
         try {
             profile = PostgresProfile.loadExisting(name);
-            loadError = null;
-            port.setText(profile.getPort());
-            admin.setText(profile.getAdminUsername());
-            password.setText(profile.getAdminPassword());
-            status.setText(profile.isStep2Completed() ? "Database initialized." : "Database not initialized.");
+            loadBaseline();
+            setCoreTexts();
+            boolean initialized = profile.isStep2Completed();
             status.setForeground(GuiColors.getFaintText());
-            setFieldsEnabled(!profile.isStep2Completed());
+            status.setText(initialized ? "Database initialized." : "Database not initialized.");
+            setStatusIcon(initialized);
+            setFieldsEnabled(!initialized);
         } catch (IOException | IllegalArgumentException ex) {
             LOG.warn("Cannot load PostgreSQL profile for initialization", ex);
             loadError = "Cannot load the PostgreSQL profile: " + ex.getMessage();
-            showError(loadError);
             setFieldsEnabled(false);
+            showError(loadError);
         }
+        refreshAddCandidates();
+        updateAllStates();
         fireChanged();
+    }
+
+    /**
+     * Captures the saved baseline (port, administrator, password and the saved
+     * parameters) and rebuilds the extra-rows block for the profile being created.
+     */
+    private void loadBaseline() {
+        baseline.clear();
+        baseline.put(PostgresProfile.CFG_PORT, profile.getPort());
+        baseline.put(KEY_ADMIN, Objects.requireNonNullElse(profile.getAdminUsername(), ""));
+        baseline.put(KEY_PASSWORD, Objects.requireNonNullElse(profile.getAdminPassword(), ""));
+        for (PropertyRow row : new ArrayList<>(rows)) {
+            if (!isCore(row.key)) {
+                extraRowsPanel.remove(row.panel);
+                rows.remove(row);
+                rowsByKey.remove(row.key);
+            }
+        }
+        for (String key : profile.getVisibleProperties()) {
+            if (PostgresProfile.CFG_PORT.equals(key)) {
+                continue;
+            }
+            baseline.put(key, Objects.requireNonNullElse(profile.getConfiguration().get(key), ""));
+            addExtraRow(key, baseline.get(key));
+        }
+        extraRowsPanel.revalidate();
     }
 
     @Override
     public String validate(WizardContext context) {
-        if (loadError != null) return loadError;
+        if (loadError != null) {
+            return loadError;
+        }
         if (context == null || profile == null || !Objects.equals(profileName, context.getName())) {
             return "The PostgreSQL profile is not loaded.";
         }
-        if (!profile.isStep2Completed()) return "Initialize the database before continuing.";
-        if (!started) return "Start this PostgreSQL instance before continuing.";
+        if (!profile.isStep2Completed()) {
+            return "Initialize the database before continuing.";
+        }
+        if (!started) {
+            return "Start this PostgreSQL instance before continuing.";
+        }
         return null;
     }
 
     @Override
     public String getPrimaryButtonLabel(WizardContext context) {
-        if (profile == null || !profile.isStep2Completed()) return "Initialize Database";
+        if (profile == null || !profile.isStep2Completed()) {
+            return hasUnsavedChanges() ? "Save & Initialize Database" : "Initialize Database";
+        }
         return started ? null : "Start Database";
     }
 
@@ -149,15 +497,19 @@ public class PostgresInitializationStep implements WizardStep {
 
     @Override
     public boolean performPrimaryAction(Window parent, WizardContext context) {
-        if (!isPrimaryActionEnabled(context)) return true;
+        if (!isPrimaryActionEnabled(context)) {
+            return true;
+        }
         if (profile.isStep2Completed()) {
             startInstance();
             return true;
         }
-        final String secret = new String(password.getPassword());
+        final String adminName = textOf(KEY_ADMIN);
+        final String secret = textOf(KEY_PASSWORD);
+        final Map<String, String> settings = stagedSettings();
         PostgresProfile target = profile;
         try {
-            target.configureInitialization(admin.getText(), secret, Map.of(PostgresProfile.CFG_PORT, port.getText()));
+            target.configureInitialization(adminName, secret, settings);
         } catch (IllegalArgumentException | IllegalStateException | IOException ex) {
             showError(ex.getMessage());
             return true;
@@ -167,15 +519,19 @@ public class PostgresInitializationStep implements WizardStep {
         showInfo("Initializing database...");
         fireChanged();
         new SwingWorker<Void, Void>() {
-            @Override protected Void doInBackground() throws Exception {
+            @Override
+            protected Void doInBackground() throws Exception {
                 target.initializeInstance((message, progress) -> { });
                 return null;
             }
-            @Override protected void done() {
+
+            @Override
+            protected void done() {
                 running = false;
                 try {
                     get();
                     showSuccess("Database initialized. Start this instance to continue.");
+                    setFieldsEnabled(false);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     showError("Initialization was interrupted; inspect the data directory.");
@@ -196,11 +552,14 @@ public class PostgresInitializationStep implements WizardStep {
         showInfo("Starting database...");
         fireChanged();
         new SwingWorker<Void, Void>() {
-            @Override protected Void doInBackground() throws Exception {
+            @Override
+            protected Void doInBackground() throws Exception {
                 target.startProfileInstance((message, progress) -> { });
                 return null;
             }
-            @Override protected void done() {
+
+            @Override
+            protected void done() {
                 running = false;
                 try {
                     get();
@@ -218,22 +577,388 @@ public class PostgresInitializationStep implements WizardStep {
         }.execute();
     }
 
+    /**
+     * @return {@code true} if any displayed value differs from the saved baseline
+     *         (or a saved parameter was removed / a new one added in the editor)
+     */
+    public boolean hasUnsavedChanges() {
+        if (loadError != null || profile == null) {
+            return false;
+        }
+        for (PropertyRow row : rows) {
+            if (isUnsaved(row.key)) {
+                return true;
+            }
+        }
+        for (String key : baseline.keySet()) {
+            if (!isCore(key) && !rowsByKey.containsKey(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param key the row key
+     * @return {@code true} if the displayed value differs from the saved baseline
+     *         (a removed parameter has no row and therefore counts as unsaved)
+     */
+    private boolean isUnsaved(String key) {
+        return !Objects.equals(textOf(key), baseline.get(key));
+    }
+
+    private boolean isCore(String key) {
+        return PostgresProfile.CFG_PORT.equals(key) || KEY_ADMIN.equals(key) || KEY_PASSWORD.equals(key);
+    }
+
+    /** The port plus every displayed parameter, in display order (for {@code configureInitialization}). */
+    private Map<String, String> stagedSettings() {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put(PostgresProfile.CFG_PORT, Objects.requireNonNullElse(textOf(PostgresProfile.CFG_PORT), ""));
+        for (PropertyRow row : rows) {
+            if (!isCore(row.key)) {
+                settings.put(row.key, Objects.requireNonNullElse(textOf(row.key), ""));
+            }
+        }
+        return settings;
+    }
+
+    /** Restores the documented defaults on the rows that have them (does not save). */
+    private void resetToDefaults() {
+        setText(PostgresProfile.CFG_PORT, PostgresProfile.DEFAULT_PORT);
+        setText(KEY_ADMIN, "postgres");
+        for (PropertyRow row : rows) {
+            if (isCore(row.key)) {
+                continue;
+            }
+            String defaultValue = PostgresProfile.KNOWN_DEFAULTS.get(row.key);
+            if (defaultValue != null) {
+                setText(row.key, defaultValue);
+            }
+        }
+        updateAllStates();
+        fireChanged();
+    }
+
+    /** Restores the saved values, removes added parameters and re-adds removed ones. */
+    private void resetToSaved() {
+        for (PropertyRow row : new ArrayList<>(rows)) {
+            if (!isCore(row.key) && !baseline.containsKey(row.key)) {
+                profile.removeProperty(row.key);
+                detachExtraRow(row);
+            }
+        }
+        for (String key : new ArrayList<>(baseline.keySet())) {
+            if (isCore(key) || rowsByKey.containsKey(key)) {
+                continue;
+            }
+            profile.addVisibleProperty(key, baseline.get(key));
+            addExtraRow(key, baseline.get(key));
+        }
+        setText(PostgresProfile.CFG_PORT, baseline.get(PostgresProfile.CFG_PORT));
+        setText(KEY_ADMIN, baseline.get(KEY_ADMIN));
+        setText(KEY_PASSWORD, baseline.get(KEY_PASSWORD));
+        refreshAddCandidates();
+        updateAllStates();
+        fireChanged();
+    }
+
+    /** Adds the selected parameter to the profile and the editor (MariaDB quick-add semantics). */
+    private void addParameter() {
+        if (addNameCombo.getEditor() == null) {
+            return;
+        }
+        JTextField editor = (JTextField) addNameCombo.getEditor().getEditorComponent();
+        String key = editor.getText().trim();
+        if (key.isEmpty()) {
+            return;
+        }
+        if (rowsByKey.containsKey(key)) {
+            JOptionPane.showMessageDialog(panel, "That parameter is already present.", "Add Parameter",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (!key.matches("[A-Za-z_][A-Za-z0-9_.]*")) {
+            JOptionPane.showMessageDialog(panel, "Invalid parameter name: " + key, "Add Parameter",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        profile.addVisibleProperty(key, addValueField.getText().trim());
+        addExtraRow(key, addValueField.getText().trim());
+        editor.setText("");
+        addValueField.setText("");
+        refreshAddCandidates();
+        updateAllStates();
+        fireChanged();
+    }
+
+    /** Removes an added parameter from the profile and the editor. */
+    private void removeExtraRow(String key) {
+        PropertyRow row = rowsByKey.get(key);
+        if (row == null || isCore(key)) {
+            return;
+        }
+        profile.removeProperty(key);
+        detachExtraRow(row);
+        refreshAddCandidates();
+        updateAllStates();
+        fireChanged();
+    }
+
+    private void addExtraRow(String key, String value) {
+        addPropertyRow(key, key, false, true, true);
+        setText(key, value);
+    }
+
+    private void detachExtraRow(PropertyRow row) {
+        extraRowsPanel.remove(row.panel);
+        rows.remove(row);
+        rowsByKey.remove(row.key);
+        extraRowsPanel.revalidate();
+        extraRowsPanel.repaint();
+    }
+
+    private void openConfigFile() {
+        if (profile == null || profile.getConfigFilePath() == null) {
+            return;
+        }
+        try {
+            java.awt.Desktop.getDesktop().open(new File(profile.getConfigFilePath()));
+        } catch (Exception ex) {
+            LOG.warn("Cannot open the PostgreSQL configuration", ex);
+            JOptionPane.showMessageDialog(panel, "Cannot open the PostgreSQL configuration: " + ex.getMessage(),
+                    "Open configuration", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void attachChangeListener(JComponent input) {
+        javax.swing.text.JTextComponent text = input instanceof JTextField field ? field
+                : input instanceof JPasswordField secret ? secret : null;
+        if (text == null) {
+            return;
+        }
+        text.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override
+            public void insertUpdate(javax.swing.event.DocumentEvent e) {
+                onValueChange();
+            }
+
+            @Override
+            public void removeUpdate(javax.swing.event.DocumentEvent e) {
+                onValueChange();
+            }
+
+            @Override
+            public void changedUpdate(javax.swing.event.DocumentEvent e) {
+                onValueChange();
+            }
+        });
+    }
+
+    private void onValueChange() {
+        updateAllStates();
+        fireChanged();
+    }
+
+    /** Refreshes the state colors, the unsaved asterisks, the toolbar and the filters together. */
+    private void updateAllStates() {
+        for (PropertyRow row : rows) {
+            boolean unsaved = isUnsaved(row.key);
+            Color stateColor = unsaved ? GuiColors.getUnsaved() : GuiColors.getSaved();
+            row.label.setText(unsaved ? row.labelText + " *" : row.labelText);
+            row.label.setForeground(stateColor);
+            row.input.setForeground(stateColor);
+        }
+        updateToolbarStates();
+        applyFilters();
+    }
+
+    private void updateToolbarStates() {
+        boolean editable = profile != null && loadError == null && !running && !profile.isStep2Completed();
+        if (resetDefaultsBtn != null) {
+            resetDefaultsBtn.setEnabled(editable);
+        }
+        if (resetSavedBtn != null) {
+            resetSavedBtn.setEnabled(editable);
+        }
+        if (openConfigBtn != null) {
+            openConfigBtn.setEnabled(profile != null && profile.getConfigFilePath() != null);
+        }
+        if (addButton != null) {
+            addButton.setEnabled(editable);
+        }
+        if (addNameCombo != null) {
+            addNameCombo.setEnabled(editable);
+        }
+        if (addValueField != null) {
+            addValueField.setEnabled(editable);
+        }
+    }
+
+    /** Applies the search (row name) and the Show values (state) filters together. */
+    private void applyFilters() {
+        if (showUnsaved == null && search == null) {
+            return;
+        }
+        String query = search == null ? "" : search.getText().trim().toLowerCase(Locale.ROOT);
+        for (PropertyRow row : rows) {
+            boolean nameMatch = row.labelText.toLowerCase(Locale.ROOT).contains(query);
+            boolean stateMatch = showUnsaved == null
+                    || (isUnsaved(row.key) ? showUnsaved.isSelected() : showSaved.isSelected());
+            row.panel.setVisible(nameMatch && stateMatch);
+        }
+        content.revalidate();
+        content.repaint();
+    }
+
+    private List<String> availableCandidates() {
+        List<String> candidates = new ArrayList<>(PostgresProfile.KNOWN_DEFAULTS.keySet());
+        candidates.removeAll(rowsByKey.keySet());
+        return candidates;
+    }
+
+    private void refreshAddCandidates() {
+        if (addNameModel == null) {
+            return;
+        }
+        addNameModel.setItems(availableCandidates());
+        addNameModel.setFilter("");
+        if (addNameCombo != null) {
+            addNameCombo.setMaximumRowCount(10);
+        }
+    }
+
+    private void filterCandidates() {
+        if (addNameModel == null || addNameCombo == null || addNameCombo.getEditor() == null) {
+            return;
+        }
+        JTextField editor = (JTextField) addNameCombo.getEditor().getEditorComponent();
+        String text = editor.getText().trim();
+        // Deferred like the MariaDB panel: re-filtering synchronously from the
+        // editor's own document event re-enters the editor reconfiguration.
+        SwingUtilities.invokeLater(() -> {
+            addNameModel.setFilter(text);
+            addNameCombo.setMaximumRowCount(Math.min(10, Math.max(1, addNameModel.getSize())));
+        });
+    }
+
+    private void setText(String key, String value) {
+        PropertyRow row = rowsByKey.get(key);
+        if (row == null) {
+            return;
+        }
+        if (row.input instanceof JTextField field) {
+            field.setText(value);
+        } else if (row.input instanceof JPasswordField secret) {
+            secret.setText(value);
+        }
+    }
+
+    private String textOf(String key) {
+        PropertyRow row = rowsByKey.get(key);
+        if (row == null) {
+            return null;
+        }
+        if (row.input instanceof JTextField field) {
+            return field.getText();
+        }
+        if (row.input instanceof JPasswordField secret) {
+            return new String(secret.getPassword());
+        }
+        return null;
+    }
+
+    private void setCoreTexts() {
+        setText(PostgresProfile.CFG_PORT, baseline.get(PostgresProfile.CFG_PORT));
+        setText(KEY_ADMIN, baseline.get(KEY_ADMIN));
+        setText(KEY_PASSWORD, baseline.get(KEY_PASSWORD));
+    }
+
+    private void setFieldsEnabled(boolean enabled) {
+        for (PropertyRow row : rows) {
+            row.input.setEnabled(enabled);
+        }
+        if (addButton != null) {
+            addButton.setEnabled(enabled);
+        }
+        if (addNameCombo != null) {
+            addNameCombo.setEnabled(enabled);
+        }
+        if (addValueField != null) {
+            addValueField.setEnabled(enabled);
+        }
+        updateToolbarStates();
+    }
+
     private void showError(String text) {
         status.setForeground(GuiColors.getContrastRed());
         status.setText(text);
+        setStatusIcon(false);
         busy.setVisible(running);
+        updateToolbarStates();
     }
 
     private void showSuccess(String text) {
         status.setForeground(GuiColors.getStatusConsistent());
         status.setText(text);
+        setStatusIcon(true);
         busy.setVisible(running);
+        updateToolbarStates();
     }
 
     private void showInfo(String text) {
         status.setForeground(GuiColors.getFaintText());
         status.setText(text);
+        setStatusIcon(false);
         busy.setVisible(running);
+        updateToolbarStates();
+    }
+
+    private void setStatusIcon(boolean success) {
+        if (features.statusIcon()) {
+            statusIcon.setIcon(success ? successIcon() : errorIcon());
+        }
+    }
+
+    /** The shared success validation icon (the database panels' VALIDATION_SUCCESS entry). */
+    private static Icon successIcon() {
+        return IconFontCache.buildIcon(FontAwesome.CHECK_CIRCLE, GuiConstants.getHelpIconSize(), GuiColors.getApplied());
+    }
+
+    /** The shared error validation icon (the database panels' VALIDATION_ERROR entry). */
+    private static Icon errorIcon() {
+        return IconFontCache.buildIcon(FontAwesome.TIMES_CIRCLE, GuiConstants.getHelpIconSize(), GuiColors.getContrastRed());
+    }
+
+    /** The per-row parameter help button (the MariaDB panel's per-property help pattern). */
+    private HelpButton createRowHelp(String key, String labelText) {
+        HelpButton help = new HelpButton();
+        help.setToolTipText("Information about " + labelText);
+        help.addActionListener(e -> showParameterHelp(help, key, labelText));
+        return help;
+    }
+
+    /** The per-row parameter help content (the MariaDB panel's per-property help pattern). */
+    private void showParameterHelp(JComponent owner, String key, String labelText) {
+        String description;
+        if (PostgresProfile.CFG_PORT.equals(key)) {
+            description = "The TCP port on which the PostgreSQL server listens for connections. "
+                    + "The documented default is " + PostgresProfile.DEFAULT_PORT + ".";
+        } else if (KEY_ADMIN.equals(key)) {
+            description = "The superuser role created by initdb (the profile's administrator). "
+                    + "The default is postgres. The wizard uses it for the database and user steps.";
+        } else if (KEY_PASSWORD.equals(key)) {
+            description = "The password for the superuser role. It must not be empty; the wizard "
+                    + "stores it in the profile metadata and uses it for the database and user steps.";
+        } else {
+            description = "A PostgreSQL server parameter written to postgresql.conf during initialization. "
+                    + "Consult the PostgreSQL documentation for supported values.";
+            String defaultValue = PostgresProfile.KNOWN_DEFAULTS.get(key);
+            if (defaultValue != null) {
+                description += " The documented default is " + defaultValue + ".";
+            }
+        }
+        HelpDialog.show(owner, labelText, HelpDialog.profileContent(labelText, description));
     }
 
     @Override
@@ -250,16 +975,41 @@ public class PostgresInitializationStep implements WizardStep {
         }
     }
 
-    @Override public void bindContext(WizardContext context) { this.context = context; }
-    @Override public void addChangeListener(Consumer<WizardContext> listener) { listeners.add(listener); }
+    @Override
+    public void bindContext(WizardContext context) {
+        this.context = context;
+    }
 
-    private void setFieldsEnabled(boolean enabled) {
-        port.setEnabled(enabled);
-        admin.setEnabled(enabled);
-        password.setEnabled(enabled);
+    @Override
+    public void addChangeListener(Consumer<WizardContext> listener) {
+        listeners.add(listener);
     }
 
     private void fireChanged() {
-        for (Consumer<WizardContext> listener : listeners) listener.accept(context);
+        for (Consumer<WizardContext> listener : listeners) {
+            listener.accept(context);
+        }
+    }
+
+    /** One editor row: the label, the value input and its optional trailing controls. */
+    private static final class PropertyRow {
+        final String key;
+        final String labelText;
+        final JPanel panel;
+        final JLabel label;
+        final JComponent input;
+        final HelpButton help;
+        final boolean removable;
+
+        PropertyRow(String key, String labelText, JPanel panel, JLabel label, JComponent input,
+                HelpButton help, boolean removable) {
+            this.key = key;
+            this.labelText = labelText;
+            this.panel = panel;
+            this.label = label;
+            this.input = input;
+            this.help = help;
+            this.removable = removable;
+        }
     }
 }
