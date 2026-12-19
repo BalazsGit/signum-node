@@ -3,6 +3,7 @@ package application.module.node.gui.wizard.steps;
 import application.module.database.profile.PostgresProfile;
 import application.module.node.gui.wizard.WizardContext;
 import application.utils.gui.GuiColors;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -42,6 +43,20 @@ import static org.mockito.ArgumentMatchers.argThat;
  * passed to {@code configureInitialization} and the status icon.
  */
 class PostgresInitializationStepTest {
+
+    @BeforeAll
+    static void registerIconFont() {
+        try {
+            // The toolbar icons resolve FontAwesome through jiconfont, which
+            // needs an explicit registration in a test JVM. In the full suite
+            // an earlier test class (e.g. DatabaseActionIconTest) registers it
+            // and the registration persists; a standalone run of this class
+            // must do it itself.
+            jiconfont.swing.IconFontSwing.register(jiconfont.icons.font_awesome.FontAwesome.getIconFont());
+        } catch (RuntimeException ex) {
+            // Already registered by an earlier test class in the same JVM.
+        }
+    }
 
     @Test
     void initializationIsRequiredAndSavedConnectionIsCollected() throws Exception {
@@ -267,6 +282,69 @@ class PostgresInitializationStepTest {
         });
     }
 
+    @Test
+    void quickAddNameFieldStaysEditableAfterDuplicateAdd() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                JComponent panel = step.getPanel();
+                JComboBox<?> combo = named(panel, "initialization.addName", JComboBox.class);
+                JTextField editor = (JTextField) combo.getEditor().getEditorComponent();
+
+                // Add the parameter once (typed, selected, then click +)
+                editor.setText("effective_cache_size");
+                pumpEdt();
+                combo.setSelectedItem("effective_cache_size");
+                named(panel, "initialization.addValue", JTextField.class).setText("1GB");
+                named(panel, "initialization.add", JButton.class).doClick();
+                pumpEdt();
+
+                // A successful add leaves the quick-add name field empty: the
+                // stale model selection must not resurrect the just-added key.
+                assertEquals("", editor.getText());
+                assertNotNull(named(panel, "initialization.effective_cache_size", JTextField.class));
+
+                // A rejected duplicate keeps the key in the field (MariaDB
+                // parity) — but the text must stay deletable. Before the fix,
+                // every deletion was undone because the stale selection was
+                // re-applied to the editor on each contents-changed event.
+                editor.setText("effective_cache_size");
+                pumpEdt();
+                assertEquals("effective_cache_size", editor.getText());
+                editor.setText("effective_c");
+                pumpEdt();
+                assertEquals("effective_c", editor.getText());
+                editor.setText("");
+                pumpEdt();
+                assertEquals("", editor.getText());
+
+                // Removing the row (trash icon) must not resurrect the key either
+                named(panel, "initialization.remove.effective_cache_size", JButton.class).doClick();
+                pumpEdt();
+                assertNull(named(panel, "initialization.effective_cache_size", JTextField.class));
+                assertEquals("", editor.getText());
+            }
+        });
+    }
+
+    private static void pumpEdt() {
+        for (int i = 0; i < 3; i++) {
+            CountDownLatch latch = new CountDownLatch(1);
+            SwingUtilities.invokeLater(latch::countDown);
+            try {
+                latch.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
     private static PostgresProfile mockProfile(String port, String admin, String password) {
         PostgresProfile profile = mock(PostgresProfile.class);
         when(profile.getPort()).thenReturn(port);
@@ -281,6 +359,13 @@ class PostgresInitializationStepTest {
     private static <T extends JComponent> T named(JComponent root, String name, Class<T> type) {
         if (type.isInstance(root) && name.equals(root.getName())) {
             return (T) root;
+        }
+        // A JLayer wraps its view without adding it as a child component, so reach through it.
+        if (root instanceof javax.swing.JLayer<?> layer && layer.getView() instanceof JComponent view) {
+            T found = named(view, name, type);
+            if (found != null) {
+                return found;
+            }
         }
         if (root instanceof Container container) {
             for (Component child : container.getComponents()) {
@@ -314,6 +399,6 @@ class PostgresInitializationStepTest {
 
     private static boolean rowVisible(JComponent root, String inputName) {
         JComponent input = named(root, inputName, JComponent.class);
-        return input != null && input.getParent() != null && input.getParent().isVisible();
+        return input != null && input.isVisible();
     }
 }

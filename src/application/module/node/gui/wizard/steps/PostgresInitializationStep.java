@@ -12,6 +12,7 @@ import application.utils.gui.GuiConstants;
 import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.IconFontCache;
+import application.utils.gui.RowTablePanel;
 import application.utils.gui.SearchMatchPanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 import net.miginfocom.swing.MigLayout;
@@ -89,7 +90,8 @@ public class PostgresInitializationStep implements WizardStep {
     private final JPanel panel = new JPanel(new BorderLayout(0, 8));
     private final JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
     private final JPanel content = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 6", "[grow]", ""));
-    private final JPanel extraRowsPanel = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 0", "[grow]", ""));
+    /** The shared row table (MariaDB-style): grid lines, hover and one uniform column set for every row. */
+    private RowTablePanel rowTable;
     private final List<PropertyRow> rows = new ArrayList<>();
     private final Map<String, PropertyRow> rowsByKey = new LinkedHashMap<>();
     /** The saved value per key (port, admin, password and saved parameters), captured in {@link #onEnter}. */
@@ -153,10 +155,18 @@ public class PostgresInitializationStep implements WizardStep {
         if (features.showValues() || features.search()) {
             content.add(buildFilterRow(), "span, growx, wrap");
         }
-        addPropertyRow(PostgresProfile.CFG_PORT, "Port", false, false, false);
-        addPropertyRow(KEY_ADMIN, "Admin user", false, false, false);
-        addPropertyRow(KEY_PASSWORD, "Admin password", true, false, false);
-        content.add(extraRowsPanel, "span, growx, wrap");
+        // The shared row table (the MariaDB "initialization.properties" pattern): a
+        // single uniform column set for every row, grid lines and a hover band.
+        rowTable = new RowTablePanel(new MigLayout("fillx, insets 0, gap 5, hidemode 3",
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""), 0, RowTablePanel.RowSeparator.class);
+        rowTable.setName("initialization.properties");
+        rowTable.setOpaque(false);
+        rowTable.trackAncestorViewport();
+        content.add(rowTable.createLayer(), "span, growx, wrap");
+        createRow(PostgresProfile.CFG_PORT, "Port", false, false);
+        createRow(KEY_ADMIN, "Admin user", false, false);
+        createRow(KEY_PASSWORD, "Admin password", true, false);
+        rebuildRows();
         if (features.addParameter()) {
             content.add(buildAddParameterSection(), "span, growx, wrap, gaptop 5");
         }
@@ -252,30 +262,28 @@ public class PostgresInitializationStep implements WizardStep {
     }
 
     /**
-     * One parameter row: label (with the unsaved asterisk), the value input and
-     * its optional trailing remove/help controls.
+     * Creates one parameter row (label, value input and its optional trailing
+     * remove/help controls), registers it in the row list. It does not re-render
+     * the table — the caller triggers {@link #rebuildRows()} when the set of rows
+     * changes.
      *
      * @param key       the stable row key (parameter name or core field key)
      * @param labelText the human-readable row label
      * @param password  whether the value input is a password field
      * @param removable whether the row carries a remove action (added parameters)
-     * @param extra     whether the row belongs to the extra-rows block (between the
-     *                  core rows and the quick-add section)
-     * @return the created row (already added to the content)
+     * @return the created row
      */
-    private PropertyRow addPropertyRow(String key, String labelText, boolean password, boolean removable, boolean extra) {
-        JPanel rowPanel = new JPanel(new MigLayout("fillx, insets 0, gap 6, hidemode 3", "[::150][][]", ""));
-        rowPanel.setOpaque(false);
+    private PropertyRow createRow(String key, String labelText, boolean password, boolean removable) {
         JLabel label = new JLabel(labelText);
-        rowPanel.add(label);
         JComponent input = password ? new JPasswordField() : new JTextField();
         input.setName("initialization." + key);
         ConfigurationUtils.styleInputComponent(input);
         ConfigurationUtils.fixComponentSize(input);
         attachChangeListener(input);
-        rowPanel.add(input, "growx");
+        JButton remove = null;
+        JPanel actionPanel = null;
         if (removable) {
-            JButton remove = new JButton(IconFontCache.buildIcon(FontAwesome.TRASH, GuiConstants.getHelpIconSize(),
+            remove = new JButton(IconFontCache.buildIcon(FontAwesome.TRASH, GuiConstants.getHelpIconSize(),
                     GuiColors.getContrastRed()));
             remove.setName("initialization.remove." + key);
             remove.setContentAreaFilled(false);
@@ -284,18 +292,40 @@ public class PostgresInitializationStep implements WizardStep {
             remove.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             remove.setToolTipText("Remove this parameter from the instance configuration");
             remove.addActionListener(e -> removeExtraRow(key));
-            rowPanel.add(remove);
+            actionPanel = new JPanel(new MigLayout("insets 0, gap 2"));
+            actionPanel.setOpaque(false);
+            actionPanel.add(remove);
         }
-        HelpButton help = null;
-        if (features.rowHelp()) {
-            help = createRowHelp(key, labelText);
-            rowPanel.add(help);
-        }
-        PropertyRow row = new PropertyRow(key, labelText, rowPanel, label, input, help, removable);
+        HelpButton help = features.rowHelp() ? createRowHelp(key, labelText) : null;
+        PropertyRow row = new PropertyRow(key, labelText, label, input, remove, actionPanel, help,
+                new RowTablePanel.RowSeparator(), removable);
         rows.add(row);
         rowsByKey.put(key, row);
-        (extra ? extraRowsPanel : content).add(rowPanel, "span, growx, wrap");
         return row;
+    }
+
+    /** Adds one row's components to the shared table (the MariaDB row constraint pattern). */
+    private void addRowToTable(PropertyRow row) {
+        rowTable.add(row.label, "align label");
+        int split = 1 + (row.removable ? 1 : 0) + (row.help != null ? 1 : 0);
+        rowTable.add(row.input, "split " + split + ", growx, height pref!");
+        if (row.actionPanel != null) {
+            rowTable.add(row.actionPanel, "gapleft 2");
+        }
+        if (row.help != null) {
+            rowTable.add(row.help, "wrap");
+        }
+        rowTable.add(row.separator, "span, growx, wrap, gaptop 2, gapbottom 2");
+    }
+
+    /** Re-renders the shared row table from the row list (core rows first, then extras). */
+    private void rebuildRows() {
+        rowTable.removeAll();
+        for (PropertyRow row : rows) {
+            addRowToTable(row);
+        }
+        rowTable.revalidate();
+        rowTable.repaint();
     }
 
     /** The "Add Parameter:" quick-add section (MariaDB-style), gated by {@code addParameter}. */
@@ -439,20 +469,15 @@ public class PostgresInitializationStep implements WizardStep {
 
     /**
      * Captures the saved baseline (port, administrator, password and the saved
-     * parameters) and rebuilds the extra-rows block for the profile being created.
+     * parameters) and rebuilds the extra rows for the profile being created.
      */
     private void loadBaseline() {
         baseline.clear();
         baseline.put(PostgresProfile.CFG_PORT, profile.getPort());
         baseline.put(KEY_ADMIN, Objects.requireNonNullElse(profile.getAdminUsername(), ""));
         baseline.put(KEY_PASSWORD, Objects.requireNonNullElse(profile.getAdminPassword(), ""));
-        for (PropertyRow row : new ArrayList<>(rows)) {
-            if (!isCore(row.key)) {
-                extraRowsPanel.remove(row.panel);
-                rows.remove(row);
-                rowsByKey.remove(row.key);
-            }
-        }
+        rows.removeIf(row -> !isCore(row.key));
+        rowsByKey.keySet().removeIf(key -> !isCore(key));
         for (String key : profile.getVisibleProperties()) {
             if (PostgresProfile.CFG_PORT.equals(key)) {
                 continue;
@@ -460,7 +485,7 @@ public class PostgresInitializationStep implements WizardStep {
             baseline.put(key, Objects.requireNonNullElse(profile.getConfiguration().get(key), ""));
             addExtraRow(key, baseline.get(key));
         }
-        extraRowsPanel.revalidate();
+        rebuildRows();
     }
 
     @Override
@@ -643,7 +668,8 @@ public class PostgresInitializationStep implements WizardStep {
         for (PropertyRow row : new ArrayList<>(rows)) {
             if (!isCore(row.key) && !baseline.containsKey(row.key)) {
                 profile.removeProperty(row.key);
-                detachExtraRow(row);
+                rows.remove(row);
+                rowsByKey.remove(row.key);
             }
         }
         for (String key : new ArrayList<>(baseline.keySet())) {
@@ -656,6 +682,7 @@ public class PostgresInitializationStep implements WizardStep {
         setText(PostgresProfile.CFG_PORT, baseline.get(PostgresProfile.CFG_PORT));
         setText(KEY_ADMIN, baseline.get(KEY_ADMIN));
         setText(KEY_PASSWORD, baseline.get(KEY_PASSWORD));
+        rebuildRows();
         refreshAddCandidates();
         updateAllStates();
         fireChanged();
@@ -683,6 +710,7 @@ public class PostgresInitializationStep implements WizardStep {
         }
         profile.addVisibleProperty(key, addValueField.getText().trim());
         addExtraRow(key, addValueField.getText().trim());
+        rebuildRows();
         editor.setText("");
         addValueField.setText("");
         refreshAddCandidates();
@@ -697,23 +725,18 @@ public class PostgresInitializationStep implements WizardStep {
             return;
         }
         profile.removeProperty(key);
-        detachExtraRow(row);
+        rows.remove(row);
+        rowsByKey.remove(key);
+        rebuildRows();
         refreshAddCandidates();
         updateAllStates();
         fireChanged();
     }
 
+    /** Creates an extra row for the parameter and sets its value (the caller re-renders the table). */
     private void addExtraRow(String key, String value) {
-        addPropertyRow(key, key, false, true, true);
+        createRow(key, key, false, true);
         setText(key, value);
-    }
-
-    private void detachExtraRow(PropertyRow row) {
-        extraRowsPanel.remove(row.panel);
-        rows.remove(row);
-        rowsByKey.remove(row.key);
-        extraRowsPanel.revalidate();
-        extraRowsPanel.repaint();
     }
 
     private void openConfigFile() {
@@ -803,10 +826,10 @@ public class PostgresInitializationStep implements WizardStep {
             boolean nameMatch = row.labelText.toLowerCase(Locale.ROOT).contains(query);
             boolean stateMatch = showUnsaved == null
                     || (isUnsaved(row.key) ? showUnsaved.isSelected() : showSaved.isSelected());
-            row.panel.setVisible(nameMatch && stateMatch);
+            row.setVisible(nameMatch && stateMatch);
         }
-        content.revalidate();
-        content.repaint();
+        rowTable.revalidate();
+        rowTable.repaint();
     }
 
     private List<String> availableCandidates() {
@@ -818,6 +841,14 @@ public class PostgresInitializationStep implements WizardStep {
     private void refreshAddCandidates() {
         if (addNameModel == null) {
             return;
+        }
+        // Reset the combo's selection before mutating the model: on every
+        // contents-changed event the UI (BasicComboBoxUI in JDK 25) re-applies
+        // the model's selection to the editor, so a selection the new candidate
+        // list no longer contains (the key just added or removed) would
+        // resurrect its text in the field.
+        if (addNameCombo != null) {
+            addNameCombo.setSelectedItem(null);
         }
         addNameModel.setItems(availableCandidates());
         addNameModel.setFilter("");
@@ -831,11 +862,21 @@ public class PostgresInitializationStep implements WizardStep {
             return;
         }
         JTextField editor = (JTextField) addNameCombo.getEditor().getEditorComponent();
-        String text = editor.getText().trim();
         // Deferred like the MariaDB panel: re-filtering synchronously from the
         // editor's own document event re-enters the editor reconfiguration.
         SwingUtilities.invokeLater(() -> {
-            addNameModel.setFilter(text);
+            String text = editor.getText();
+            if (text == null) {
+                return;
+            }
+            String filterText = text.trim();
+            // Keep the selection aligned with the typed text (MariaDB's pattern)
+            // before touching the model: the contents-changed handler re-applies
+            // the model's selection to the editor, so a stale selection would
+            // resurrect the old text over the user's edits.
+            addNameCombo.setSelectedItem(filterText);
+            addNameModel.setSelectedItem(filterText);
+            addNameModel.setFilter(filterText);
             addNameCombo.setMaximumRowCount(Math.min(10, Math.max(1, addNameModel.getSize())));
         });
     }
@@ -993,21 +1034,45 @@ public class PostgresInitializationStep implements WizardStep {
     private static final class PropertyRow {
         final String key;
         final String labelText;
-        final JPanel panel;
         final JLabel label;
         final JComponent input;
+        final JButton remove;
+        final JPanel actionPanel;
         final HelpButton help;
+        final RowTablePanel.RowSeparator separator;
         final boolean removable;
 
-        PropertyRow(String key, String labelText, JPanel panel, JLabel label, JComponent input,
-                HelpButton help, boolean removable) {
+        PropertyRow(String key, String labelText, JLabel label, JComponent input, JButton remove,
+                JPanel actionPanel, HelpButton help, RowTablePanel.RowSeparator separator, boolean removable) {
             this.key = key;
             this.labelText = labelText;
-            this.panel = panel;
             this.label = label;
             this.input = input;
+            this.remove = remove;
+            this.actionPanel = actionPanel;
             this.help = help;
+            this.separator = separator;
             this.removable = removable;
+        }
+
+        /** The table components making up this row, shown or hidden together by the filters. */
+        List<JComponent> parts() {
+            List<JComponent> parts = new ArrayList<>(5);
+            parts.add(label);
+            parts.add(input);
+            if (actionPanel != null) {
+                parts.add(actionPanel);
+            }
+            if (help != null) {
+                parts.add(help);
+            }
+            parts.add(separator);
+            return parts;
+        }
+
+        /** Shows or hides the whole row (every table component that belongs to it). */
+        void setVisible(boolean visible) {
+            parts().forEach(part -> part.setVisible(visible));
         }
     }
 }
