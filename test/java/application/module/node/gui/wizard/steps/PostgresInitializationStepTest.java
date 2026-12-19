@@ -43,8 +43,8 @@ import static org.mockito.ArgumentMatchers.argThat;
  * Tests for the MariaDB-style parameter editor of the PostgreSQL initialization
  * step: the feature flags (default vs none), the saved/unsaved state tracking,
  * the reset actions, the search / Show values filters, the added parameters
- * passed to {@code configureInitialization}, the status icon and the
- * wrapping of a long status error inside the step.
+ * passed to {@code configureInitialization}, the value-suggestion dropdowns,
+ * the status icon and the wrapping of a long status error inside the step.
  */
 class PostgresInitializationStepTest {
 
@@ -332,6 +332,49 @@ class PostgresInitializationStepTest {
                 pumpEdt();
                 assertNull(named(panel, "initialization.effective_cache_size", JTextField.class));
                 assertEquals("", editor.getText());
+            }
+        });
+    }
+
+    @Test
+    void valueComboOffersSavedAndDefaultSuggestions() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                JComponent panel = step.getPanel();
+
+                // Non-password rows get the MariaDB-style suggestion dropdown,
+                // the password row keeps its plain masked field.
+                JComboBox<?> portCombo = named(panel, "initialization.value.port", JComboBox.class);
+                assertNotNull(portCombo, "the port row offers value suggestions");
+                assertNotNull(named(panel, "initialization.value.adminUsername", JComboBox.class),
+                        "the admin row offers value suggestions");
+                assertNull(named(panel, "initialization.value.adminPassword", JComboBox.class),
+                        "the password row keeps its plain field");
+
+                // The popup offers the current, the saved and the documented default value.
+                javax.swing.event.PopupMenuEvent event = new javax.swing.event.PopupMenuEvent(portCombo);
+                for (javax.swing.event.PopupMenuListener listener : portCombo.getPopupMenuListeners()) {
+                    listener.popupMenuWillBecomeVisible(event);
+                }
+                java.util.List<String> items = new java.util.ArrayList<>();
+                for (int i = 0; i < portCombo.getItemCount(); i++) {
+                    items.add(String.valueOf(portCombo.getItemAt(i)));
+                }
+                assertTrue(items.contains("5544"), "the saved value is a candidate: " + items);
+                assertTrue(items.contains("5432"), "the documented default is a candidate: " + items);
+
+                // Selecting a suggestion writes it to the field (which stays the
+                // source of truth) and marks the row unsaved.
+                portCombo.setSelectedItem("5432");
+                JTextField port = named(panel, "initialization.port", JTextField.class);
+                assertEquals("5432", port.getText());
+                assertTrue(step.hasUnsavedChanges());
             }
         });
     }

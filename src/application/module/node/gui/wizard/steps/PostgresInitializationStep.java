@@ -33,20 +33,25 @@ import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Icon;
+import javax.swing.text.JTextComponent;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Window;
+import java.awt.event.ActionListener;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -86,6 +91,8 @@ public class PostgresInitializationStep implements WizardStep {
     private static final String KEY_PASSWORD = "adminPassword";
     /** The gap between the status text and its icon (px, the MariaDB inline-icon gap). */
     private static final int STATUS_ICON_GAP_PX = 4;
+    /** The minimum width of a value-suggestion dropdown (px, the MariaDB value-combo width). */
+    private static final int VALUE_COMBO_MIN_WIDTH_PX = 80;
 
     private final PostgresInitializationFeatures features;
     private final JPanel panel = new JPanel(new BorderLayout(0, 8));
@@ -282,6 +289,12 @@ public class PostgresInitializationStep implements WizardStep {
         ConfigurationUtils.styleInputComponent(input);
         ConfigurationUtils.fixComponentSize(input);
         attachChangeListener(input);
+        // MariaDB parity: a value-suggestion dropdown around every non-password
+        // field (the password row keeps its plain masked field).
+        JComboBox<String> valueCombo = !password ? createValueCombo(key, (JTextField) input) : null;
+        if (valueCombo != null) {
+            valueCombo.setName("initialization.value." + key);
+        }
         JButton remove = null;
         JPanel actionPanel = null;
         if (removable) {
@@ -299,18 +312,116 @@ public class PostgresInitializationStep implements WizardStep {
             actionPanel.add(remove);
         }
         HelpButton help = features.rowHelp() ? createRowHelp(key, labelText) : null;
-        PropertyRow row = new PropertyRow(key, labelText, label, input, remove, actionPanel, help,
+        PropertyRow row = new PropertyRow(key, labelText, label, input, valueCombo, remove, actionPanel, help,
                 new RowTablePanel.RowSeparator(), removable);
         rows.add(row);
         rowsByKey.put(key, row);
         return row;
     }
 
+    /**
+     * Wraps a row's text field in an editable dropdown offering the current,
+     * saved (profile) and documented default values — the MariaDB
+     * {@code createInitializationValueCombo} pattern. The field stays the
+     * value's source of truth (its document listener drives the unsaved
+     * tracking); the dropdown is only a suggestion affordance, and its
+     * candidates are (re)built every time the popup opens.
+     *
+     * @param key   the row key (used to look up the saved value and default)
+     * @param field the row's text field (the combo's editor component)
+     * @return the editable combo wrapping the field
+     */
+    private JComboBox<String> createValueCombo(String key, JTextField field) {
+        ValueCombo combo = new ValueCombo();
+        combo.setEditable(true);
+        javax.swing.ComboBoxEditor editor = new javax.swing.ComboBoxEditor() {
+            @Override
+            public Component getEditorComponent() {
+                return field;
+            }
+
+            @Override
+            public void setItem(Object item) {
+                String text = item == null ? "" : item.toString();
+                if (!combo.rebuilding && !field.getText().equals(text)) {
+                    field.setText(text);
+                }
+            }
+
+            @Override
+            public Object getItem() {
+                return field.getText();
+            }
+
+            @Override
+            public void selectAll() {
+                field.selectAll();
+            }
+
+            @Override
+            public void addActionListener(ActionListener l) {
+                field.addActionListener(l);
+            }
+
+            @Override
+            public void removeActionListener(ActionListener l) {
+                field.removeActionListener(l);
+            }
+        };
+        combo.retainedEditor = editor;
+        // Installed borderless so the L&F adds the same field margin as the plain rows.
+        field.setBorder(null);
+        combo.rebuilding = true;
+        try {
+            combo.setEditor(editor);
+            ConfigurationUtils.styleComboEditor(combo);
+        } finally {
+            combo.rebuilding = false;
+        }
+        combo.setMinimumSize(new Dimension(VALUE_COMBO_MIN_WIDTH_PX, combo.getMinimumSize().height));
+        combo.setRenderer(ConfigurationUtils.stateAwareDropdownRenderer(
+                field::getText,
+                () -> baseline.get(key),
+                () -> PostgresProfile.KNOWN_DEFAULTS.get(key)));
+        combo.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+            @Override
+            public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                Set<String> choices = new LinkedHashSet<>();
+                choices.add(field.getText());
+                choices.add(baseline.get(key));
+                choices.add(PostgresProfile.KNOWN_DEFAULTS.get(key));
+                String current = field.getText();
+                combo.rebuilding = true;
+                try {
+                    combo.removeAllItems();
+                    for (String choice : choices) {
+                        if (choice != null && !choice.isEmpty()) {
+                            combo.addItem(choice);
+                        }
+                    }
+                    combo.setSelectedIndex(-1);
+                    combo.getEditor().setItem(current);
+                } finally {
+                    combo.rebuilding = false;
+                }
+            }
+
+            @Override
+            public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) {
+            }
+
+            @Override
+            public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) {
+            }
+        });
+        return combo;
+    }
+
     /** Adds one row's components to the shared table (the MariaDB row constraint pattern). */
     private void addRowToTable(PropertyRow row) {
         rowTable.add(row.label, "align label");
         int split = 1 + (row.removable ? 1 : 0) + (row.help != null ? 1 : 0);
-        rowTable.add(row.input, "split " + split + ", growx, height pref!");
+        rowTable.add(row.visibleInput(), "split " + split + ", growx, height pref!");
         if (row.actionPanel != null) {
             rowTable.add(row.actionPanel, "gapleft 2");
         }
@@ -792,6 +903,9 @@ public class PostgresInitializationStep implements WizardStep {
             row.label.setText(unsaved ? row.labelText + " *" : row.labelText);
             row.label.setForeground(stateColor);
             row.input.setForeground(stateColor);
+            if (row.valueCombo != null) {
+                row.valueCombo.setForeground(stateColor);
+            }
         }
         updateToolbarStates();
         applyFilters();
@@ -886,28 +1000,14 @@ public class PostgresInitializationStep implements WizardStep {
 
     private void setText(String key, String value) {
         PropertyRow row = rowsByKey.get(key);
-        if (row == null) {
-            return;
-        }
-        if (row.input instanceof JTextField field) {
-            field.setText(value);
-        } else if (row.input instanceof JPasswordField secret) {
-            secret.setText(value);
+        if (row != null) {
+            ((JTextComponent) row.input).setText(value);
         }
     }
 
     private String textOf(String key) {
         PropertyRow row = rowsByKey.get(key);
-        if (row == null) {
-            return null;
-        }
-        if (row.input instanceof JTextField field) {
-            return field.getText();
-        }
-        if (row.input instanceof JPasswordField secret) {
-            return new String(secret.getPassword());
-        }
-        return null;
+        return row == null ? null : ((JTextComponent) row.input).getText();
     }
 
     private void setCoreTexts() {
@@ -919,6 +1019,9 @@ public class PostgresInitializationStep implements WizardStep {
     private void setFieldsEnabled(boolean enabled) {
         for (PropertyRow row : rows) {
             row.input.setEnabled(enabled);
+            if (row.valueCombo != null) {
+                row.valueCombo.setEnabled(enabled);
+            }
         }
         if (addButton != null) {
             addButton.setEnabled(enabled);
@@ -1043,24 +1146,54 @@ public class PostgresInitializationStep implements WizardStep {
         }
     }
 
+    /**
+     * Editable combo whose editor is the row's text field; survives look-and-feel
+     * changes (the default UI swap would replace the field-backed editor).
+     */
+    private static final class ValueCombo extends JComboBox<String> {
+        private javax.swing.ComboBoxEditor retainedEditor;
+        private boolean rebuilding;
+
+        @Override
+        public void updateUI() {
+            boolean was = rebuilding;
+            rebuilding = true;
+            try {
+                super.updateUI();
+                if (retainedEditor != null) {
+                    ((JComponent) retainedEditor.getEditorComponent()).setBorder(null);
+                    setEditor(retainedEditor);
+                    ConfigurationUtils.styleComboEditor(this);
+                }
+            } finally {
+                rebuilding = was;
+            }
+        }
+    }
+
     /** One editor row: the label, the value input and its optional trailing controls. */
     private static final class PropertyRow {
         final String key;
         final String labelText;
         final JLabel label;
+        /** The value field (the single source of truth: {@code JTextField} / {@code JPasswordField}). */
         final JComponent input;
+        /** The optional suggestion dropdown wrapping the field (null for the password row). */
+        final JComboBox<String> valueCombo;
         final JButton remove;
         final JPanel actionPanel;
         final HelpButton help;
         final RowTablePanel.RowSeparator separator;
         final boolean removable;
 
-        PropertyRow(String key, String labelText, JLabel label, JComponent input, JButton remove,
-                JPanel actionPanel, HelpButton help, RowTablePanel.RowSeparator separator, boolean removable) {
+        PropertyRow(String key, String labelText, JLabel label, JComponent input, JComboBox<String> valueCombo,
+                JButton remove, JPanel actionPanel, HelpButton help, RowTablePanel.RowSeparator separator,
+                boolean removable) {
             this.key = key;
             this.labelText = labelText;
             this.label = label;
             this.input = input;
+            this.valueCombo = valueCombo;
             this.remove = remove;
             this.actionPanel = actionPanel;
             this.help = help;
@@ -1068,11 +1201,16 @@ public class PostgresInitializationStep implements WizardStep {
             this.removable = removable;
         }
 
+        /** The component displayed in the value column (the dropdown when present, else the field). */
+        JComponent visibleInput() {
+            return valueCombo != null ? valueCombo : input;
+        }
+
         /** The table components making up this row, shown or hidden together by the filters. */
         List<JComponent> parts() {
             List<JComponent> parts = new ArrayList<>(5);
             parts.add(label);
-            parts.add(input);
+            parts.add(visibleInput());
             if (actionPanel != null) {
                 parts.add(actionPanel);
             }
@@ -1083,9 +1221,17 @@ public class PostgresInitializationStep implements WizardStep {
             return parts;
         }
 
-        /** Shows or hides the whole row (every table component that belongs to it). */
+        /**
+         * Shows or hides the whole row (every table component that belongs to it).
+         * When the field is wrapped in a dropdown, the field's own visibility flag
+         * must be toggled too: {@code isVisible()} reports only a component's own
+         * flag, so hiding the combo alone would leave the field "visible".
+         */
         void setVisible(boolean visible) {
             parts().forEach(part -> part.setVisible(visible));
+            if (valueCombo != null) {
+                input.setVisible(visible);
+            }
         }
     }
 }
