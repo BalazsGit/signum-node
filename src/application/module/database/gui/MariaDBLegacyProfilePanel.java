@@ -894,7 +894,9 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         populateStep1Content(step1ContentPanel);
 
         MigLayout step2Layout = new MigLayout(
-                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 0, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5",
+                // The 4 px top inset leaves the first row's hover band its margin
+                // (the same headroom the PostgreSQL initialization step uses).
+                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 4 0 0 0, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS, "");
         if (mode == Mode.INITIALIZE_ONLY) {
             RowTablePanel table = new RowTablePanel(step2Layout, 0, RowTablePanel.RowSeparator.class);

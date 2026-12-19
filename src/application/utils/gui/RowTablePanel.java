@@ -227,7 +227,12 @@ public class RowTablePanel extends JPanel {
                 } else if (rowDelimiter.isInstance(component)) {
                     if (contentTop != Integer.MAX_VALUE && component.isVisible()) {
                         if (top < 0) {
-                            top = Math.max(0, contentTop - 3);
+                            // The first row's band gets the SAME top margin as the
+                            // rows below it: the inter-row band ends at the
+                            // separator's midpoint, one row-gap (2 px) plus the
+                            // separator's upper half ABOVE the next row's content.
+                            int margin = component.getHeight() - component.getHeight() / 2 + 2;
+                            top = Math.max(0, contentTop - margin);
                         }
                         int bottom = component.getY() + component.getHeight() / 2;
                         rows.add(new RowBounds(top, bottom));

@@ -9,6 +9,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import javax.swing.JViewport;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Graphics2D;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
@@ -102,6 +103,68 @@ class RowTablePanelTest {
             assertEquals(Color.WHITE.getRGB(), filtered.getRGB(1, 37));
             assertEquals(gridColor(), filtered.getRGB(1, 57));
         });
+    }
+
+    @Test
+    void firstRowHoverBandMatchesTheOtherRows() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            // The delimiter-mode table with the same row geometry the
+            // property panels use: the 4 px top headroom, content rows and a
+            // 3 px separator with a 2 px gap above and below.
+            RowTablePanel table = new RowTablePanel(null, 0, RowTablePanel.RowSeparator.class);
+            table.setOpaque(true);
+            table.setBackground(Color.WHITE);
+            table.setSize(200, 120);
+            JLabel label1 = component(5, 8, 30, 10);
+            JLabel field1 = component(50, 6, 40, 14);
+            RowTablePanel.RowSeparator separator1 = new RowTablePanel.RowSeparator();
+            separator1.setBounds(0, 22, 200, 3);
+            JLabel label2 = component(5, 27, 30, 10);
+            JLabel field2 = component(50, 27, 40, 14);
+            RowTablePanel.RowSeparator separator2 = new RowTablePanel.RowSeparator();
+            separator2.setBounds(0, 43, 200, 3);
+            table.add(label1);
+            table.add(field1);
+            table.add(separator1);
+            table.add(label2);
+            table.add(field2);
+            table.add(separator2);
+            JLayer<RowTablePanel> layer = table.createLayer();
+            layer.addNotify();
+            try {
+                int[] first = bandRows(table, field1, 6);
+                int[] second = bandRows(table, field2, 27);
+                assertEquals(second[0] - 27, first[0] - 6,
+                        "the first row's hover band must have the same top margin as the second row's: "
+                                + (first[0] - 6) + " vs " + (second[0] - 27));
+                assertEquals(second[1] - second[0], first[1] - first[0],
+                        "the first row's hover band must have the same height as the second row's");
+            } finally {
+                layer.removeNotify();
+            }
+        });
+    }
+
+    /** Hovers the given row and returns the painted band's [top, bottom] rows. */
+    private static int[] bandRows(RowTablePanel table, Component target, int contentTop) {
+        target.dispatchEvent(new MouseEvent(target, MouseEvent.MOUSE_ENTERED,
+                1, 0, 1, 1, 0, 0, 0, false, MouseEvent.NOBUTTON));
+        BufferedImage image = paint(table);
+        int hover = GuiColors.getHoverRow().getRGB();
+        int top = -1;
+        int bottom = -1;
+        for (int y = 0; y < table.getHeight(); y++) {
+            if (image.getRGB(60, y) == hover) {
+                if (top < 0) {
+                    top = y;
+                }
+                bottom = y;
+            }
+        }
+        if (top < 0 || bottom <= top) {
+            throw new AssertionError("no hover band painted for the row at " + contentTop);
+        }
+        return new int[]{top, bottom};
     }
 
     private static JLabel component(int x, int y, int width, int height) {

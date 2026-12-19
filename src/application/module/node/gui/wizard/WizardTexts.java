@@ -58,6 +58,18 @@ public final class WizardTexts {
         return pane;
     }
 
+    /**
+     * Selectable body text sized to its natural (single-line) width, capped —
+     * and word-wrapped — at the given width: a short text claims only its own
+     * width (so an inline icon can sit right after it), while a long text wraps
+     * at the cap instead of overflowing the container.
+     */
+    public static JEditorPane cappedInfo(String htmlContent, int capWidth) {
+        JEditorPane pane = new CappedTextPane(wrap(htmlContent), capWidth);
+        GuiFontManager.applyDefaultFont(pane);
+        return pane;
+    }
+
     /** Selectable heading (the bold 1.2× keyword font — the step-title/keyword style). */
     public static JEditorPane heading(String plainText) {
         return heading(plainText, STEP_WRAP_WIDTH);
@@ -144,7 +156,7 @@ public final class WizardTexts {
          * breaks of the rendered text — they are collapsed like every other
          * whitespace.)
          */
-        private static List<String> reflowedLines(String documentText) {
+        static List<String> reflowedLines(String documentText) {
             String text = documentText == null ? "" : documentText;
             text = text.replaceAll("(?i)<br\\s*/?>", "\u0000"); // sentinel: a real break
             text = text.replaceAll("<[^>]*>", " ");
@@ -162,7 +174,7 @@ public final class WizardTexts {
          * The number of rendered lines of a (tag-free) line of text word-wrapped
          * at the given effective width (CSS-style word wrap on the spaces).
          */
-        private int wrappedLineCount(String line, java.awt.FontMetrics fm, int effectiveWidth) {
+        static int wrappedLineCount(String line, java.awt.FontMetrics fm, int effectiveWidth) {
             if (line.isEmpty()) {
                 return 1;
             }
@@ -212,6 +224,17 @@ public final class WizardTexts {
         public Dimension getMaximumSize() {
             return new Dimension(wrapWidth, Integer.MAX_VALUE);
         }
+
+        @Override
+        public void setBounds(int x, int y, int width, int height) {
+            boolean widthChanged = width != getWidth();
+            super.setBounds(x, y, width, height);
+            if (widthChanged) {
+                // The next layout must use the height at the newly assigned width
+                // (the responsive / capped panes reflow to their assigned width).
+                revalidate();
+            }
+        }
     }
 
     private static final class ResponsiveTextPane extends WrappedTextPane {
@@ -243,18 +266,58 @@ public final class WizardTexts {
         }
 
         @Override
-        public void setBounds(int x, int y, int width, int height) {
-            boolean widthChanged = width != getWidth();
-            super.setBounds(x, y, width, height);
-            if (widthChanged) {
-                // The next layout must use the height at the newly assigned width.
-                revalidate();
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        }
+    }
+
+    /**
+     * A display text pane whose preferred width is its natural (longest-line)
+     * width capped at the constructor's cap width, and whose height is the
+     * line count at that width (a long text wraps at the cap, a short one
+     * claims only its own width).
+     */
+    private static final class CappedTextPane extends WrappedTextPane {
+
+        private final int capWidth;
+
+        CappedTextPane(String html, int capWidth) {
+            super(html, capWidth);
+            this.capWidth = capWidth;
+        }
+
+        @Override
+        public void updateUI() {
+            super.updateUI();
+            if (getCaret() instanceof DefaultCaret caret) {
+                // Text updates must not scroll the enclosing wizard to this pane.
+                caret.setUpdatePolicy(DefaultCaret.NEVER_UPDATE);
             }
         }
 
         @Override
-        public Dimension getMaximumSize() {
-            return new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        public Dimension getPreferredSize() {
+            try {
+                Document doc = getDocument();
+                String text = doc.getText(doc.getStartPosition().getOffset(), doc.getLength());
+                java.awt.FontMetrics fm = getFontMetrics(getFont());
+                List<String> lines = reflowedLines(text);
+                int natural = 0;
+                for (String line : lines) {
+                    natural = Math.max(natural, fm.stringWidth(line));
+                }
+                int width = Math.max(1, Math.min(capWidth, natural));
+                int lineCount = 0;
+                for (String line : lines) {
+                    lineCount += wrappedLineCount(line, fm, width);
+                }
+                if (lineCount == 0) {
+                    lineCount = 1;
+                }
+                return new Dimension(width, lineCount * fm.getHeight());
+            } catch (Exception e) {
+                return super.getPreferredSize();
+            }
         }
     }
 }

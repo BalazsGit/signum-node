@@ -37,9 +37,11 @@ import javax.swing.text.JTextComponent;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.LayoutManager;
 import java.awt.Window;
 import java.awt.event.ActionListener;
 import java.io.File;
@@ -93,9 +95,22 @@ public class PostgresInitializationStep implements WizardStep {
     private static final int STATUS_ICON_GAP_PX = 4;
     /** The minimum width of a value-suggestion dropdown (px, the MariaDB value-combo width). */
     private static final int VALUE_COMBO_MIN_WIDTH_PX = 80;
+    /** The row table's top headroom (px): the first row's hover band needs the same margin
+     *  above its content as the rows below it (the 2 px row gap plus half a separator). */
+    private static final int ROW_TABLE_TOP_INSET_PX = 4;
 
     private final PostgresInitializationFeatures features;
-    private final JPanel panel = new JPanel(new BorderLayout(0, 8));
+    private final JPanel panel = new JPanel(new BorderLayout(0, 8)) {
+        @Override
+        public Dimension getPreferredSize() {
+            // The MariaDB initialization-step pattern: the step never demands
+            // more WIDTH than its content's minimum — the wizard's display texts
+            // report the full step wrap width, which would give the wizard's
+            // scroll pane a horizontal scrollbar. Instead the step's content
+            // compresses to the available width (its height keeps the preferred).
+            return new Dimension(super.getMinimumSize().width, super.getPreferredSize().height);
+        }
+    };
     private final JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
     private final JPanel content = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 6", "[grow]", ""));
     /** The shared row table (MariaDB-style): grid lines, hover and one uniform column set for every row. */
@@ -166,7 +181,8 @@ public class PostgresInitializationStep implements WizardStep {
         }
         // The shared row table (the MariaDB "initialization.properties" pattern): a
         // single uniform column set for every row, grid lines and a hover band.
-        rowTable = new RowTablePanel(new MigLayout("fillx, insets 0, gap 5, hidemode 3",
+        // The top inset is the first row's hover-band margin (see ROW_TABLE_TOP_INSET_PX).
+        rowTable = new RowTablePanel(new MigLayout("fillx, insets " + ROW_TABLE_TOP_INSET_PX + " 0 0 0, gap 5, hidemode 3",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""), 0, RowTablePanel.RowSeparator.class);
         rowTable.setName("initialization.properties");
         rowTable.setOpaque(false);
@@ -456,21 +472,89 @@ public class PostgresInitializationStep implements WizardStep {
         addNameCombo.setMaximumRowCount(10);
         ConfigurationUtils.styleInputComponent(addNameCombo);
         ConfigurationUtils.fixComponentSize(addNameCombo);
-        if (addNameCombo.getEditor() != null && addNameCombo.getEditor().getEditorComponent() instanceof JTextField editor) {
+        // The L&F may wrap the editor field in a panel — find the field for
+        // every look (the shared wrapped-editor lookup).
+        JTextField editor = addNameCombo.getEditor() == null ? null
+                : ConfigurationUtils.findEditorTextField(
+                        (java.awt.Component) addNameCombo.getEditor().getEditorComponent());
+        if (editor != null) {
+            // MariaDB's quick-add behavior: a click on the editor opens the
+            // candidate popup (filtered by the typed text), every edit re-filters
+            // and keeps the popup open while the text is a partial match, and
+            // opening the popup with an exact match offers every other candidate.
+            editor.addMouseListener(new java.awt.event.MouseAdapter() {
+                @Override
+                public void mousePressed(java.awt.event.MouseEvent event) {
+                    String text = editor.getText() == null ? "" : editor.getText().trim();
+                    filterQuickAddCandidates(text);
+                    if (isExactQuickAddCandidate(text)) {
+                        addNameModel.setFilter("");
+                    }
+                    if (addNameModel.getSize() > 0) {
+                        addNameCombo.showPopup();
+                    } else if (addNameCombo.isPopupVisible()) {
+                        addNameCombo.hidePopup();
+                    }
+                }
+            });
             editor.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+                private void filterAndShow() {
+                    SwingUtilities.invokeLater(() -> {
+                        String text = editor.getText();
+                        if (text == null) {
+                            return;
+                        }
+                        String filterText = text.trim();
+                        filterQuickAddCandidates(filterText);
+                        // Only the user's own typing steers the popup — a
+                        // programmatic edit (add / remove a parameter) must
+                        // not pop it up or close it.
+                        if (!editor.isFocusOwner()) {
+                            return;
+                        }
+                        if (!filterText.isEmpty() && !isExactQuickAddCandidate(filterText)
+                                && addNameModel.getSize() > 0) {
+                            addNameCombo.showPopup();
+                        } else if (addNameCombo.isPopupVisible()) {
+                            addNameCombo.hidePopup();
+                        }
+                    });
+                }
+
                 @Override
                 public void insertUpdate(javax.swing.event.DocumentEvent e) {
-                    filterCandidates();
+                    filterAndShow();
                 }
 
                 @Override
                 public void removeUpdate(javax.swing.event.DocumentEvent e) {
-                    filterCandidates();
+                    filterAndShow();
                 }
 
                 @Override
                 public void changedUpdate(javax.swing.event.DocumentEvent e) {
-                    filterCandidates();
+                    filterAndShow();
+                }
+            });
+            addNameCombo.addPopupMenuListener(new javax.swing.event.PopupMenuListener() {
+                @Override
+                public void popupMenuWillBecomeVisible(javax.swing.event.PopupMenuEvent e) {
+                    String text = editor.getText() == null ? "" : editor.getText().trim();
+                    if (isExactQuickAddCandidate(text)) {
+                        // MariaDB parity: an exact match is the value being typed —
+                        // offer every other candidate instead of an empty list.
+                        filterQuickAddCandidates(text);
+                        addNameModel.setFilter("");
+                        addNameCombo.setMaximumRowCount(Math.min(10, Math.max(1, addNameModel.getSize())));
+                    }
+                }
+
+                @Override
+                public void popupMenuWillBecomeInvisible(javax.swing.event.PopupMenuEvent e) {
+                }
+
+                @Override
+                public void popupMenuCanceled(javax.swing.event.PopupMenuEvent e) {
                 }
             });
         }
@@ -499,24 +583,116 @@ public class PostgresInitializationStep implements WizardStep {
         return section;
     }
 
-    /** The status line (the wrapping text plus the optional success/error icon). */
+    /**
+     * The status line — MariaDB pattern: the wrapping text, the inline gap and
+     * the optional success/error icon right after it (left-aligned, not pinned
+     * to the row's right edge).
+     */
     private JComponent buildStatusRow() {
-        status = WizardTexts.responsiveInfo(WizardTexts.escape("PostgreSQL instance not initialized."));
+        // The text claims its natural width (a short state line stays compact)
+        // but wraps at the step width when it is long (a startup error).
+        status = WizardTexts.cappedInfo(WizardTexts.escape("PostgreSQL instance not initialized."),
+                WizardTexts.STEP_WRAP_WIDTH);
         status.setName("initialization.status");
         status.setForeground(GuiColors.getFaintText());
-        // MariaDB pattern: the text, a gap and the icon inline (left-aligned).
-        // The text is the wizard's display-text pane, which wraps at the step
-        // width, so a long startup error stays inside the dialog instead of
-        // overflowing it (the step content scrolls when it gets taller).
-        JPanel statusRow = new JPanel(new BorderLayout(STATUS_ICON_GAP_PX, 0));
+        JPanel statusRow = new JPanel(new StatusRowLayout());
         statusRow.setOpaque(false);
-        statusRow.add(status, BorderLayout.CENTER);
+        statusRow.add(status);
         if (features.statusIcon()) {
             statusIcon.setName("initialization.statusIcon");
             statusIcon.setIcon(errorIcon());
-            statusRow.add(statusIcon, BorderLayout.EAST);
+            statusRow.add(statusIcon);
         }
         return statusRow;
+    }
+
+    /**
+     * The status row's layout (the MariaDB inline status look): the text takes
+     * as much width as it needs — a long error wraps at the row width instead
+     * of overflowing — and the status icon sits right after it with the
+     * {@code STATUS_ICON_GAP_PX} gap, vertically centered.
+     */
+    private static final class StatusRowLayout implements LayoutManager {
+
+        @Override
+        public void addLayoutComponent(String name, Component component) {
+        }
+
+        @Override
+        public void removeLayoutComponent(Component component) {
+        }
+
+        @Override
+        public Dimension minimumLayoutSize(Container parent) {
+            // The text can wrap down to any width — only the inline icon has
+            // a real minimum, so it must not inflate the step's minimum width.
+            Component icon = nextVisible(parent);
+            if (icon != null) {
+                Dimension iconSize = icon.getPreferredSize();
+                return new Dimension(STATUS_ICON_GAP_PX + iconSize.width, iconSize.height);
+            }
+            return new Dimension(0, 0);
+        }
+
+        @Override
+        public Dimension preferredLayoutSize(Container parent) {
+            Component text = firstVisible(parent);
+            if (text == null) {
+                return new Dimension(0, 0);
+            }
+            Dimension textSize = text.getPreferredSize();
+            Dimension size = new Dimension(textSize.width, textSize.height);
+            Component icon = nextVisible(parent);
+            if (icon != null) {
+                Dimension iconSize = icon.getPreferredSize();
+                size.width += STATUS_ICON_GAP_PX + iconSize.width;
+                size.height = Math.max(size.height, iconSize.height);
+            }
+            return size;
+        }
+
+        @Override
+        public void layoutContainer(Container parent) {
+            Component text = firstVisible(parent);
+            if (text == null) {
+                return;
+            }
+            Component icon = nextVisible(parent);
+            int textWidth = Math.max(0, text.getPreferredSize().width);
+            if (icon != null) {
+                Dimension iconSize = icon.getPreferredSize();
+                // The text yields the icon's width plus the inline gap, so a
+                // long error wraps instead of pushing the icon out of the row.
+                textWidth = Math.min(textWidth, parent.getWidth() - STATUS_ICON_GAP_PX - iconSize.width);
+            }
+            text.setBounds(0, 0, Math.max(0, textWidth), parent.getHeight());
+            if (icon != null) {
+                Dimension iconSize = icon.getPreferredSize();
+                int iconX = Math.max(0, textWidth) + STATUS_ICON_GAP_PX;
+                icon.setBounds(iconX, Math.max(0, (parent.getHeight() - iconSize.height) / 2),
+                        iconSize.width, iconSize.height);
+            }
+        }
+
+        private static Component firstVisible(Container parent) {
+            if (parent.getComponentCount() > 0) {
+                Component component = parent.getComponent(0);
+                if (component.isVisible()) {
+                    return component;
+                }
+            }
+            return null;
+        }
+
+        private static Component nextVisible(Container parent) {
+            if (parent.getComponentCount() > 1) {
+                Component component = parent.getComponent(1);
+                if (component.isVisible()) {
+                    return component;
+                }
+            }
+            return null;
+        }
     }
 
     @Override
@@ -974,28 +1150,41 @@ public class PostgresInitializationStep implements WizardStep {
         }
     }
 
-    private void filterCandidates() {
-        if (addNameModel == null || addNameCombo == null || addNameCombo.getEditor() == null) {
+    /**
+     * Re-filters the quick-add candidates for the typed text (the MariaDB
+     * quick-add pattern): the exact match — if any — is excluded from the list
+     * (the user is typing it; it needs no suggestion of itself) and the
+     * remaining candidates are filtered by the text.
+     */
+    private void filterQuickAddCandidates(String filterText) {
+        if (addNameModel == null || addNameCombo == null) {
             return;
         }
-        JTextField editor = (JTextField) addNameCombo.getEditor().getEditorComponent();
-        // Deferred like the MariaDB panel: re-filtering synchronously from the
-        // editor's own document event re-enters the editor reconfiguration.
-        SwingUtilities.invokeLater(() -> {
-            String text = editor.getText();
-            if (text == null) {
-                return;
+        // Keep the selection aligned with the typed text before mutating the
+        // model: the contents-changed handler re-applies the model's selection
+        // to the editor, so a stale selection would resurrect the old text.
+        addNameCombo.setSelectedItem(filterText);
+        addNameModel.setSelectedItem(filterText);
+        addNameModel.setItems(candidatesExcluding(filterText));
+        addNameModel.setFilter(filterText);
+        addNameCombo.setMaximumRowCount(Math.min(10, Math.max(1, addNameModel.getSize())));
+    }
+
+    /** The addable candidates with the given (case-insensitive) key removed. */
+    private List<String> candidatesExcluding(String key) {
+        List<String> candidates = new ArrayList<>(availableCandidates());
+        candidates.removeIf(candidate -> candidate.equalsIgnoreCase(key));
+        return candidates;
+    }
+
+    /** Whether the given text is exactly a known server parameter name. */
+    private boolean isExactQuickAddCandidate(String key) {
+        for (String candidate : PostgresProfile.KNOWN_DEFAULTS.keySet()) {
+            if (candidate.equalsIgnoreCase(key)) {
+                return true;
             }
-            String filterText = text.trim();
-            // Keep the selection aligned with the typed text (MariaDB's pattern)
-            // before touching the model: the contents-changed handler re-applies
-            // the model's selection to the editor, so a stale selection would
-            // resurrect the old text over the user's edits.
-            addNameCombo.setSelectedItem(filterText);
-            addNameModel.setSelectedItem(filterText);
-            addNameModel.setFilter(filterText);
-            addNameCombo.setMaximumRowCount(Math.min(10, Math.max(1, addNameModel.getSize())));
-        });
+        }
+        return false;
     }
 
     private void setText(String key, String value) {

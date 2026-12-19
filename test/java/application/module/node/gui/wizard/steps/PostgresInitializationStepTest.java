@@ -3,6 +3,7 @@ package application.module.node.gui.wizard.steps;
 import application.module.database.profile.PostgresProfile;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardTexts;
+import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -298,7 +300,9 @@ class PostgresInitializationStepTest {
                 step.onEnter(context);
                 JComponent panel = step.getPanel();
                 JComboBox<?> combo = named(panel, "initialization.addName", JComboBox.class);
-                JTextField editor = (JTextField) combo.getEditor().getEditorComponent();
+                // The L&F may wrap the editor field in a panel — find it like the app does.
+                JTextField editor = ConfigurationUtils.findEditorTextField(
+                        (java.awt.Component) combo.getEditor().getEditorComponent());
 
                 // Add the parameter once (typed, selected, then click +)
                 editor.setText("effective_cache_size");
@@ -406,6 +410,106 @@ class PostgresInitializationStepTest {
                         "the full message stays inside the pane: " + status.getText());
             }
         });
+    }
+
+    @Test
+    void statusIconSitsInlineAfterTheStatusText() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                JComponent panel = step.getPanel();
+                JEditorPane status = named(panel, "initialization.status", JEditorPane.class);
+                JLabel icon = named(panel, "initialization.statusIcon", JLabel.class);
+                assertNotNull(status);
+                assertNotNull(icon);
+                // Lay out the status row alone (its own layout, deterministic).
+                JComponent statusRow = (JComponent) status.getParent();
+                statusRow.setSize(400, 40);
+                statusRow.doLayout();
+                // MariaDB's inline status look: the icon sits right after the
+                // text with the 4 px gap — not at the row's right edge.
+                int gap = icon.getX() - (status.getX() + status.getWidth());
+                assertEquals(4, gap, "the status icon must sit 4 px after the status text");
+                assertTrue(status.getWidth() > 0, "the status text must have its natural width");
+                assertTrue(statusRow.getWidth() - icon.getX() - icon.getWidth() > 20,
+                        "the status icon must stay left-aligned with the text, not at the row's right edge");
+            }
+        });
+    }
+
+    @Test
+    void stepWidthCompressesInsteadOfForcingAScrollbar() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                // The MariaDB initialization-step pattern: the step reports its
+                // MINIMUM width as its preferred width, so the wizard's scroll
+                // pane never gains a horizontal scrollbar from it — the step's
+                // content compresses instead (the display texts wrap).
+                JComponent panel = step.getPanel();
+                assertEquals(panel.getMinimumSize().width, panel.getPreferredSize().width,
+                        "the step must not demand more width than its content's minimum");
+            }
+        });
+    }
+
+    @Test
+    void quickAddCandidatesFollowTheTypedText() throws Exception {
+        JComboBox<?>[] comboHolder = new JComboBox<?>[1];
+        JTextField[] editorHolder = new JTextField[1];
+        int[] allCandidates = new int[1];
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                JComponent panel = step.getPanel();
+                JComboBox<?> combo = named(panel, "initialization.addName", JComboBox.class);
+                assertNotNull(combo);
+                // The L&F may wrap the editor field in a panel — find it like the app does.
+                JTextField editor = ConfigurationUtils.findEditorTextField(
+                        (java.awt.Component) combo.getEditor().getEditorComponent());
+                assertNotNull(editor);
+                comboHolder[0] = combo;
+                editorHolder[0] = editor;
+                allCandidates[0] = combo.getModel().getSize();
+                assertTrue(allCandidates[0] >= 10, "the known parameters must be offered");
+                // A partial match filters the offered candidates (deferred on the EDT).
+                editor.setText("max_conn");
+            }
+        });
+        SwingUtilities.invokeAndWait(() -> { }); // flush the deferred re-filter on the EDT
+        javax.swing.ComboBoxModel<?> model = comboHolder[0].getModel();
+        assertEquals(1, model.getSize(), "the partial match must filter the candidates");
+        assertEquals("max_connections", model.getElementAt(0));
+        SwingUtilities.invokeAndWait(() -> editorHolder[0].setText("max_connections"));
+        SwingUtilities.invokeAndWait(() -> { }); // flush the deferred re-filter on the EDT
+        assertEquals(0, model.getSize(), "the exact match must not suggest itself");
+        // Opening the popup with an exact match offers every other candidate (MariaDB parity).
+        SwingUtilities.invokeAndWait(() -> {
+            for (javax.swing.event.PopupMenuListener listener : comboHolder[0].getPopupMenuListeners()) {
+                listener.popupMenuWillBecomeVisible(
+                        new javax.swing.event.PopupMenuEvent(comboHolder[0]));
+            }
+        });
+        assertEquals(allCandidates[0] - 1, model.getSize(),
+                "an exact match must offer the other candidates");
+        for (int i = 0; i < model.getSize(); i++) {
+            assertNotEquals("max_connections", model.getElementAt(i));
+        }
     }
 
     private static void pumpEdt() {

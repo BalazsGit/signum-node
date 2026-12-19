@@ -6,12 +6,14 @@ import application.module.database.api.MariaDbApiModels.MainVersionInfo;
 import application.module.database.api.MariaDbApiModels.SubVersionInfo;
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
 import application.module.database.gui.MariaDBLegacyProfilePanel;
+import application.module.database.profile.PostgresProfile;
 import application.module.node.gui.wizard.steps.DatabaseConnectionStep;
 import application.module.node.gui.wizard.steps.MariaDBInitializationStep;
 import application.module.node.gui.wizard.steps.MariaDBDatabasesStep;
 import application.module.node.gui.wizard.steps.MariaDBProfileNameStep;
 import application.module.node.gui.wizard.steps.MariaDBSummaryStep;
 import application.module.node.gui.wizard.steps.NodeConfigurationStep;
+import application.module.node.gui.wizard.steps.PostgresInitializationStep;
 import application.module.node.profile.SqliteDatabasePaths;
 import application.utils.gui.HelpButton;
 import application.utils.gui.GuiConstants;
@@ -45,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 class SetupWizardDialogLayoutTest {
@@ -901,6 +904,74 @@ class SetupWizardDialogLayoutTest {
                 scroll.getHorizontalScrollBar().setValue(scroll.getHorizontalScrollBar().getMaximum());
                 assertTrue(scroll.getViewport().getViewPosition().x > 0,
                         "the parameter row must be horizontally scrollable");
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    @Test
+    void postgresInitializationFitsTheWizardWithoutScrollbars() throws Exception {
+        SetupWizardDialog[] holder = new SetupWizardDialog[1];
+        PostgresInitializationStep[] stepHolder = new PostgresInitializationStep[1];
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                WizardContext context = new WizardContext();
+                context.setName("wizard-layout-test");
+                PostgresProfile profile = mock(PostgresProfile.class);
+                when(profile.getPort()).thenReturn("5544");
+                when(profile.getAdminUsername()).thenReturn("admin");
+                when(profile.getAdminPassword()).thenReturn("secret");
+                when(profile.getVisibleProperties()).thenReturn(new java.util.LinkedHashSet<>());
+                when(profile.getConfiguration()).thenReturn(new java.util.LinkedHashMap<>());
+                try (org.mockito.MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                    loader.when(() -> PostgresProfile.loadExisting("wizard-layout-test")).thenReturn(profile);
+                    stepHolder[0] = new PostgresInitializationStep();
+                    stepHolder[0].onEnter(context);
+                }
+                PostgresInitializationStep step = stepHolder[0];
+                WizardNavigation navigation = mock(WizardNavigation.class);
+                when(navigation.getSteps()).thenReturn(List.of(step));
+                when(navigation.currentStep()).thenReturn(step);
+                when(navigation.getContext()).thenReturn(context);
+                holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                holder[0].setModal(false);
+                holder[0].setSize(780, 640);
+                holder[0].setVisible(true);
+            });
+            assertEventually(() -> {
+                JScrollPane outer = find(holder[0], JScrollPane.class);
+                assertTrue(!outer.getHorizontalScrollBar().isVisible(),
+                        "the initialization step must not force a horizontal scrollbar");
+                assertTrue(!outer.getVerticalScrollBar().isVisible(),
+                        "the initialization step must fit the default wizard height");
+                JEditorPane status = findText(holder[0], "PostgreSQL instance not initialized.");
+                assertNotNull(status);
+                JLabel icon = (JLabel) allComponents(holder[0]).stream()
+                        .filter(c -> "initialization.statusIcon".equals(c.getName())).findFirst().orElseThrow();
+                assertEquals(status.getX() + status.getWidth() + 4, icon.getX(),
+                        "the status icon must sit 4 px after the status text");
+                JComponent port = (JComponent) allComponents(holder[0]).stream()
+                        .filter(c -> "initialization.port".equals(c.getName())).findFirst().orElseThrow();
+                assertTrue(port.isShowing() && port.getWidth() >= 40, "the port field must remain usable");
+                Rectangle portBounds = SwingUtilities.convertRectangle(port.getParent(), port.getBounds(),
+                        outer.getViewport().getView());
+                assertTrue(portBounds.x >= 0 && portBounds.x + portBounds.width <= outer.getViewport().getWidth(),
+                        "the port field must fit in the viewport");
             });
         } finally {
             SwingUtilities.invokeAndWait(() -> {
