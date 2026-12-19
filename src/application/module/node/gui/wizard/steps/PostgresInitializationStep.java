@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -27,7 +28,6 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
-import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -107,7 +107,7 @@ public class PostgresInitializationStep implements WizardStep {
     private JTextField addValueField;
     private JButton addButton;
     private final JLabel statusIcon = new JLabel();
-    private final JTextArea status = new JTextArea();
+    private final JLabel status = new JLabel();
     private final javax.swing.JProgressBar busy = new javax.swing.JProgressBar();
 
     private WizardContext context;
@@ -137,7 +137,7 @@ public class PostgresInitializationStep implements WizardStep {
         JComponent heading = WizardTexts.responsiveHeading("Initialize the database");
         heading.setMinimumSize(new Dimension(0, 0));
         JComponent intro = WizardTexts.responsiveInfo(
-                "Configure the port and administrator for this PostgreSQL instance.<br>"
+                "Configure the port, administrator and other settings for this PostgreSQL instance.<br>"
                         + "Initialize the database when ready. An existing data directory is never overwritten.");
         intro.setMinimumSize(new Dimension(0, 0));
         header.add(heading, "growx");
@@ -300,7 +300,9 @@ public class PostgresInitializationStep implements WizardStep {
 
     /** The "Add Parameter:" quick-add section (MariaDB-style), gated by {@code addParameter}. */
     private JComponent buildAddParameterSection() {
-        JPanel section = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 5", "[grow]", ""));
+        // MariaDB INITIALIZE_ONLY layout: the label spans row 1, then the name
+        // combo, the value field, the add button and the help button share row 2.
+        JPanel section = new JPanel(new MigLayout("fillx, insets 0, gap 5", "[grow][grow][][]", ""));
         section.setOpaque(false);
         section.add(new JLabel("Add Parameter:"), "span, wrap");
         addNameModel = new FilteredComboBoxModel<>(availableCandidates());
@@ -329,13 +331,13 @@ public class PostgresInitializationStep implements WizardStep {
                 }
             });
         }
-        section.add(addNameCombo, "growx");
+        section.add(addNameCombo, "w 40::, growx");
         addValueField = new JTextField();
         addValueField.setName("initialization.addValue");
         addValueField.putClientProperty("JTextField.placeholderText", "Value");
         ConfigurationUtils.styleInputComponent(addValueField);
         ConfigurationUtils.fixComponentSize(addValueField);
-        section.add(addValueField, "growx");
+        section.add(addValueField, "w 40::, growx");
         addButton = new JButton();
         addButton.setName("initialization.add");
         ConfigurationUtils.styleNewProfileButton(addButton);
@@ -350,29 +352,25 @@ public class PostgresInitializationStep implements WizardStep {
                         "Select or type a PostgreSQL server parameter, enter its value, and click add. "
                                 + "The parameter is written to postgresql.conf during initialization. "
                                 + "Consult the PostgreSQL documentation for supported parameters and values.")));
-        section.add(help);
+        section.add(help, "wrap");
         return section;
     }
 
     /** The status line (text plus the optional success/error icon). */
     private JComponent buildStatusRow() {
-        status.setOpaque(false);
-        status.setEditable(false);
-        status.setFocusable(false);
-        status.setLineWrap(true);
-        status.setWrapStyleWord(true);
-        status.setBorder(null);
         status.setName("initialization.status");
         status.setFont(UIManager.getFont("Label.font"));
         status.setForeground(GuiColors.getFaintText());
-        status.setText("Database not initialized.");
-        JPanel statusRow = new JPanel(new BorderLayout());
+        status.setText("PostgreSQL instance not initialized.");
+        // MariaDB pattern: the label, a 4 px gap and the icon inline (left-aligned).
+        JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         statusRow.setOpaque(false);
-        statusRow.add(status, BorderLayout.CENTER);
+        statusRow.add(status);
         if (features.statusIcon()) {
+            statusRow.add(Box.createHorizontalStrut(4));
             statusIcon.setName("initialization.statusIcon");
             statusIcon.setIcon(errorIcon());
-            statusRow.add(statusIcon, BorderLayout.EAST);
+            statusRow.add(statusIcon);
         }
         return statusRow;
     }
@@ -425,7 +423,7 @@ public class PostgresInitializationStep implements WizardStep {
             setCoreTexts();
             boolean initialized = profile.isStep2Completed();
             status.setForeground(GuiColors.getFaintText());
-            status.setText(initialized ? "Database initialized." : "Database not initialized.");
+            status.setText(initialized ? "PostgreSQL instance initialized." : "PostgreSQL instance not initialized.");
             setStatusIcon(initialized);
             setFieldsEnabled(!initialized);
         } catch (IOException | IllegalArgumentException ex) {
@@ -530,7 +528,7 @@ public class PostgresInitializationStep implements WizardStep {
                 running = false;
                 try {
                     get();
-                    showSuccess("Database initialized. Start this instance to continue.");
+                    showSuccess("PostgreSQL instance initialized. Start this instance to continue.");
                     setFieldsEnabled(false);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
