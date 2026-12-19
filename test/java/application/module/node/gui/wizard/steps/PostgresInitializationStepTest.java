@@ -2,6 +2,7 @@ package application.module.node.gui.wizard.steps;
 
 import application.module.database.profile.PostgresProfile;
 import application.module.node.gui.wizard.WizardContext;
+import application.module.node.gui.wizard.WizardTexts;
 import application.utils.gui.GuiColors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JEditorPane;
 import javax.swing.JLabel;
 import javax.swing.JPasswordField;
 import javax.swing.JTextField;
@@ -18,6 +20,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.Icon;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.concurrent.CountDownLatch;
@@ -40,7 +43,8 @@ import static org.mockito.ArgumentMatchers.argThat;
  * Tests for the MariaDB-style parameter editor of the PostgreSQL initialization
  * step: the feature flags (default vs none), the saved/unsaved state tracking,
  * the reset actions, the search / Show values filters, the added parameters
- * passed to {@code configureInitialization} and the status icon.
+ * passed to {@code configureInitialization}, the status icon and the
+ * wrapping of a long status error inside the step.
  */
 class PostgresInitializationStepTest {
 
@@ -328,6 +332,35 @@ class PostgresInitializationStepTest {
                 pumpEdt();
                 assertNull(named(panel, "initialization.effective_cache_size", JTextField.class));
                 assertEquals("", editor.getText());
+            }
+        });
+    }
+
+    @Test
+    void longStatusErrorWrapsInsideTheStep() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            // The repro: the PostgreSQL startup failure carries the full
+            // server message (long, no line breaks) — it used to overflow
+            // the dialog on a single truncated line.
+            String serverMessage = "FATAL: configuration file \"C:/Private/Develop/Repository/PostgreSQL/data/postgresql.conf\" (No such file or directory)";
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture"))
+                        .thenThrow(new java.io.IOException("PostgreSQL did not start (exit code 1): " + serverMessage));
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+
+                JEditorPane status = named(step.getPanel(), "initialization.status", JEditorPane.class);
+                assertNotNull(status, "the status is the wizard's display-text pane");
+                Dimension pref = status.getPreferredSize();
+                Dimension oneLine = WizardTexts.info("short").getPreferredSize();
+                assertTrue(pref.width <= WizardTexts.STEP_WRAP_WIDTH,
+                        "the long error must wrap at the step width instead of overflowing the dialog: " + pref);
+                assertTrue(pref.height > oneLine.height,
+                        "the wrapped error must render on more than one line: " + pref + " vs one line " + oneLine);
+                assertTrue(status.getText().contains("configuration file"),
+                        "the full message stays inside the pane: " + status.getText());
             }
         });
     }

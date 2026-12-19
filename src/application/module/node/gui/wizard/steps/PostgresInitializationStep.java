@@ -20,11 +20,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.BorderFactory;
-import javax.swing.Box;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JEditorPane;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -32,7 +32,6 @@ import javax.swing.JPasswordField;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
-import javax.swing.UIManager;
 import javax.swing.Icon;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -85,6 +84,8 @@ public class PostgresInitializationStep implements WizardStep {
     private static final String KEY_ADMIN = "adminUsername";
     /** Row key of the administrator password (not a server parameter). */
     private static final String KEY_PASSWORD = "adminPassword";
+    /** The gap between the status text and its icon (px, the MariaDB inline-icon gap). */
+    private static final int STATUS_ICON_GAP_PX = 4;
 
     private final PostgresInitializationFeatures features;
     private final JPanel panel = new JPanel(new BorderLayout(0, 8));
@@ -109,7 +110,8 @@ public class PostgresInitializationStep implements WizardStep {
     private JTextField addValueField;
     private JButton addButton;
     private final JLabel statusIcon = new JLabel();
-    private final JLabel status = new JLabel();
+    /** The status display text (the wizard's display-text pane; wraps inside the step width). */
+    private JEditorPane status;
     private final javax.swing.JProgressBar busy = new javax.swing.JProgressBar();
 
     private WizardContext context;
@@ -386,21 +388,22 @@ public class PostgresInitializationStep implements WizardStep {
         return section;
     }
 
-    /** The status line (text plus the optional success/error icon). */
+    /** The status line (the wrapping text plus the optional success/error icon). */
     private JComponent buildStatusRow() {
+        status = WizardTexts.responsiveInfo(WizardTexts.escape("PostgreSQL instance not initialized."));
         status.setName("initialization.status");
-        status.setFont(UIManager.getFont("Label.font"));
         status.setForeground(GuiColors.getFaintText());
-        status.setText("PostgreSQL instance not initialized.");
-        // MariaDB pattern: the label, a 4 px gap and the icon inline (left-aligned).
-        JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        // MariaDB pattern: the text, a gap and the icon inline (left-aligned).
+        // The text is the wizard's display-text pane, which wraps at the step
+        // width, so a long startup error stays inside the dialog instead of
+        // overflowing it (the step content scrolls when it gets taller).
+        JPanel statusRow = new JPanel(new BorderLayout(STATUS_ICON_GAP_PX, 0));
         statusRow.setOpaque(false);
-        statusRow.add(status);
+        statusRow.add(status, BorderLayout.CENTER);
         if (features.statusIcon()) {
-            statusRow.add(Box.createHorizontalStrut(4));
             statusIcon.setName("initialization.statusIcon");
             statusIcon.setIcon(errorIcon());
-            statusRow.add(statusIcon);
+            statusRow.add(statusIcon, BorderLayout.EAST);
         }
         return statusRow;
     }
@@ -453,7 +456,7 @@ public class PostgresInitializationStep implements WizardStep {
             setCoreTexts();
             boolean initialized = profile.isStep2Completed();
             status.setForeground(GuiColors.getFaintText());
-            status.setText(initialized ? "PostgreSQL instance initialized." : "PostgreSQL instance not initialized.");
+            setStatusText(initialized ? "PostgreSQL instance initialized." : "PostgreSQL instance not initialized.");
             setStatusIcon(initialized);
             setFieldsEnabled(!initialized);
         } catch (IOException | IllegalArgumentException ex) {
@@ -929,9 +932,19 @@ public class PostgresInitializationStep implements WizardStep {
         updateToolbarStates();
     }
 
+    /**
+     * Sets the status display text. The message is plain text: the HTML
+     * special characters are escaped so an error message containing
+     * {@code <}, {@code >} or {@code &} renders literally (and wraps at the
+     * step width, like every other wizard display text).
+     */
+    private void setStatusText(String text) {
+        status.setText(WizardTexts.wrap(WizardTexts.escape(text)));
+    }
+
     private void showError(String text) {
         status.setForeground(GuiColors.getContrastRed());
-        status.setText(text);
+        setStatusText(text);
         setStatusIcon(false);
         busy.setVisible(running);
         updateToolbarStates();
@@ -939,7 +952,7 @@ public class PostgresInitializationStep implements WizardStep {
 
     private void showSuccess(String text) {
         status.setForeground(GuiColors.getStatusConsistent());
-        status.setText(text);
+        setStatusText(text);
         setStatusIcon(true);
         busy.setVisible(running);
         updateToolbarStates();
@@ -947,7 +960,7 @@ public class PostgresInitializationStep implements WizardStep {
 
     private void showInfo(String text) {
         status.setForeground(GuiColors.getFaintText());
-        status.setText(text);
+        setStatusText(text);
         setStatusIcon(false);
         busy.setVisible(running);
         updateToolbarStates();
