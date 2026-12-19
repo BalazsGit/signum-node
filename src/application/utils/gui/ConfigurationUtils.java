@@ -632,6 +632,23 @@ public class ConfigurationUtils {
 
     /** Places the status filter and search box together without stretching the search field. */
     public static JPanel compactSearchFilterRow(JComponent statuses, SearchMatchPanel search) {
+        return buildSearchFilterRow(statuses, search, false);
+    }
+
+    /**
+     * Places the status filter and search box with a <b>stretching</b> search box:
+     * the field absorbs the row's free width, so it shrinks last and the row's
+     * minimum is reached exactly when the search field is at its own minimum —
+     * a horizontal scrollbar therefore appears only after the search bar can no
+     * longer shrink (the initialization steps rely on this).
+     *
+     * @see #compactSearchFilterRow(JComponent, SearchMatchPanel)
+     */
+    public static JPanel stretchingSearchFilterRow(JComponent statuses, SearchMatchPanel search) {
+        return buildSearchFilterRow(statuses, search, true);
+    }
+
+    private static JPanel buildSearchFilterRow(JComponent statuses, SearchMatchPanel search, boolean stretching) {
         JPanel filters = new JPanel(new GridBagLayout());
         filters.setOpaque(false);
         GridBagConstraints constraints = new GridBagConstraints();
@@ -640,11 +657,19 @@ public class ConfigurationUtils {
         constraints.gridx = 1;
         constraints.fill = GridBagConstraints.HORIZONTAL;
         constraints.insets = new Insets(0, 4, 0, 0);
+        if (stretching) {
+            // The search box is the row's flexible element: it takes all the free
+            // width (and gives it back, shrinking toward its own minimum, before
+            // the row's minimum is reached).
+            constraints.weightx = 1;
+        }
         filters.add(search, constraints);
-        constraints.gridx = 2;
-        constraints.weightx = 1;
-        constraints.insets = new Insets(0, 0, 0, 0);
-        filters.add(Box.createHorizontalGlue(), constraints);
+        if (!stretching) {
+            constraints.gridx = 2;
+            constraints.weightx = 1;
+            constraints.insets = new Insets(0, 0, 0, 0);
+            filters.add(Box.createHorizontalGlue(), constraints);
+        }
         unifyTitledBoxHeights(statuses, search);
         return filters;
     }

@@ -32,6 +32,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JScrollBar;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.ScrollPaneConstants;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -986,6 +988,148 @@ class SetupWizardDialogLayoutTest {
                     }
                 }
             });
+        }
+    }
+
+    @Test
+    void postgresInitializationSearchStretchesAndShrinksBeforeAnyHorizontalScrollbar() throws Exception {
+        SetupWizardDialog[] holder = new SetupWizardDialog[1];
+        PostgresInitializationStep[] stepHolder = new PostgresInitializationStep[1];
+        javax.swing.LookAndFeel[] previousLookAndFeel = new javax.swing.LookAndFeel[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                previousLookAndFeel[0] = javax.swing.UIManager.getLookAndFeel();
+                assertTrue(com.formdev.flatlaf.FlatDarkLaf.setup());
+                WizardContext context = new WizardContext();
+                context.setName("wizard-layout-test");
+                PostgresProfile profile = mock(PostgresProfile.class);
+                when(profile.getPort()).thenReturn("5544");
+                when(profile.getAdminUsername()).thenReturn("admin");
+                when(profile.getAdminPassword()).thenReturn("secret");
+                when(profile.getVisibleProperties()).thenReturn(new java.util.LinkedHashSet<>());
+                when(profile.getConfiguration()).thenReturn(new java.util.LinkedHashMap<>());
+                try (org.mockito.MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                    loader.when(() -> PostgresProfile.loadExisting("wizard-layout-test")).thenReturn(profile);
+                    PostgresInitializationStep step = new PostgresInitializationStep();
+                    step.onEnter(context);
+                    stepHolder[0] = step;
+                    WizardNavigation navigation = mock(WizardNavigation.class);
+                    when(navigation.getSteps()).thenReturn(List.of(step));
+                    when(navigation.currentStep()).thenReturn(step);
+                    when(navigation.getContext()).thenReturn(context);
+                    holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                    holder[0].setModal(false);
+                    holder[0].setSize(780, 640);
+                    holder[0].setVisible(true);
+                }
+            });
+            JTextField search = (JTextField) allComponents(holder[0]).stream()
+                    .filter(c -> "initialization.search".equals(c.getName())).findFirst().orElseThrow();
+            int wide = fieldWidthAt(holder[0], 700);
+            int narrow = fieldWidthAt(holder[0], 440);
+            assertTrue(wide > 300,
+                    "the search bar must stretch to the row width, was " + wide);
+            assertTrue(narrow > 0 && narrow < wide,
+                    "the search bar must shrink as the dialog narrows: " + wide + " -> " + narrow);
+            assertTrue(narrow >= search.getMinimumSize().width,
+                    "the search bar must not shrink below its minimum: " + narrow);
+            assertNoHorizontalScrollbar(holder[0]);
+            // The search row must be the widest minimum of the step, so the
+            // horizontal scrollbar appears only once the search bar is at its
+            // minimum (the step minimum is the scrollbar's trigger).
+            JComponent filterRow = (JComponent) search.getParent().getParent();
+            JComponent stepPanel = stepHolder[0].getPanel();
+            assertTrue(stepPanel.getMinimumSize().width <= filterRow.getMinimumSize().width + 16,
+                    "the step minimum must be the filter row minimum (search bar last to shrink): "
+                            + stepPanel.getMinimumSize().width + " / " + filterRow.getMinimumSize().width);
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+                if (previousLookAndFeel[0] != null) {
+                    try {
+                        javax.swing.UIManager.setLookAndFeel(previousLookAndFeel[0]);
+                    } catch (javax.swing.UnsupportedLookAndFeelException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+        }
+    }
+
+    @Test
+    void mariaDbInitializationSearchStretchesAndShrinksBeforeAnyHorizontalScrollbar() throws Exception {
+        SetupWizardDialog[] holder = new SetupWizardDialog[1];
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                WizardContext context = new WizardContext();
+                context.setName("wizard-layout-test");
+                MariaDBInitializationStep step = new MariaDBInitializationStep();
+                step.onEnter(context);
+                WizardNavigation navigation = mock(WizardNavigation.class);
+                when(navigation.getSteps()).thenReturn(List.of(step));
+                when(navigation.currentStep()).thenReturn(step);
+                when(navigation.getContext()).thenReturn(context);
+                holder[0] = new SetupWizardDialog(null, "Test", navigation, ctx -> "test", null);
+                holder[0].setModal(false);
+                holder[0].setSize(780, 640);
+                holder[0].setVisible(true);
+            });
+            JTextField search = (JTextField) allComponents(holder[0]).stream()
+                    .filter(c -> "initialization.search".equals(c.getName())).findFirst().orElseThrow();
+            int wide = fieldWidthAt(holder[0], 700);
+            int narrow = fieldWidthAt(holder[0], 440);
+            assertTrue(wide > 300,
+                    "the search bar must stretch to the row width, was " + wide);
+            assertTrue(narrow > 0 && narrow < wide,
+                    "the search bar must shrink as the dialog narrows: " + wide + " -> " + narrow);
+            assertTrue(narrow >= search.getMinimumSize().width,
+                    "the search bar must not shrink below its minimum: " + narrow);
+            assertNoHorizontalScrollbar(holder[0]);
+            // The search row must be the widest minimum of the embedded content
+            // (within the row table's insets), so the embedded pane's horizontal
+            // scrollbar appears only once the search bar is at its minimum.
+            JComponent filterRow = (JComponent) search.getParent().getParent();
+            JScrollPane inner = find(holder[0], WizardScrollPane.class);
+            assertNotNull(inner, "the initialization content must scroll in its own pane");
+            int viewMin = inner.getViewport().getView().getMinimumSize().width;
+            assertTrue(viewMin <= filterRow.getMinimumSize().width + 24,
+                    "the embedded content minimum must be the filter row minimum (search bar last to shrink): "
+                            + viewMin + " / " + filterRow.getMinimumSize().width);
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (holder[0] != null) {
+                    holder[0].dispose();
+                }
+            });
+        }
+    }
+
+    /** Resizes the dialog to the given width (EDT) and returns the search bar's laid-out width. */
+    private static int fieldWidthAt(SetupWizardDialog dialog, int width) throws Exception {
+        int[] result = new int[1];
+        SwingUtilities.invokeAndWait(() -> {
+            dialog.setSize(width, 640);
+            dialog.validate();
+        });
+        assertEventually(() -> {
+            Component search = allComponents(dialog).stream()
+                    .filter(c -> "initialization.search".equals(c.getName())).findFirst().orElseThrow();
+            result[0] = search.getWidth();
+            assertTrue(result[0] > 0, "the search bar must be laid out");
+        });
+        return result[0];
+    }
+
+    /** No scroll pane of the dialog may be showing a horizontal scrollbar. */
+    private static void assertNoHorizontalScrollbar(Container root) {
+        for (Component component : allComponents(root)) {
+            if (component instanceof JScrollPane scroll
+                    && scroll.getHorizontalScrollBarPolicy() != ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER) {
+                assertFalse(scroll.getHorizontalScrollBar().isVisible(),
+                        "the initialization step must not force a horizontal scrollbar");
+            }
         }
     }
 

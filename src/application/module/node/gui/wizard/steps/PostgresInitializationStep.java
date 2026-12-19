@@ -274,14 +274,14 @@ public class PostgresInitializationStep implements WizardStep {
         SearchMatchPanel searchPanel = null;
         if (features.search()) {
             searchPanel = new SearchMatchPanel("Filter PostgreSQL parameter names; values are not searched.");
-            searchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40::,fill][][][]", ""));
+            searchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40,grow,fill][][][]", ""));
             search = searchPanel.getSearchField();
             search.setName("initialization.search");
             search.setMinimumSize(new Dimension(40, search.getMinimumSize().height));
             searchPanel.setSearchTextListener(ignored -> applyFilters());
         }
         if (statuses != null && searchPanel != null) {
-            return ConfigurationUtils.compactSearchFilterRow(statuses, searchPanel);
+            return ConfigurationUtils.stretchingSearchFilterRow(statuses, searchPanel);
         }
         return statuses != null ? statuses : searchPanel;
     }

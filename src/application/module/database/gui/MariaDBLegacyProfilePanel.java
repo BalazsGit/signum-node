@@ -1295,7 +1295,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
         if (initializationSearch == null) {
             initializationSearchPanel = new SearchMatchPanel("Filter MariaDB parameter names; values are not searched.");
-            initializationSearchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40::,fill][][][]", ""));
+            initializationSearchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40,grow,fill][][][]", ""));
             initializationSearch = initializationSearchPanel.getSearchField();
             initializationSearch.setName("initialization.search");
             initializationSearch.setMinimumSize(new Dimension(40, initializationSearch.getMinimumSize().height));
@@ -1326,7 +1326,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                         new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
                                 "The editor value matches the entry in my.ini."))));
         statuses.add(valuesHelp);
-        JPanel filters = ConfigurationUtils.compactSearchFilterRow(statuses, initializationSearchPanel);
+        JPanel filters = ConfigurationUtils.stretchingSearchFilterRow(statuses, initializationSearchPanel);
         controls.add(filters, "growx");
         panel.add(controls, "span, growx, wrap");
     }
