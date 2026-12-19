@@ -192,6 +192,7 @@ public class DatabaseInstallationStep implements WizardStep {
                 ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                 ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);
         embeddedSlot.add(scroll, BorderLayout.CENTER);
         builtFor = currentEngine;

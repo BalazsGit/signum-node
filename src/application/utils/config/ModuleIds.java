@@ -37,6 +37,9 @@ public final class ModuleIds {
     /** MariaDB submodule within the Database module. */
     public static final String MARIADB = "mariadb";
 
+    /** PostgreSQL submodule within the Database module (log bus key, MariaDB parity). */
+    public static final String POSTGRESQL = "postgresql";
+
     /** Browser module identifier (conf path segment + module registry ID). */
     public static final String BROWSER = "browser";
 

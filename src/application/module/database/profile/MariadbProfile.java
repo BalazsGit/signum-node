@@ -1063,6 +1063,9 @@ public class MariadbProfile {
         this.appUsername = null; // Clear deprecated app user
 
         saveToProfileJson(updates);
+        this.configFilePath = null;
+        this.createdDatabases.clear();
+        this.createdUsers.clear();
         keysInFile.clear();
     }
 

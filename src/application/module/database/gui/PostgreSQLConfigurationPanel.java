@@ -22,6 +22,9 @@ import application.module.database.utils.DatabaseConfigurationUtils.ProgressList
 import application.module.database.utils.DatabaseConfigException;
 import application.module.database.utils.DatabaseReleaseConfig;
 import application.module.node.Signum;
+import application.module.node.gui.wizard.WizardContext;
+import application.module.node.gui.wizard.steps.PostgresDatabasesStep;
+import application.module.node.gui.wizard.steps.PostgresUsersStep;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.CustomDrawingComponent;
@@ -80,12 +83,9 @@ import application.module.node.NodeModule;
  */
 public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEnginePanel {
     private static final Logger logger = LoggerFactory.getLogger(PostgreSQLConfigurationPanel.class);
-    /**
-     * Fallback version-listing endpoint, used only when {@code database/settings.json}
-     * does not configure one for the {@code postgresql} section. The single source
-     * of truth is the config (see {@link #resolveVersionListingEndpoint()}).
-     */
+    /** Historical defaults recognized when reading existing settings. */
     private static final String GITHUB_RELEASES_API = "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100";
+    private static final String LEGACY_PLACEHOLDER_RELEASES_URL = "https://example.com/api/postgresql/versions.json";
 
     private Runnable restartAction;
     private String confFolder;
@@ -107,6 +107,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private JButton renameProfileBtn, deleteProfileBtn;
     private JButton newProfileBtn, reloadProfileBtn, refreshProfilesBtn;
     private JButton initializeDatabaseBtn, updateConfigFileBtn, openConfigFileBtn;
+    private JButton resetInstanceBtn;
     private JComboBox<String> profileComboBox;
     private JButton startDbBtn, stopDbBtn, restartDbBtn;
     private JTextPane consoleTextPane;
@@ -146,6 +147,23 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             "effective_io_capacity", "work_mem", "huge_pages", "min_wal_size", "max_wal_size"
     };
     private final Set<String> configurationKeysTracked = new LinkedHashSet<>();
+    private JButton resetDefaultsBtn;
+
+    /** PostgreSQL's documented built-in defaults for the parameters offered in the editor. */
+    private static final Map<String, String> INSTANCE_DEFAULTS = Map.ofEntries(
+            Map.entry(PostgresProfile.CFG_PORT, PostgresProfile.DEFAULT_PORT),
+            Map.entry("max_connections", "100"),
+            Map.entry("shared_buffers", "128MB"),
+            Map.entry("effective_cache_size", "4GB"),
+            Map.entry("maintenance_work_mem", "64MB"),
+            Map.entry("work_mem", "4MB"),
+            Map.entry("checkpoint_completion_target", "0.9"),
+            Map.entry("wal_buffers", "-1"),
+            Map.entry("default_statistics_target", "100"),
+            Map.entry("random_page_cost", "4"),
+            Map.entry("huge_pages", "try"),
+            Map.entry("min_wal_size", "80MB"),
+            Map.entry("max_wal_size", "1GB"));
     private JPanel dbControlPanel;
 
     // Permission Constants
@@ -158,6 +176,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private boolean downloadOnly;
     private boolean profileView;
     private JLabel selectedVersionLabel;
+    private JLabel profileVersionLabel;
+    private JPanel profileVersionPanel;
     private Runnable stateChangeCallback;
     private Runnable dirtyStatusCallback;
     private JPanel profileInstanceSection, profileDatabaseSection, profileUsersSection;
@@ -198,6 +218,10 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     public boolean hasUnsavedChanges() {
         if (currentProfile == null)
             return false;
+        if ((embeddedDatabasesStep != null && embeddedDatabasesStep.hasUnsavedChanges())
+                || (embeddedUsersStep != null && embeddedUsersStep.hasUnsavedChanges())) {
+            return true;
+        }
         for (String key : currentProfile.getVisibleProperties()) {
             String currentVal = valueSuppliers.get(key) != null ? valueSuppliers.get(key).get() : "";
             String savedVal = currentProfile.getConfiguration().getOrDefault(key, "");
@@ -412,8 +436,10 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         content.setOpaque(false);
         JLabel heading = new JLabel("Select PostgreSQL version");
         heading.setName("engine.versionSelectionLabel");
-        content.add(heading, "growx, gaptop 5");
+        content.add(heading, "growx, gaptop 5, hidemode 3");
+        profileVersionLabel = heading;
         JPanel versions = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        profileVersionPanel = versions;
         versions.setOpaque(false);
         versions.setName("engine.versionSelection");
         majorVersionCombo = new JComboBox<>();
@@ -431,10 +457,10 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         versions.add(minorVersionCombo);
         versions.add(new JLabel(" . "));
         versions.add(patchVersionCombo);
-        content.add(versions, "growx");
+        content.add(versions, "growx, hidemode 3");
         selectedVersionLabel = new JLabel();
         selectedVersionLabel.setName("engine.selectedVersion");
-        content.add(selectedVersionLabel);
+        content.add(selectedVersionLabel, "hidemode 3");
         installedVersionLabel = new JLabel();
         installedVersionLabel.setForeground(GuiColors.getFaintText());
         step1StatusIcon = new JLabel();
@@ -442,7 +468,15 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         status.setOpaque(false);
         status.add(installedVersionLabel);
         status.add(step1StatusIcon);
-        content.add(status);
+        content.add(status, "gaptop 3");
+        removeDatabaseBtn = new JButton("Remove & Uninstall");
+        removeDatabaseBtn.setName("engine.removeAction");
+        removeDatabaseBtn.setToolTipText(
+                "Remove all database binaries and data files from this profile, resetting it to a clean state.");
+        removeDatabaseBtn.addActionListener(e -> removeAndUninstallDatabase());
+        ConfigurationUtils.fixComponentSize(removeDatabaseBtn);
+        removeDatabaseBtn.setVisible(false);
+        content.add(removeDatabaseBtn, "gaptop 5");
         downloadStatusLabel = new JLabel();
         content.add(downloadStatusLabel);
         pathLabel = new JLabel("Profile Directory: " + getProfilePath(loadedProfileName).toAbsolutePath());
@@ -571,11 +605,13 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         ConfigurationUtils.fixComponentSize(restartDbBtn);
 
         startDbBtn.addActionListener(
-                e -> executeDbControlWorker("Starting", currentProfile::ensureInstanceRunning, "PostgreSQL started."));
+                e -> executeDbControlWorker("Starting", currentProfile::ensureInstanceRunning,
+                        "Database started successfully."));
         stopDbBtn.addActionListener(
-                e -> executeDbControlWorker("Stopping", currentProfile::stopInstance, "PostgreSQL stopped."));
+                e -> executeDbControlWorker("Stopping", currentProfile::stopInstance, "Database stopped successfully."));
         restartDbBtn.addActionListener(
-                e -> executeDbControlWorker("Restarting", currentProfile::restartInstance, "PostgreSQL restarted."));
+                e -> executeDbControlWorker("Restarting", currentProfile::restartInstance,
+                        "Database restarted successfully."));
 
         btnRow.add(startDbBtn);
         btnRow.add(stopDbBtn);
@@ -752,13 +788,17 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
 
         // --- Settings Panel ---
         allPropertyRows.clear();
-        JPanel dbSettingsPanel = new JPanel(new MigLayout("fillx, insets 10, gap 10", "[][grow]", ""));
+        JPanel dbSettingsPanel = new JPanel(new MigLayout(
+                profileView ? "fillx, insets 0, gap 10" : "fillx, insets 10, gap 10", "[][grow]", ""));
+        dbSettingsPanel.setOpaque(false);
 
         // Step 1: Download
         if (!profileView) {
             addSectionHeader(dbSettingsPanel, "Step 1: Download and Install Database Engine", step1StatusIcon, true);
         }
-        JPanel step1ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5", "[][grow]", ""));
+        JPanel step1ContentPanel = new JPanel(new MigLayout(
+                profileView ? "fillx, insets 10, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5",
+                "[][grow]", ""));
         step1ContentPanel.setOpaque(false);
         populateStep1Content(step1ContentPanel);
         if (profileView) {
@@ -771,7 +811,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         if (!profileView) {
             addSectionHeader(dbSettingsPanel, "Step 2: Initialize Database Engine", step2StatusIcon, false);
         }
-        step2ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5, hidemode 3",
+        step2ContentPanel = new JPanel(new MigLayout(
+                profileView ? "fillx, insets 10, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5, hidemode 3",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         step2ContentPanel.setOpaque(false);
         if (profileView) {
@@ -785,13 +826,14 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         if (!profileView) {
             addSectionHeader(dbSettingsPanel, "Step 3: Configure Database and Users", step3StatusIcon, false);
         }
-        step3ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5, hidemode 3",
+        step3ContentPanel = new JPanel(new MigLayout(
+                profileView ? "fillx, insets 10, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5, hidemode 3",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
         step3ContentPanel.setOpaque(false);
         if (profileView) {
             profileDatabaseSection = profileSection("Databases", step3ContentPanel);
             dbSettingsPanel.add(profileDatabaseSection, "span, growx, wrap");
-            step4ContentPanel = new JPanel(new MigLayout("fillx, insets 0 25 0 0, gap 5, hidemode 3",
+            step4ContentPanel = new JPanel(new MigLayout("fillx, insets 10, gap 5, hidemode 3",
                     ConfigurationUtils.PROPERTY_PANEL_COLUMNS));
             step4ContentPanel.setOpaque(false);
             profileUsersSection = profileSection("Users & Grants", step4ContentPanel);
@@ -828,20 +870,63 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         refreshProfileList();
     }
 
+    private JLabel instanceStatusLabel;
+    private HelpButton instanceHelp;
+
     private JPanel profileSection(String title, JPanel content) {
         JPanel section = new JPanel(new BorderLayout());
         section.setOpaque(false);
         section.setName("configuration." + title);
-        section.setBorder(BorderFactory.createTitledBorder(title));
+        section.setBorder(new javax.swing.border.TitledBorder(
+                BorderFactory.createLineBorder(GuiColors.getSeparator()), title,
+                javax.swing.border.TitledBorder.LEFT, javax.swing.border.TitledBorder.TOP,
+                new Font(Font.SANS_SERIF, Font.BOLD, 12), GuiColors.getButtonIcon()));
         section.add(content, BorderLayout.CENTER);
+        HelpButton help = new HelpButton();
+        help.setToolTipText(title + " information");
+        help.addActionListener(event -> {
+            String description = switch (title) {
+                case "Engine & Installation" -> "Install or remove the portable PostgreSQL server for this profile.";
+                case "Instance" -> "Configure the PostgreSQL instance and initialize its data directory.";
+                case "Databases" -> "Manage the databases associated with this profile.";
+                case "Users & Grants" -> "Manage profile users and their database-level privileges.";
+                default -> throw new IllegalArgumentException("Unknown section: " + title);
+            };
+            JPanel details = HelpDialog.profileContent(title, description);
+            if ("Engine & Installation".equals(title)) {
+                HelpDialog.addSubsection(details, "Remove & Uninstall");
+                details.add(HelpDialog.paragraph("Removes the server binaries and data directory after confirmation."));
+            } else if ("Instance".equals(title)) {
+                HelpDialog.addSubsection(details, "Initialize Database");
+                details.add(HelpDialog.paragraph(
+                        "Creates a new data directory using the displayed port and administrator credentials."));
+            } else if ("Users & Grants".equals(title)) {
+                HelpDialog.addSubsection(details, "Privileges");
+                details.add(HelpDialog.paragraph(
+                        "CONNECT, CREATE and TEMPORARY are database privileges, not table-level permissions."));
+            }
+            HelpDialog.show(help, title, details);
+        });
+        if ("Instance".equals(title)) {
+            instanceHelp = help;
+            return section;
+        }
+        JPanel helpRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        helpRow.setOpaque(false);
+        helpRow.add(help);
+        section.add(helpRow, BorderLayout.SOUTH);
         return section;
     }
 
     private JComponent createProfileSearch() {
-        SearchMatchPanel search = new SearchMatchPanel("Search configuration property names.");
+        SearchMatchPanel search = new SearchMatchPanel("Search visible property names and values. Passwords are never searched.");
+        profileSearchPanel = search;
+        search.setSearchNavigationListener(this::navigateProfileSearch);
+        search.setEnterListener(() -> navigateProfileSearch(true));
         search.setSearchTextListener(text -> {
             if (isInitialized) {
-                filterProperties(text);
+                applyProfileSearch(true);
+                applyEmbeddedFilter();
             }
         });
         CheckboxGroupPanel filter = new CheckboxGroupPanel("Show values");
@@ -858,6 +943,124 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         JScrollPane scroll = new ResponsiveToolbarScrollPane(row, new Insets(0, 0, 0, 5), false);
         scroll.setBorder(new EmptyBorder(4, 0, 4, 0));
         return scroll;
+    }
+
+    private static final class SearchHit {
+        final application.utils.gui.SearchMatchLabel label;
+        final javax.swing.text.JTextComponent field;
+        final int start;
+        final int length;
+        Object highlight;
+
+        SearchHit(application.utils.gui.SearchMatchLabel label, javax.swing.text.JTextComponent field, int start,
+                int length) {
+            this.label = label;
+            this.field = field;
+            this.start = start;
+            this.length = length;
+        }
+    }
+
+    private SearchMatchPanel profileSearchPanel;
+    private final List<SearchHit> searchHits = new ArrayList<>();
+    private int activeSearchHit = -1;
+
+    private void clearProfileSearchHighlights() {
+        for (SearchHit hit : searchHits) {
+            if (hit.highlight != null) {
+                hit.field.getHighlighter().removeHighlight(hit.highlight);
+            }
+            if (hit.label != null) {
+                hit.label.clearHighlightBands();
+            }
+        }
+        searchHits.clear();
+        activeSearchHit = -1;
+    }
+
+    /** Searches visible property labels and non-sensitive values in place; passwords are never matched. */
+    private void applyProfileSearch(boolean scroll) {
+        if (!profileView || profileSearchPanel == null) {
+            return;
+        }
+        clearProfileSearchHighlights();
+        String query = profileSearchPanel.getSearchText().trim().toLowerCase();
+        if (!query.isEmpty()) {
+            for (PropertyRow row : allPropertyRows) {
+                if (row.label == null || !row.label.isVisible()) {
+                    continue;
+                }
+                if (row.label instanceof application.utils.gui.SearchMatchLabel label) {
+                    collectHits(label, null, label.getText(), query);
+                }
+                if (row.input instanceof javax.swing.text.JTextComponent field && !(field instanceof JPasswordField)
+                        && row.input.isVisible()) {
+                    collectHits(null, field, field.getText(), query);
+                }
+            }
+            activeSearchHit = searchHits.isEmpty() ? -1 : 0;
+            paintSearchHits();
+        }
+        profileSearchPanel.setChevronsVisible(!searchHits.isEmpty());
+        profileSearchPanel.setMatchIndicatorText(
+                searchHits.isEmpty() ? "" : (activeSearchHit + 1) + "/" + searchHits.size());
+        if (scroll) {
+            showActiveSearchHit();
+        }
+    }
+
+    private void collectHits(application.utils.gui.SearchMatchLabel label, javax.swing.text.JTextComponent field,
+            String text, String query) {
+        String lower = text.toLowerCase();
+        for (int i = lower.indexOf(query); i >= 0; i = lower.indexOf(query, i + query.length())) {
+            searchHits.add(new SearchHit(label, field, i, query.length()));
+        }
+    }
+
+    private void paintSearchHits() {
+        Map<application.utils.gui.SearchMatchLabel, List<application.utils.gui.SearchMatchLabel.HighlightBand>> bands =
+                new HashMap<>();
+        for (int i = 0; i < searchHits.size(); i++) {
+            SearchHit hit = searchHits.get(i);
+            boolean active = i == activeSearchHit;
+            if (hit.label != null) {
+                bands.computeIfAbsent(hit.label, k -> new ArrayList<>())
+                        .add(new application.utils.gui.SearchMatchLabel.HighlightBand(hit.start, hit.length,
+                                active ? GuiColors.getSearchActiveMatch() : GuiColors.getSearchMatch()));
+            } else if (hit.field.getHighlighter() instanceof javax.swing.text.DefaultHighlighter highlighter) {
+                try {
+                    if (hit.highlight != null) {
+                        highlighter.removeHighlight(hit.highlight);
+                    }
+                    hit.highlight = highlighter.addHighlight(hit.start, hit.start + hit.length,
+                            active ? application.utils.gui.SearchValueHighlight.PAINTER_ACTIVE
+                                    : application.utils.gui.SearchValueHighlight.PAINTER);
+                } catch (javax.swing.text.BadLocationException ex) {
+                    hit.highlight = null;
+                }
+            }
+        }
+        bands.forEach((label, list) -> label.setHighlightBands(list));
+    }
+
+    private void navigateProfileSearch(boolean next) {
+        if (searchHits.isEmpty()) {
+            return;
+        }
+        int count = searchHits.size();
+        activeSearchHit = next ? (activeSearchHit + 1) % count : (activeSearchHit - 1 + count) % count;
+        paintSearchHits();
+        profileSearchPanel.setMatchIndicatorText((activeSearchHit + 1) + "/" + count);
+        showActiveSearchHit();
+    }
+
+    private void showActiveSearchHit() {
+        if (activeSearchHit < 0) {
+            return;
+        }
+        SearchHit hit = searchHits.get(activeSearchHit);
+        JComponent target = hit.label != null ? hit.label : hit.field;
+        target.scrollRectToVisible(new java.awt.Rectangle(0, 0, target.getWidth(), target.getHeight()));
     }
 
     private void applyProfileValueFilter() {
@@ -877,17 +1080,27 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
                 row.help.setVisible(visible);
             }
         }
+        updateInstanceButtonStates();
+        applyEmbeddedFilter();
         revalidate();
         repaint();
+        applyProfileSearch(false);
     }
 
     private void populateStep1Content(JPanel panel) {
         installedVersionLabel = new JLabel("No PostgreSQL version installed.");
         installedVersionLabel.setForeground(GuiColors.getFaintText());
-        panel.add(installedVersionLabel, "span, wrap, gapbottom 5");
+        if (profileView) {
+            panel.add(installedVersionLabel, "span, split 2");
+            panel.add(step1StatusIcon, "wrap, gapbottom 5");
+        } else {
+            panel.add(installedVersionLabel, "span, wrap, gapbottom 5");
+        }
 
-        panel.add(new JLabel("Version:"), "split 2, gaptop 5");
+        profileVersionLabel = new JLabel("Version:");
+        panel.add(profileVersionLabel, "split 2, gaptop 5, hidemode 3");
         JPanel vPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 2, 0));
+        profileVersionPanel = vPanel;
         vPanel.setOpaque(false);
 
         majorVersionCombo = new JComboBox<>();
@@ -905,7 +1118,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         vPanel.add(minorVersionCombo);
         vPanel.add(new JLabel("."));
         vPanel.add(patchVersionCombo);
-        panel.add(vPanel, "growx, height pref!, wrap, gaptop 5");
+        panel.add(vPanel, "growx, height pref!, wrap, gaptop 5, hidemode 3");
 
         downloadDatabaseBtn = new JButton("Download & Install");
         downloadDatabaseBtn.addActionListener(e -> downloadAndInstall());
@@ -915,14 +1128,28 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         removeDatabaseBtn.addActionListener(e -> removeAndUninstallDatabase());
         ConfigurationUtils.fixComponentSize(removeDatabaseBtn);
 
-        panel.add(downloadDatabaseBtn, "split 2, gapleft 5");
-        panel.add(removeDatabaseBtn, "wrap");
+        panel.add(downloadDatabaseBtn, "split 2, gapleft 5, hidemode 3");
+        panel.add(removeDatabaseBtn, "wrap, hidemode 3");
 
         downloadStatusLabel = new JLabel("");
         downloadStatusLabel.setForeground(GuiColors.getFaintText());
         panel.add(downloadStatusLabel, "span, wrap");
 
         updateMajorVersions();
+    }
+
+    private String downloadedVersionText() {
+        StringBuilder text = new StringBuilder("Downloaded PostgreSQL version: ")
+                .append(currentProfile.getInstalledVersion());
+        String os = currentProfile.getDownloadedOs();
+        String arch = currentProfile.getDownloadedArch();
+        if (os != null && !os.isBlank()) {
+            text.append(' ').append(os);
+        }
+        if (arch != null && !arch.isBlank()) {
+            text.append(' ').append(arch);
+        }
+        return text.toString();
     }
 
     @Override
@@ -932,10 +1159,16 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         if (downloadOnly) {
             boolean installed = isEngineInstalledForProfile();
             installedVersionLabel.setText(installed
-                    ? "Installed PostgreSQL version: " + currentProfile.getInstalledVersion()
+                    ? downloadedVersionText()
                     : "No PostgreSQL version installed for this profile.");
             installedVersionLabel.setForeground(installed ? GuiColors.getSaved() : GuiColors.getFaintText());
             setStepStatus(step1StatusIcon, installed);
+            profileVersionLabel.setVisible(!installed);
+            profileVersionPanel.setVisible(!installed);
+            selectedVersionLabel.setVisible(!installed);
+            removeDatabaseBtn.setVisible(installed);
+            revalidate();
+            repaint();
             notifyDownloadStateChanged();
             return;
         }
@@ -953,20 +1186,27 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             updateColor(comp, key);
         }
 
-        if (currentProfile.getDownloadedVersion() != null) {
-            installedVersionLabel.setText("Installed: " + currentProfile.getInstalledVersion());
-            installedVersionLabel.setForeground(GuiColors.getSaved());
+        boolean installed = currentProfile.isStep1Completed();
+        installedVersionLabel.setText(installed
+                ? "Installed PostgreSQL version: " + currentProfile.getInstalledVersion()
+                : "No PostgreSQL version installed for this profile.");
+        installedVersionLabel.setForeground(installed ? GuiColors.getSaved() : GuiColors.getFaintText());
+        if (profileView) {
+            profileVersionLabel.setVisible(!installed);
+            profileVersionPanel.setVisible(!installed);
+            downloadDatabaseBtn.setVisible(!installed);
+            removeDatabaseBtn.setVisible(installed);
         }
 
         pathLabel.setText("Profile Directory: "
-                + (currentProfile.getBaseDir() != null ? currentProfile.getBaseDir().toAbsolutePath().toString()
+                + (loadedProfileName != null ? getProfilePath(loadedProfileName).toAbsolutePath().toString()
                         : "N/A"));
 
         boolean s1 = currentProfile.isStep1Completed();
         boolean s2 = s1 && currentProfile.isStep2Completed();
         boolean s3 = s2 && currentProfile.isStep3Completed();
 
-        setStepStatus(step1StatusIcon, s1);
+        setStepStatus(step1StatusIcon, profileView && !s1 ? null : s1);
         setStepStatus(step2StatusIcon, s1 ? s2 : null);
         setStepStatus(step3StatusIcon, s2 ? s3 : null);
 
@@ -980,9 +1220,12 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             step3ContentPanel.setVisible(s2);
 
         if (profileView) {
-            setSectionEnabled(profileInstanceSection, s1);
-            setSectionEnabled(profileDatabaseSection, s2);
-            setSectionEnabled(profileUsersSection, s2);
+            setSectionEnabled(step2ContentPanel, s1);
+            // Embedded steps manage their own control states; they exist only when initialized.
+            if (!s2) {
+                setSectionEnabled(step3ContentPanel, false);
+                setSectionEnabled(step4ContentPanel, false);
+            }
             applyProfileValueFilter();
         }
         updateProfileButtonStates();
@@ -1016,6 +1259,42 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         step2ContentPanel.removeAll();
         allPropertyRows.removeIf(row -> row.originalParent == step2ContentPanel);
 
+        JPanel toolbar = null;
+        if (profileView) {
+            toolbar = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+            toolbar.setOpaque(false);
+            resetDefaultsBtn = new JButton();
+            resetDefaultsBtn.setName("initialization.resetDefaults");
+            ConfigurationUtils.configureProfileToolbar(null, null, null, null, null, null, null,
+                    resetDefaultsBtn, null, null);
+            resetDefaultsBtn.setToolTipText("Reset displayed parameters with known defaults (does not save)");
+            resetDefaultsBtn.addActionListener(event -> {
+                for (PropertyRow row : allPropertyRows) {
+                    String defaultValue = INSTANCE_DEFAULTS.get(row.propertyKey);
+                    if (row.originalParent == step2ContentPanel && defaultValue != null
+                            && row.input instanceof javax.swing.text.JTextComponent field
+                            && row.input.isVisible() && field.isEditable()) {
+                        field.setText(defaultValue);
+                    }
+                }
+            });
+            toolbar.add(resetDefaultsBtn);
+            resetInstanceBtn = new JButton();
+            resetInstanceBtn.setName("initialization.resetSaved");
+            ConfigurationUtils.styleProfileIconButton(resetInstanceBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                    GuiConstants.getToolBarIconSize());
+            resetInstanceBtn.setToolTipText("Reset instance fields to their saved values");
+            resetInstanceBtn.addActionListener(event -> {
+                for (PropertyRow row : allPropertyRows) {
+                    if (row.originalParent == step2ContentPanel && row.propertyKey != null
+                            && row.input instanceof javax.swing.text.JTextComponent field && row.input.isVisible()) {
+                        field.setText(getProfileValue(row.propertyKey));
+                    }
+                }
+            });
+            toolbar.add(resetInstanceBtn);
+            step2ContentPanel.add(toolbar, "span, growx, wrap");
+        }
         for (String key : currentProfile.getVisibleProperties()) {
             addProperty(step2ContentPanel, key, key);
         }
@@ -1025,43 +1304,168 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         }
         addQuickAddSection(step2ContentPanel);
 
-        JPanel actions = new JPanel(new MigLayout("insets 0, gap 5"));
+        JPanel actions = new JPanel(new MigLayout("fillx, insets 0, gap 5, wrap"));
         actions.setOpaque(false);
+        JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        actionRow.setOpaque(false);
+        if (profileView) {
+            instanceStatusLabel = new JLabel(currentProfile.isStep2Completed()
+                ? "PostgreSQL instance initialized." : "PostgreSQL instance not initialized.");
+            instanceStatusLabel.setForeground(GuiColors.getFaintText());
+            JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+            statusRow.setOpaque(false);
+            statusRow.add(instanceStatusLabel);
+            statusRow.add(step2StatusIcon);
+            actions.add(statusRow, "growx");
+        }
         initializeDatabaseBtn = new JButton("Initialize Database");
         initializeDatabaseBtn.addActionListener(e -> initializeDB());
         if (profileView) {
             initializeDatabaseBtn.setVisible(!currentProfile.isStep2Completed());
         }
-        actions.add(initializeDatabaseBtn);
+        actionRow.add(initializeDatabaseBtn);
+        if (profileView && instanceHelp != null) {
+            actionRow.add(instanceHelp);
+        }
+        actions.add(actionRow, "growx");
 
         updateConfigFileBtn = new JButton("Save all to postgresql.conf"); // Renamed as per request
+        if (profileView) {
+            updateConfigFileBtn.setText("");
+            updateConfigFileBtn.setName("initialization.saveDisplayed");
+            updateConfigFileBtn.setToolTipText("Save modified parameters to postgresql.conf");
+            ConfigurationUtils.configureProfileToolbar(null, updateConfigFileBtn, null, null, null, null, null,
+                    null, null, null);
+        }
         updateConfigFileBtn.addActionListener(e -> updateConfigFile());
-        updateConfigFileBtn.setVisible(currentProfile.isStep2Completed());
-        actions.add(updateConfigFileBtn);
+        updateConfigFileBtn.setVisible(profileView || currentProfile.isStep2Completed());
+        (profileView ? toolbar : actionRow).add(updateConfigFileBtn);
 
         openConfigFileBtn = new JButton("Open config");
-        openConfigFileBtn.setVisible(currentProfile.isStep2Completed());
+        if (profileView) {
+            openConfigFileBtn.setText("");
+            openConfigFileBtn.setName("initialization.openConfig");
+            openConfigFileBtn.setToolTipText("Open postgresql.conf");
+            ConfigurationUtils.styleProfileIconButton(openConfigFileBtn, FontAwesome.FOLDER_OPEN,
+                    GuiColors.getButtonIcon(), GuiConstants.getToolBarIconSize());
+        }
+        openConfigFileBtn.setVisible(profileView || currentProfile.isStep2Completed());
         openConfigFileBtn.addActionListener(e -> {
             try {
                 Desktop.getDesktop().open(new File(currentProfile.getConfigFilePath()));
             } catch (Exception ex) {
+                logger.warn("Cannot open PostgreSQL configuration", ex);
+                JOptionPane.showMessageDialog(this, "Cannot open the PostgreSQL configuration: " + ex.getMessage(),
+                        "Open configuration", JOptionPane.ERROR_MESSAGE);
             }
         });
-        actions.add(openConfigFileBtn);
+        (profileView ? toolbar : actionRow).add(openConfigFileBtn);
+        if (profileView) {
+            HelpButton toolbarHelp = new HelpButton();
+            toolbarHelp.setToolTipText("Instance editor help");
+            toolbarHelp.addActionListener(e -> HelpDialog.show(toolbarHelp, "PostgreSQL instance",
+                    HelpDialog.profileContent("Instance",
+                            "Unsaved values differ from postgresql.conf; Saved values match it. The icon actions "
+                                    + "reset displayed values to the saved state, save them to postgresql.conf or "
+                                    + "open the file. Resetting does not save. Saving is available once the instance "
+                                    + "is initialized.")));
+            toolbar.add(toolbarHelp);
+        }
         step2ContentPanel.add(actions, "span, growx, wrap, gaptop 5");
 
         step2ContentPanel.revalidate();
         step2ContentPanel.repaint();
     }
 
+    private PostgresDatabasesStep embeddedDatabasesStep;
+    private PostgresUsersStep embeddedUsersStep;
+    private WizardContext embeddedContext;
+    private String embeddedProfileName;
+
+    /**
+     * Profile view: the install wizard's own Databases and Users steps (SSOT) are embedded
+     * once the instance is initialized, bound to the saved profile in attach mode so existing
+     * databases and users show as saved. Before initialization only a hint is shown.
+     */
+    private void refreshEmbeddedProfileSteps() {
+        boolean initialized = currentProfile.isStep2Completed();
+        allPropertyRows.removeIf(row -> row.originalParent == step3ContentPanel
+                || row.originalParent == step4ContentPanel);
+        step3ContentPanel.removeAll();
+        step4ContentPanel.removeAll();
+        if (embeddedDatabasesStep == null || embeddedAttached != initialized
+                || !java.util.Objects.equals(embeddedProfileName, currentProfile.getProfileName())) {
+            bindEmbeddedSteps(initialized);
+        }
+        step3ContentPanel.setLayout(new MigLayout("fillx, insets 10, gap 5, hidemode 3", "[grow]"));
+        step4ContentPanel.setLayout(new MigLayout("fillx, insets 10, gap 5, hidemode 3", "[grow]"));
+        step3ContentPanel.add(embeddedDatabasesStep.getPanel(), "growx, wrap");
+        if (initialized) {
+            addProperty(step4ContentPanel, "adminUsername", "Admin Username");
+            addPasswordProperty(step4ContentPanel, "adminPassword", "Admin Password");
+        }
+        step4ContentPanel.add(embeddedUsersStep.getPanel(), "span, growx, wrap");
+        if (!initialized) {
+            // Visible but inert until the instance exists (same as the MariaDB sections).
+            setSectionEnabled(step3ContentPanel, false);
+            setSectionEnabled(step4ContentPanel, false);
+        }
+        repaintSteps();
+    }
+
+    private boolean embeddedAttached;
+
+    private void bindEmbeddedSteps(boolean attach) {
+        embeddedAttached = attach;
+        embeddedProfileName = currentProfile.getProfileName();
+        embeddedContext = new WizardContext();
+        embeddedContext.setName(embeddedProfileName);
+        embeddedContext.setAttachToExistingProfile(attach);
+        embeddedContext.setAdminUsername(currentProfile.getAdminUsername());
+        embeddedContext.setAdminPassword(currentProfile.getAdminPassword());
+        List<WizardContext.DatabaseDraft> databases = new ArrayList<>();
+        if (attach) {
+            for (PostgresProfile.DatabaseInfo database : currentProfile.getCreatedDatabases()) {
+                databases.add(new WizardContext.DatabaseDraft(database.name, ""));
+            }
+        }
+        embeddedContext.setDatabasesDraft(databases);
+        embeddedDatabasesStep = new PostgresDatabasesStep();
+        embeddedDatabasesStep.hideEmbeddedHeading();
+        embeddedDatabasesStep.onEnter(embeddedContext);
+        embeddedUsersStep = new PostgresUsersStep();
+        embeddedUsersStep.hideEmbeddedHeading();
+        embeddedUsersStep.onEnter(embeddedContext);
+        applyEmbeddedFilter();
+    }
+
+    private void applyEmbeddedFilter() {
+        if (embeddedDatabasesStep == null) {
+            return;
+        }
+        String text = profileSearchPanel == null ? "" : profileSearchPanel.getSearchField().getText();
+        boolean unsaved = showUnsavedValues == null || showUnsavedValues.isSelected();
+        boolean saved = showSavedValues == null || showSavedValues.isSelected();
+        embeddedDatabasesStep.setExternalFilter(text, unsaved, saved);
+        embeddedUsersStep.setExternalFilter(text, unsaved, saved);
+    }
+
+    private void repaintSteps() {
+        for (JPanel section : List.of(step3ContentPanel, step4ContentPanel)) {
+            section.revalidate();
+            section.repaint();
+        }
+    }
+
     private void refreshStep3() {
         if (step3ContentPanel == null || currentProfile == null)
             return;
-        step3ContentPanel.removeAll();
-        JPanel userContent = profileView ? step4ContentPanel : step3ContentPanel;
         if (profileView) {
-            userContent.removeAll();
+            refreshEmbeddedProfileSteps();
+            return;
         }
+        step3ContentPanel.removeAll();
+        JPanel userContent = step3ContentPanel;
         allPropertyRows.removeIf(row -> row.originalParent == step3ContentPanel
                 || row.originalParent == step4ContentPanel);
 
@@ -1339,33 +1743,66 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     }
 
     private void addQuickAddSection(JPanel panel) {
-        JPanel quickAdd = new JPanel(new MigLayout("insets 0, gap 5", "[][][grow][]"));
+        JPanel quickAdd = new JPanel(new MigLayout(profileView ? "fillx, insets 0, gap 5" : "insets 0, gap 5",
+                profileView ? "[grow][grow][][]" : "[][][grow][]"));
         quickAdd.setOpaque(false);
-        quickAdd.add(new JLabel("Add Parameter:"), "align label");
+        quickAdd.add(new JLabel("Add Parameter:"), profileView ? "span, wrap" : "align label");
         JComboBox<String> paramCombo = new JComboBox<>(COMMON_POSTGRES_PARAMS);
         paramCombo.setEditable(true);
+        ConfigurationUtils.styleInputComponent(paramCombo);
         ConfigurationUtils.fixComponentSize(paramCombo);
-        quickAdd.add(paramCombo);
         JTextField valField = createStyledTextField("");
-        quickAdd.add(valField, "growx");
-        JButton addBtn = new JButton("Add");
+        JButton addBtn = profileView ? new JButton() : new JButton("Add");
+        if (profileView) {
+            paramCombo.setSelectedItem("");
+            valField.putClientProperty("JTextField.placeholderText", "Value");
+            ConfigurationUtils.fixComponentSize(valField);
+            quickAdd.add(paramCombo, "w 40::, growx");
+            quickAdd.add(valField, "w 40::, growx");
+            ConfigurationUtils.styleNewProfileButton(addBtn);
+            addBtn.setName("initialization.add");
+            addBtn.getAccessibleContext().setAccessibleName("Add parameter");
+            addBtn.setToolTipText("Add selected parameter to the custom configuration area.");
+        } else {
+            quickAdd.add(paramCombo);
+            quickAdd.add(valField, "growx");
+        }
         addBtn.addActionListener(e -> {
             String k = (String) paramCombo.getSelectedItem();
             if (k != null && !k.trim().isEmpty()) {
+                if (profileView && currentProfile.getVisibleProperties().contains(k.trim())) {
+                    JOptionPane.showMessageDialog(this, "That parameter is already present.", "Add Parameter",
+                            JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
                 currentProfile.addVisibleProperty(k.trim(), valField.getText().trim());
                 updateUIFromData();
             }
         });
-        quickAdd.add(addBtn, "wrap");
+        quickAdd.add(addBtn, profileView ? "" : "wrap");
+        if (profileView) {
+            HelpButton addHelp = new HelpButton();
+            addHelp.setToolTipText("Add Parameter information");
+            addHelp.addActionListener(e -> HelpDialog.show(addHelp, "PostgreSQL Parameter Information",
+                    HelpDialog.profileContent("Add Parameter",
+                            "Select or type a PostgreSQL parameter, enter its value, and click Add. "
+                                    + "The parameter is written to postgresql.conf during initialization or when "
+                                    + "the configuration file is updated. Consult the PostgreSQL documentation "
+                                    + "for supported parameters and values.")));
+            quickAdd.add(addHelp, "wrap");
+        }
         panel.add(quickAdd, "span, growx, wrap, gaptop 10");
     }
 
     private void addProperty(JPanel panel, String key, String labelText) {
         PropertyRow row = new PropertyRow(key, labelText, panel);
-        JLabel label = new JLabel(labelText);
+        JLabel label = new application.utils.gui.SearchMatchLabel(labelText);
         row.label = label;
 
         JTextField field = createStyledTextField(getProfileValue(key));
+        if (profileView && currentProfile.isStep2Completed() && "adminUsername".equals(key)) {
+            field.setEditable(false);
+        }
         propertyComponents.put(key, field);
         valueSuppliers.put(key, () -> field.getText());
         field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
@@ -1387,26 +1824,59 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         });
 
         row.input = field;
-        panel.add(label, "align label");
+        panel.add(label, profileView ? "alignx left" : "alignx right");
         panel.add(field, "split 2, growx, height pref!");
-        row.help = new HelpButton();
+        row.help = createPropertyHelp(key, labelText);
         panel.add(row.help, "wrap");
         allPropertyRows.add(row);
     }
 
     private void addPasswordProperty(JPanel panel, String key, String labelText) {
         PropertyRow row = new PropertyRow(key, labelText, panel);
-        JLabel label = new JLabel(labelText);
+        JLabel label = new application.utils.gui.SearchMatchLabel(labelText);
         row.label = label;
-        panel.add(label, "align label");
+        panel.add(label, profileView ? "alignx left" : "alignx right");
 
         JPasswordField pf = new JPasswordField(currentProfile.getAdminPassword());
         ConfigurationUtils.styleInputComponent(pf);
+        if (profileView && currentProfile.isStep2Completed()) {
+            pf.setEditable(false);
+        }
         propertyComponents.put(key, pf);
         valueSuppliers.put(key, () -> new String(pf.getPassword()));
+        pf.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            private void update() { updateColor(pf, key); }
+            public void insertUpdate(javax.swing.event.DocumentEvent e) { update(); }
+            public void removeUpdate(javax.swing.event.DocumentEvent e) { update(); }
+            public void changedUpdate(javax.swing.event.DocumentEvent e) { update(); }
+        });
         row.input = pf;
-        panel.add(pf, "split 2, growx, height pref!, wrap");
+        panel.add(pf, "split 2, growx, height pref!");
+        row.help = createPropertyHelp(key, labelText);
+        panel.add(row.help, "wrap");
         allPropertyRows.add(row);
+    }
+
+    private HelpButton createPropertyHelp(String key, String title) {
+        HelpButton help = new HelpButton();
+        help.setToolTipText(title + " information");
+        help.addActionListener(event -> {
+            String description = switch (key) {
+                case "port" -> "TCP port on which this PostgreSQL instance accepts connections.";
+                case "adminUsername" -> "Administrator account created when the instance is initialized.";
+                case "adminPassword" -> "Password for the administrator account created during initialization.";
+                case "max_connections" -> "Maximum number of simultaneous connections accepted by the server.";
+                case "shared_buffers" -> "Memory allocated to PostgreSQL's shared buffer cache.";
+                default -> "PostgreSQL server parameter saved in postgresql.conf.";
+            };
+            JPanel content = HelpDialog.profileContent(title, description);
+            HelpDialog.addSubsection(content, "When it applies");
+            content.add(HelpDialog.paragraph(key.startsWith("admin")
+                    ? "Credentials are set during initialization. Saving postgresql.conf does not change the server account."
+                    : "Instance settings are used during initialization or saved to postgresql.conf after initialization. Some changes require a server restart."));
+            HelpDialog.show(help, title, content);
+        });
+        return help;
     }
 
     private void addSectionHeader(JPanel panel, String title, JLabel statusIcon, boolean isFirst) {
@@ -1465,7 +1935,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         Color color;
         if (unsaved)
             color = GuiColors.getUnsaved();
-        else if (current.equals(applied))
+        else if (!profileView && appliedProfileSettings.has(key) && current.equals(applied))
             color = GuiColors.getApplied();
         else
             color = GuiColors.getSaved();
@@ -1486,6 +1956,45 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             dirtyStatusCallback.run();
         }
         applyProfileValueFilter();
+    }
+
+    private void updateInstanceButtonStates() {
+        if (!profileView || currentProfile == null) {
+            return;
+        }
+        boolean installed = currentProfile.isStep1Completed();
+        boolean changed = false;
+        for (PropertyRow row : allPropertyRows) {
+            if (row.originalParent != step2ContentPanel || row.propertyKey == null || !row.input.isVisible()) {
+                continue;
+            }
+            Supplier<String> supplier = valueSuppliers.get(row.propertyKey);
+            if (supplier != null && !supplier.get().equals(getProfileValue(row.propertyKey))) {
+                changed = true;
+            }
+        }
+        if (resetDefaultsBtn != null) {
+            boolean differs = false;
+            for (PropertyRow row : allPropertyRows) {
+                String defaultValue = INSTANCE_DEFAULTS.get(row.propertyKey);
+                if (row.originalParent == step2ContentPanel && defaultValue != null
+                        && row.input instanceof javax.swing.text.JTextComponent field
+                        && row.input.isVisible() && field.isEditable() && !field.getText().equals(defaultValue)) {
+                    differs = true;
+                }
+            }
+            resetDefaultsBtn.setEnabled(installed && differs);
+        }
+        if (resetInstanceBtn != null) {
+            resetInstanceBtn.setEnabled(installed && changed);
+        }
+        if (updateConfigFileBtn != null) {
+            updateConfigFileBtn.setEnabled(installed && currentProfile.isStep2Completed());
+        }
+        if (openConfigFileBtn != null) {
+            openConfigFileBtn.setEnabled(installed && currentProfile.isStep2Completed()
+                    && currentProfile.getConfigFilePath() != null);
+        }
     }
 
     private void toggleConsole() {
@@ -1616,8 +2125,8 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         progressBar.setStringPainted(true);
         final JLabel statusLabel = new JLabel("Preparing...");
 
-        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[grow]", "[]10[]"));
-        progressPanel.add(statusLabel, "wrap");
+        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[420:420:520,grow]", "[]10[]"));
+        progressPanel.add(statusLabel, "growx, wmin 0, wrap");
         progressPanel.add(progressBar, "growx");
 
         final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
@@ -1793,13 +2302,12 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             toggleConsole();
         appendLog("\n--- " + actionName + " PostgreSQL Operation ---");
 
-        final JProgressBar progressBar = new JProgressBar(0, 100);
-        progressBar.setStringPainted(true);
+        final JProgressBar progressBar = DatabaseInstallationProgress.createBar();
         final JLabel statusLabel = new JLabel("Preparing...");
         statusLabel.setFont(UIManager.getFont("Label.font"));
 
-        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[grow]", "[]10[]"));
-        progressPanel.add(statusLabel, "wrap");
+        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[420:420:520,grow]", "[]10[]"));
+        progressPanel.add(statusLabel, "growx, wmin 0, wrap");
         progressPanel.add(progressBar, "growx");
 
         final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
@@ -1835,18 +2343,104 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
                 } catch (Exception e) {
                     logger.error("{} PostgreSQL operation failed", actionName, e);
                     JOptionPane.showMessageDialog(PostgreSQLConfigurationPanel.this,
-                            "Error: " + (e.getCause() != null ? e.getCause().getMessage() : e.getMessage()), "Error",
-                            JOptionPane.ERROR_MESSAGE);
+                            "Operation failed: " + (e.getCause() != null ? e.getCause().getMessage() : e.getMessage()),
+                            "Operation Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();
         progressDialog.setVisible(true);
     }
 
+    /**
+     * Runs a download/install action off the EDT behind a modal progress dialog, with
+     * cooperative cancellation: closing the dialog cancels {@code cancelToken}, which
+     * aborts the in-flight download/extract, and surfaces the suspended state.
+     * <p>
+     * Message dialogs mirror the MariaDB panel: success shows the passed message under
+     * "Success", a cancel shows the "Download suspended" notice, and a failure shows
+     * "Operation failed: …" under "Operation Error".
+     * </p>
+     *
+     * @param cancelToken the token shared with the install action (closing the dialog cancels it)
+     * @param action      the install action to run (receives the progress listener)
+     * @param successMsg  the message shown on success
+     */
+    private void executeDownloadWorker(DatabaseConfigurationUtils.CancelToken cancelToken, DbControlAction action,
+            String successMsg) {
+        if (currentProfile == null)
+            return;
+        if (consoleChevron != null && !isConsoleExpanded)
+            toggleConsole();
+        appendLog("\n--- Downloading and Installing PostgreSQL ---");
+
+        final JProgressBar progressBar = DatabaseInstallationProgress.createBar();
+        final JLabel statusLabel = new JLabel("Preparing installation...");
+        statusLabel.setFont(UIManager.getFont("Label.font"));
+
+        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[420:420:520,grow]", "[]10[]"));
+        progressPanel.add(statusLabel, "growx, wmin 0, wrap");
+        progressPanel.add(progressBar, "growx");
+
+        final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
+                "Installation Progress", Dialog.ModalityType.APPLICATION_MODAL);
+        progressDialog.add(progressPanel);
+        progressDialog.pack();
+        progressDialog.setMinimumSize(new Dimension(450, progressDialog.getHeight()));
+        progressDialog.setLocationRelativeTo(this);
+
+        final SwingWorker<Void, ProgressInfo> worker = new SwingWorker<Void, ProgressInfo>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                action.execute((msg, p) -> publish(new ProgressInfo(msg, p)));
+                return null;
+            }
+
+            @Override
+            protected void process(List<ProgressInfo> chunks) {
+                ProgressInfo info = chunks.get(chunks.size() - 1);
+                statusLabel.setText(info.message);
+                progressBar.setValue(info.progress);
+            }
+
+            @Override
+            protected void done() {
+                progressDialog.dispose();
+                if (cancelToken.isCancelled()) {
+                    JOptionPane.showMessageDialog(PostgreSQLConfigurationPanel.this,
+                            "Download suspended. Any cleanup failures are recorded in the log.",
+                            "Download Suspended", JOptionPane.INFORMATION_MESSAGE);
+                    return;
+                }
+                try {
+                    get();
+                    updateUIFromData();
+                    JOptionPane.showMessageDialog(PostgreSQLConfigurationPanel.this, successMsg, "Success",
+                            JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception e) {
+                    logger.error("PostgreSQL download/install failed", e);
+                    JOptionPane.showMessageDialog(PostgreSQLConfigurationPanel.this,
+                            "Operation failed: " + (e.getCause() != null ? e.getCause().getMessage() : e.getMessage()),
+                            "Operation Error", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        };
+
+        // Closing the progress dialog cancels the worker and the underlying download/extract.
+        progressDialog.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowClosing(java.awt.event.WindowEvent e) {
+                cancelToken.cancel();
+                progressDialog.dispose();
+            }
+        });
+
+        worker.execute();
+        progressDialog.setVisible(true);
+    }
+
     private void updateMajorVersions() {
         final String versionListingUrl = resolveVersionListingEndpoint();
-        final boolean vendorSource = versionListingUrl.equals(GITHUB_RELEASES_API)
-                || versionListingUrl.equals(PostgresWindowsReleases.RELEASE_PAGE);
+        final boolean vendorSource = versionListingUrl.equals(PostgresWindowsReleases.RELEASE_PAGE);
         final int requestGeneration = ++versionRequestGeneration;
         majorVersionCombo.removeAllItems();
         windowsReleases = List.of();
@@ -1884,6 +2478,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
                     allMainVersions = get();
                     windowsVendorSource = vendorSource;
                     windowsReleases = fetchedReleases;
+                    patchVersionCombo.setToolTipText(vendorSource
+                            ? "Installer revision: only vendor-published, checksum-verified revisions are available."
+                            : "Available patch versions for the selected release.");
                     majorVersionCombo.removeAllItems();
                     allMainVersions.stream()
                             .filter(v -> v.name != null && v.name.matches("\\d+"))
@@ -1934,9 +2531,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
      * The single source of truth is {@code database/settings.json} (the
      * {@code postgresql} section's {@code versionInfoUrl}/{@code versionListUrl}),
      * read through {@link DatabaseReleaseConfig}. When the configuration is absent
-     * or leaves the endpoint blank, the built-in GitHub releases API
-     * ({@link #GITHUB_RELEASES_API}) is the fallback default, so a fresh install
-     * still lists versions.
+     * or leaves the endpoint blank, the vendor release page is used. Known
+     * historical defaults are mapped to the vendor source without changing
+     * the user's settings file.
      * </p>
      *
      * @return the version-listing endpoint (never null, never blank)
@@ -1947,7 +2544,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         } catch (DatabaseConfigException ex) {
             logger.warn("Falling back to the default PostgreSQL version-listing endpoint: {}",
                     ex.getMessage());
-            return GITHUB_RELEASES_API;
+            return PostgresWindowsReleases.RELEASE_PAGE;
         }
     }
 
@@ -1959,10 +2556,13 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
      * @return the endpoint to fetch (never null, never blank)
      */
     static String resolveVersionListingUrl(DatabaseReleaseConfig config) {
-        if (config != null && config.versionInfoUrl() != null && !config.versionInfoUrl().isBlank()) {
-            return config.versionInfoUrl();
+        if (config != null && !config.versionInfoUrl().isBlank()) {
+            String url = config.versionInfoUrl();
+            if (!url.equals(GITHUB_RELEASES_API) && !url.equals(LEGACY_PLACEHOLDER_RELEASES_URL)) {
+                return url;
+            }
         }
-        return GITHUB_RELEASES_API;
+        return PostgresWindowsReleases.RELEASE_PAGE;
     }
 
     private void updateMinorVersions() {
@@ -2010,6 +2610,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             return;
         String ver = String.format("%s.%s.%s", majorVersionCombo.getSelectedItem(), minorVersionCombo.getSelectedItem(),
                 patch);
+        // Cooperative cancellation: the token is shared by the progress dialog (closing it
+        // cancels) and the install action, so closing aborts the download/extract in flight.
+        final DatabaseConfigurationUtils.CancelToken token = new DatabaseConfigurationUtils.CancelToken();
         if (windowsVendorSource) {
             PostgresWindowsReleases.Release release = windowsReleases.stream()
                     .filter(candidate -> candidate.version().equals(ver)).findFirst().orElse(null);
@@ -2018,7 +2621,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
                         "Download PostgreSQL", JOptionPane.ERROR_MESSAGE);
                 return;
             }
-            executeDbControlWorker("Downloading", l -> currentProfile.installWindowsRelease(release, l),
+            executeDownloadWorker(token, l -> currentProfile.installWindowsRelease(release, l, token),
                     "Installation successful.");
             return;
         }
@@ -2042,11 +2645,11 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             return;
         }
 
-        executeDbControlWorker("Downloading", l -> {
+        executeDownloadWorker(token, l -> {
             if (downloadOnly) {
                 Files.createDirectories(getProfilePath(loadedProfileName));
             }
-            currentProfile.install(url, ver, currentOsArch, l);
+            currentProfile.install(url, ver, currentOsArch, l, token);
         },
                 "Installation successful.");
     }
@@ -2258,8 +2861,16 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
             try {
                 currentProfile.uninstall();
                 updateUIFromData();
+                JOptionPane.showMessageDialog(this,
+                        "Database binaries and data have been removed.\n"
+                                + "The profile is now in a clean state.",
+                        "Uninstall Successful", JOptionPane.INFORMATION_MESSAGE);
             } catch (Exception e) {
-                logger.error("Uninstall fail", e);
+                logger.error("Error during uninstallation for profile '{}': {}", loadedProfileName,
+                        e.getMessage(), e);
+                JOptionPane.showMessageDialog(this,
+                        "An error occurred during uninstallation: " + e.getMessage(),
+                        "Uninstall Error", JOptionPane.ERROR_MESSAGE);
             }
         }
     }

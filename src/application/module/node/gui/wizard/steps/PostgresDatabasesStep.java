@@ -9,7 +9,12 @@ import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardScrollPane;
 import application.module.node.gui.wizard.WizardTexts;
 import application.utils.gui.ConfigurationUtils;
+import application.utils.gui.CustomDrawingIcon;
+import application.utils.gui.CustomDrawings;
 import application.utils.gui.GuiColors;
+import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
+import application.utils.gui.HoverScaleIcon;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.RowTablePanel;
@@ -65,7 +70,7 @@ public class PostgresDatabasesStep implements WizardStep {
     public static final String PRIMARY_LABEL = "Save & Next";
     /** The per-row MigLayout columns: marker, name, description, Save, Remove. */
     private static final String ROW_COLUMNS = "[12!][0:0:,grow,fill][0:0:,grow,fill]"
-            + "[sizegroup actions,fill][sizegroup actions,fill]";
+            + "[sizegroup actions,fill][sizegroup actions,fill][]";
 
     /** One database row: editable name + description, the {@code *} marker and the saved baseline. */
     private static final class DatabaseRow {
@@ -124,11 +129,17 @@ public class PostgresDatabasesStep implements WizardStep {
     private JPasswordField adminPasswordField;
     private JTextField adminStatus;
     private JButton globalSave;
+    private JButton resetSaved;
+    private JButton adminToggle;
     private JTextField newNameField;
+    private JLabel newStatus;
     private JTextField newDescriptionField;
     private SearchMatchPanel search;
     private JCheckBox showUnsaved;
     private JCheckBox showSaved;
+    private JPanel header;
+    private JComponent[] headingComponents = new JComponent[0];
+    private JComponent filterRow;
     private WizardContext boundContext;
     private WizardContext renderedContext;
     private String renderedProfileName;
@@ -189,10 +200,11 @@ public class PostgresDatabasesStep implements WizardStep {
                         + "The first row is the node database (usually the profile name). "
                         + "Unsaved databases are marked with *.");
         intro.setMinimumSize(new Dimension(0, 0));
-        JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
+        header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
         header.setOpaque(false);
         header.add(title, "growx");
         header.add(intro, "growx");
+        headingComponents = new JComponent[] { title, intro };
         panel.add(header, BorderLayout.NORTH);
 
         JPanel body = new JPanel(new BorderLayout(0, 8));
@@ -220,17 +232,30 @@ public class PostgresDatabasesStep implements WizardStep {
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
         actions.setOpaque(false);
         actions.setAlignmentX(0f);
+        resetSaved = new JButton();
+        resetSaved.setName("databases.resetSaved");
+        ConfigurationUtils.styleProfileIconButton(resetSaved, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+        resetSaved.setToolTipText("Reset to Saved: reload the saved databases (unsaved rows are discarded)");
+        resetSaved.addActionListener(e -> resetToSaved());
+        resetSaved.setEnabled(false);
+        actions.add(resetSaved);
         globalSave = new JButton();
         globalSave.setName("databases.saveAll");
-        ConfigurationUtils.styleProfileIconButton(globalSave, ProfileActionIcon.SAVE_PROFILE,
+        ConfigurationUtils.styleProfileIconButton(globalSave, FontAwesome.FLOPPY_O, GuiColors.getSaved(),
                 GuiConstants.getToolBarIconSize());
         globalSave.setToolTipText("Save: create all unsaved databases on the server");
         globalSave.addActionListener(e -> saveRowsInteractive(unsavedRows()));
         globalSave.setEnabled(false);
         actions.add(globalSave);
-        JButton adminToggle = new JButton("Admin access");
+        adminToggle = new JButton();
+        adminToggle.setName("databases.adminToggle");
+        adminToggle.setFocusPainted(false);
+        adminToggle.getAccessibleContext().setAccessibleName("Admin access");
+        updateAdminToggle(false);
         adminToggle.addActionListener(e -> {
             admin.setVisible(!admin.isVisible());
+            updateAdminToggle(admin.isVisible());
             body.revalidate();
         });
         actions.add(adminToggle);
@@ -242,12 +267,23 @@ public class PostgresDatabasesStep implements WizardStep {
         showUnsaved = stateFilter.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         showSaved = stateFilter.addCheckbox("Saved", GuiColors.getSaved(), true);
         stateFilter.setChangeListener(button -> applyFilter());
+        HelpButton valuesHelp = new HelpButton();
+        valuesHelp.setToolTipText("Show values information");
+        valuesHelp.addActionListener(e -> HelpDialog.showValues(valuesHelp,
+                "Choose which databases to show. A database is saved when it exists on the server "
+                        + "under its current name; the search matches names and descriptions.",
+                List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                "Not created yet or renamed after the last save; marked with *."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                "Created on the server and unchanged."))));
+        stateFilter.add(valuesHelp);
         JPanel toolbar = new JPanel();
         toolbar.setLayout(new BoxLayout(toolbar, BoxLayout.Y_AXIS));
         toolbar.setOpaque(false);
         toolbar.add(actions);
         toolbar.add(admin);
-        toolbar.add(ConfigurationUtils.compactSearchFilterRow(stateFilter, search));
+        filterRow = ConfigurationUtils.compactSearchFilterRow(stateFilter, search);
+        toolbar.add(filterRow);
         body.add(toolbar, BorderLayout.NORTH);
 
         rowsPanel.setLayout(new BoxLayout(rowsPanel, BoxLayout.Y_AXIS));
@@ -298,8 +334,69 @@ public class PostgresDatabasesStep implements WizardStep {
         add.add(new JLabel("Description", JLabel.CENTER), "growx, wrap");
         add.add(newNameField, "growx");
         add.add(newDescriptionField, "growx");
-        add.add(addButton);
+        add.add(addButton, "wrap");
+        newStatus = new JLabel();
+        newStatus.setName("databases.newStatus");
+        newStatus.setForeground(GuiColors.getContrastRed());
+        newStatus.setVisible(false);
+        add.add(newStatus, "span, growx");
         panel.add(add, BorderLayout.SOUTH);
+    }
+
+    private void updateAdminToggle(boolean expanded) {
+        CustomDrawings.Symbol chevron = expanded ? CustomDrawings.Chevron.UP : CustomDrawings.Chevron.DOWN;
+        CustomDrawingIcon icon = new CustomDrawingIcon(chevron, null, 1.2f * HoverScaleIcon.DEFAULT_SCALE);
+        ConfigurationUtils.styleProfileIconButton(adminToggle, icon, icon);
+        adminToggle.setToolTipText(expanded ? "Hide admin access" : "Show admin access");
+    }
+
+    /** Drops never-saved rows and restores renamed saved rows to their saved name. */
+    private void resetToSaved() {
+        synchronized (rows) {
+            for (DatabaseRow row : rows) {
+                if (row.savedName != null && !row.savedName.equals(row.name())) {
+                    row.nameField.setText(row.savedName);
+                }
+            }
+        }
+        discardUnsavedRows();
+    }
+
+    private HelpButton rowHelp() {
+        HelpButton help = new HelpButton();
+        help.setName("databases.row.help");
+        help.setToolTipText("Database information");
+        help.addActionListener(e -> {
+            JPanel content = HelpDialog.content();
+            content.add(HelpDialog.title("Database"));
+            HelpDialog.addSubsection(content, "Database name");
+            content.add(HelpDialog.paragraph("Required: a valid PostgreSQL identifier; system names are reserved."));
+            HelpDialog.addSubsection(content, "Description");
+            content.add(HelpDialog.paragraph("Optional wizard note; it is not stored on the server."));
+            HelpDialog.addSubsection(content, "Actions");
+            content.add(HelpDialog.paragraph("Save creates the database. Remove hides the row in this wizard; "
+                    + "the database stays on the server."));
+            HelpDialog.show(help, "PostgreSQL databases", content);
+        });
+        return help;
+    }
+
+    /** Removes the wizard title and introduction when the step is hosted by a titled section. */
+    public void hideEmbeddedHeading() {
+        for (JComponent component : headingComponents) {
+            header.remove(component);
+        }
+        header.setVisible(false);
+        header.revalidate();
+    }
+
+    /** Applies the hosting panel's search text and state filter; the step's own filter row is hidden. */
+    public void setExternalFilter(String text, boolean showUnsavedRows, boolean showSavedRows) {
+        filterRow.setVisible(false);
+        showUnsaved.setSelected(showUnsavedRows);
+        showSaved.setSelected(showSavedRows);
+        search.getSearchField().setText(text == null ? "" : text);
+        applyFilter();
     }
 
     /** Appends a visible database row; {@code savedName == null} means unsaved. */
@@ -328,6 +425,7 @@ public class PostgresDatabasesStep implements WizardStep {
         row.add(descriptionField, "w 0::, growx");
         row.add(save);
         row.add(remove);
+        row.add(rowHelp());
         row.setMinimumSize(new Dimension(0, 0));
         row.setAlignmentX(0f);
         row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
@@ -387,6 +485,9 @@ public class PostgresDatabasesStep implements WizardStep {
         if (globalSave != null) {
             globalSave.setEnabled(!loadFailed && !unsavedRows().isEmpty());
         }
+        if (resetSaved != null) {
+            resetSaved.setEnabled(!unsavedRows().isEmpty());
+        }
         fireChangeListeners();
         applyFilter();
     }
@@ -437,9 +538,12 @@ public class PostgresDatabasesStep implements WizardStep {
             }
         }
         if (error != null) {
-            JOptionPane.showMessageDialog(panel, error, "Add database", JOptionPane.WARNING_MESSAGE);
+            newStatus.setText(error);
+            newStatus.setVisible(true);
             return;
         }
+        newStatus.setText("");
+        newStatus.setVisible(false);
         addRow(name, newDescriptionField.getText().trim(), null);
         newNameField.setText("");
         newDescriptionField.setText("");

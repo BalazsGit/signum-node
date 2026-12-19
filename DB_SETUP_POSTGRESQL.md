@@ -9,8 +9,9 @@ before extraction and refuses to replace an existing installation directory.
 The third version selector is EDB's installer revision (for example, `17.12.4`
 selects PostgreSQL `17.12`, installer revision `4`).
 
-The former default GitHub endpoint in `database/settings.json` is recognized as
-the default and uses the EDB source instead. Explicitly configured alternative
+The former default GitHub endpoint and the older `example.com` placeholder in
+`database/settings.json` are recognized as defaults and use the EDB source
+instead, without modifying the settings file. Explicitly configured alternative
 endpoints retain their previous behavior; their downloads do not use the EDB
 checksum mechanism. Other platforms require a separately configured compatible
 source or a manual installation.

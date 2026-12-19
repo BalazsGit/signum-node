@@ -1266,6 +1266,14 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         actions.add(resetDefault);
         actions.add(resetSaved);
         actions.add(save);
+        JButton openConfig = new JButton();
+        openConfig.setName("initialization.openConfig");
+        ConfigurationUtils.styleProfileIconButton(openConfig, FontAwesome.FOLDER_OPEN, GuiColors.getButtonIcon(),
+                GuiConstants.getToolBarIconSize());
+        openConfig.setToolTipText("Open my.ini");
+        openConfig.addActionListener(e -> openConfigFile());
+        openConfig.setEnabled(currentProfile.getConfigPath() != null);
+        actions.add(openConfig);
         JButton help = new HelpButton();
         help.setToolTipText("Initialization editor help");
         help.addActionListener(e -> HelpDialog.show(help, "MariaDB initialization",
@@ -1273,7 +1281,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                         "Unsaved values differ from my.ini; Saved values match it. Search matches parameter "
                                 + "names, not values; Show values "
                                 + "filter the displayed rows. The icon actions affect only displayed rows: "
-                                + "reset known defaults, reset to my.ini, or save to my.ini. "
+                                + "reset known defaults, reset to my.ini, save to my.ini, or open it. "
                                 + "Reset to saved restores opening values where my.ini has no entry and removes "
                                 + "newly added parameters. Resetting does not save. Save & Next saves all "
                                 + "unsaved rows, including hidden rows. "
@@ -2885,7 +2893,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         if (task == null)
             return;
 
-        if (!confirmMaintenance(selectedSubVersionName, downloadUrl, targetProfileFolder, task))
+        if ((currentProfile.isInstalled() || Files.exists(archiveFile))
+                && !confirmMaintenance(selectedSubVersionName, downloadUrl, targetProfileFolder, task))
             return;
 
         executeDownloadAndInstallWorker(profileName, selectedSubVersionName, downloadUrl, targetProfileFolder,
@@ -2999,13 +3008,12 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             Path targetProfileFolder, Path archiveFile, MaintenanceTask task) {
 
         // Progress Dialog setup
-        final JProgressBar progressBar = new JProgressBar(0, 100);
-        progressBar.setStringPainted(true);
+        final JProgressBar progressBar = DatabaseInstallationProgress.createBar();
         final JLabel statusLabel = new JLabel("Preparing installation...");
         statusLabel.setFont(UIManager.getFont("Label.font"));
 
-        JPanel panel = new JPanel(new MigLayout("fillx, insets 20", "[grow]", "[]10[]"));
-        panel.add(statusLabel, "wrap");
+        JPanel panel = new JPanel(new MigLayout("fillx, insets 20", "[420:420:520,grow]", "[]10[]"));
+        panel.add(statusLabel, "growx, wmin 0, wrap");
         panel.add(progressBar, "growx");
 
         final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
@@ -3067,9 +3075,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                     get();
                     updateUIFromData();
                     JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
-                            "Database maintenance for version " + selectedSubVersionName
-                                    + " completed successfully!",
-                            "Operation Complete", JOptionPane.INFORMATION_MESSAGE);
+                            "Installation successful.", "Success", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception e) {
                     updateUIFromData();
                     if (cancelToken.isCancelled()) {
@@ -3867,12 +3873,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         if (currentProfile == null || profileRootPath == null)
             return;
 
-        String msg = String.format("Are you sure you want to uninstall MariaDB from profile '%s'?\n" +
-                "This will permanently delete all binaries and the entire data directory!",
-                currentProfile.getProfileName());
-
-        int confirm = JOptionPane.showConfirmDialog(this, msg, "Confirm Uninstall",
-                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "Uninstall binaries and wipe data directory?", "Confirm", JOptionPane.YES_NO_OPTION);
 
         if (confirm != JOptionPane.YES_OPTION)
             return;
@@ -3882,7 +3884,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             updateUIFromData();
 
             JOptionPane.showMessageDialog(this,
-                    "Database binaries and data have been removed. The profile is now in a clean state.",
+                    "Database binaries and data have been removed.\n"
+                            + "The profile is now in a clean state.",
                     "Uninstall Successful", JOptionPane.INFORMATION_MESSAGE);
 
             logger.info("Uninstall complete for profile '{}'.", currentProfile.getProfileName());
@@ -4531,8 +4534,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         progressBar.setStringPainted(true);
         final JLabel statusLabel = new JLabel("Preparing...");
 
-        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[grow]", "[]10[]"));
-        progressPanel.add(statusLabel, "wrap");
+        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[420:420:520,grow]", "[]10[]"));
+        progressPanel.add(statusLabel, "growx, wmin 0, wrap");
         progressPanel.add(progressBar, "growx");
 
         final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
@@ -5116,8 +5119,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         final JLabel statusLabel = new JLabel("Preparing...");
         statusLabel.setFont(UIManager.getFont("Label.font"));
 
-        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[grow]", "[]10[]"));
-        progressPanel.add(statusLabel, "wrap");
+        JPanel progressPanel = new JPanel(new MigLayout("fillx, insets 20", "[420:420:520,grow]", "[]10[]"));
+        progressPanel.add(statusLabel, "growx, wmin 0, wrap");
         progressPanel.add(progressBar, "growx");
 
         final JDialog progressDialog = new JDialog((Window) SwingUtilities.getWindowAncestor(this),
@@ -5158,10 +5161,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 try {
                     get();
                     updateUIFromData();
-                    JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this, successMsg);
+                    JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this, successMsg, "Success",
+                            JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception e) {
-                    JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this, "Error: " + e.getCause().getMessage(),
-                            "Error", JOptionPane.ERROR_MESSAGE);
+                    logger.error("Database operation failed", e);
+                    JOptionPane.showMessageDialog(MariaDBLegacyProfilePanel.this,
+                            "Operation failed: " + (e.getCause() != null ? e.getCause().getMessage() : e.getMessage()),
+                            "Operation Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
         }.execute();

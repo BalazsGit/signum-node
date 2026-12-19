@@ -314,6 +314,11 @@ class DatabaseStepsTest {
                 PostgreSQLConfigurationPanel installer =
                         findByType(step.getPanel(), PostgreSQLConfigurationPanel.class);
                 assertNotNull(installer);
+                javax.swing.JViewport viewport = (javax.swing.JViewport) installer.getParent();
+                javax.swing.JScrollPane scroll = (javax.swing.JScrollPane) viewport.getParent();
+                assertFalse(installer.isOpaque());
+                assertFalse(viewport.isOpaque());
+                assertFalse(scroll.isOpaque(), "the installer must use the wizard background");
                 assertNotNull(findLabel(step.getPanel(), "Select PostgreSQL version"));
                 assertNull(findLabel(step.getPanel(), "Console Output"));
                 assertNull(findLabel(step.getPanel(), "Profile:"));

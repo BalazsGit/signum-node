@@ -14,9 +14,9 @@ import java.util.List;
  * <p>
  * This is the single source of truth for how the node resolves the download
  * URL of a database release for the current platform. The file is user-editable
- * (the database vendors reorganise their download sites periodically), so the
- * URL is never hard-coded in the engine panels or the wizard: both read the
- * patterns and the supported-platform lists through this record.
+ * (the database vendors reorganise their download sites periodically). The
+ * PostgreSQL installer maps its known historical default endpoints to the
+ * built-in vendor source; other configured endpoints retain their patterns.
  * </p>
  * <p>
  * Two resolution styles are supported, matching the two engines:

@@ -456,13 +456,29 @@ public class PostgresProfile {
     }
 
     public void install(String downloadUrl, String version, String arch, ProgressListener listener) throws IOException {
+        install(downloadUrl, version, arch, listener, null);
+    }
+
+    /**
+     * Step 1: downloads and extracts the PostgreSQL binaries, with cooperative cancellation.
+     *
+     * @param downloadUrl the URL of the archive to install
+     * @param version     the version string to record in the profile state
+     * @param arch        the architecture string to record in the profile state
+     * @param listener    progress callback (may be null)
+     * @param token       cooperative cancellation token (may be null); when cancelled the
+     *                    download/extract aborts so the caller can surface the suspended state
+     * @throws IOException if the download or extraction fails (including cancellation)
+     */
+    public void install(String downloadUrl, String version, String arch, ProgressListener listener,
+            DatabaseConfigurationUtils.CancelToken token) throws IOException {
         String filename = downloadUrl.substring(downloadUrl.lastIndexOf('/') + 1);
         Path archiveFile = this.profileRoot.resolve(filename);
         if (!Files.exists(archiveFile)) {
-            DatabaseConfigurationUtils.downloadFile(downloadUrl, archiveFile, listener);
+            DatabaseConfigurationUtils.downloadFile(downloadUrl, archiveFile, listener, token);
         }
         this.binaryFolderName = DatabaseConfigurationUtils.detectRootFolder(archiveFile);
-        DatabaseConfigurationUtils.extractZip(archiveFile, this.profileRoot, listener);
+        DatabaseConfigurationUtils.extractZip(archiveFile, this.profileRoot, listener, token);
         completeInstallation(version, arch);
     }
 
@@ -472,6 +488,23 @@ public class PostgresProfile {
      */
     public void installWindowsRelease(PostgresWindowsReleases.Release release, ProgressListener listener)
             throws IOException {
+        installWindowsRelease(release, listener, null);
+    }
+
+    /**
+     * Downloads a vendor archive into an isolated staging directory, verifies its
+     * SHA-256 checksum, and installs it without replacing an existing directory.
+     *
+     * @param release  the vendor release to install (must be non-null and valid)
+     * @param listener progress callback (must not be null)
+     * @param token    cooperative cancellation token (may be null); the staging directory is
+     *                 always cleaned up, including when the download or extraction is cancelled
+     * @throws IOException            if the download, checksum verification, or install fails
+     *                                (including cancellation)
+     * @throws IllegalArgumentException if {@code release} or {@code listener} is null
+     */
+    public void installWindowsRelease(PostgresWindowsReleases.Release release, ProgressListener listener,
+            DatabaseConfigurationUtils.CancelToken token) throws IOException {
         if (profileRoot == null || release == null || listener == null) {
             throw new IllegalArgumentException("Profile, release and progress listener are required.");
         }
@@ -484,10 +517,10 @@ public class PostgresProfile {
         Path staging = Files.createTempDirectory(profileRoot, ".postgres-install-");
         try {
             Path archive = staging.resolve("postgresql.zip");
-            PostgresWindowsReleases.download(release, archive, listener);
+            PostgresWindowsReleases.download(release, archive, listener, token);
             verifyArchiveChecksum(archive, checksum);
             Path extracted = staging.resolve("contents");
-            DatabaseConfigurationUtils.extractZip(archive, extracted, listener);
+            DatabaseConfigurationUtils.extractZip(archive, extracted, listener, token);
             Path binaryRoot = extracted.resolve("pgsql");
             if (!Files.isRegularFile(binaryRoot.resolve("bin").resolve("initdb.exe"))
                     || !Files.isRegularFile(binaryRoot.resolve("bin").resolve("pg_ctl.exe"))
@@ -738,19 +771,54 @@ public class PostgresProfile {
         if (status.exitValue() != 3) {
             throw new IOException("Could not check the PostgreSQL instance (exit " + status.exitValue() + ").");
         }
-        DatabaseConfigurationUtils.executeExternalProcess(Arrays.asList(ctl.toAbsolutePath().toString(), "start",
-                "-D", data.toAbsolutePath().toString(), "-l",
-                data.resolve("postgresql.log").toAbsolutePath().toString(), "-w"), getBaseDir().toFile(),
-                "Postgres Start", listener);
+        startServer(ctl, data, listener);
+    }
+
+    /**
+     * Runs {@code pg_ctl start -w}. The server daemon inherits pg_ctl's stdout, so reading
+     * it through a pipe would never reach end-of-stream and block forever; the output is
+     * discarded instead (the server's own log goes to {@code postgresql.log}).
+     */
+    private void startServer(Path ctl, Path data, ProgressListener listener) throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(ctl.toAbsolutePath().toString(), "start", "-D",
+                data.toAbsolutePath().toString(), "-l", data.resolve("postgresql.log").toAbsolutePath().toString(),
+                "-w").directory(getBaseDir().toFile()).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        if (!process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IOException("Timed out starting the PostgreSQL instance.");
+        }
+        if (process.exitValue() != 0) {
+            throw new IOException(describeStartFailure(data, process.exitValue()));
+        }
+        if (listener != null) {
+            listener.onLog("PostgreSQL server started.");
+        }
+    }
+
+    private String describeStartFailure(Path data, int exitCode) {
+        String detail = "";
+        try {
+            List<String> lines = Files.readAllLines(data.resolve("postgresql.log"),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            boolean portBusy = lines.stream().anyMatch(l -> l.contains("could not bind")
+                    || l.contains("could not create any TCP/IP sockets"));
+            if (portBusy) {
+                return "Port " + getPort() + " is already in use, possibly by another running PostgreSQL instance. "
+                        + "Stop it or choose a different port.";
+            }
+            detail = lines.stream().filter(l -> l.contains("FATAL") || l.contains("ERROR")).reduce((a, b) -> b)
+                    .map(l -> ": " + l.trim()).orElse("");
+        } catch (IOException ignored) {
+            // the server log is optional diagnostics
+        }
+        return "PostgreSQL did not start (exit code " + exitCode + ")" + detail;
     }
 
     public void ensureInstanceRunning(ProgressListener listener) throws Exception {
         if (isInstanceRunning())
             return;
-        Path ctlExe = getCtlExecutablePath();
-        List<String> command = Arrays.asList(ctlExe.toAbsolutePath().toString(), "start", "-D",
-                getDataPath().toAbsolutePath().toString(), "-w");
-        DatabaseConfigurationUtils.executeExternalProcess(command, getBaseDir().toFile(), "Postgres Start", listener);
+        startServer(getCtlExecutablePath(), getDataPath(), listener);
     }
 
     public void stopInstance(ProgressListener listener) throws Exception {

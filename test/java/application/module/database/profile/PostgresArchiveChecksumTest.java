@@ -38,7 +38,7 @@ class PostgresArchiveChecksumTest {
                 MockedStatic<PostgresWindowsReleases> vendor = mockStatic(PostgresWindowsReleases.class)) {
             paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(temp);
             vendor.when(() -> PostgresWindowsReleases.checksum(release)).thenReturn(hash);
-            vendor.when(() -> PostgresWindowsReleases.download(eq(release), any(Path.class), any()))
+            vendor.when(() -> PostgresWindowsReleases.download(eq(release), any(Path.class), any(), any()))
                     .thenAnswer(call -> {
                         Path target = call.getArgument(1);
                         Files.copy(zip, target);
@@ -81,7 +81,7 @@ class PostgresArchiveChecksumTest {
                 MockedStatic<PostgresWindowsReleases> vendor = mockStatic(PostgresWindowsReleases.class)) {
             paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(temp);
             vendor.when(() -> PostgresWindowsReleases.checksum(release)).thenReturn(hash);
-            vendor.when(() -> PostgresWindowsReleases.download(eq(release), any(Path.class), any()))
+            vendor.when(() -> PostgresWindowsReleases.download(eq(release), any(Path.class), any(), any()))
                     .thenAnswer(call -> {
                         Path target = call.getArgument(1);
                         Files.copy(zip, target);

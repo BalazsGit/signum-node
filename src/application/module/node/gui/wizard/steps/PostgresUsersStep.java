@@ -12,6 +12,8 @@ import application.module.node.gui.wizard.WizardScrollPane;
 import application.module.node.gui.wizard.WizardTexts;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.GuiColors;
+import application.utils.gui.HelpButton;
+import application.utils.gui.HelpDialog;
 import application.utils.gui.GuiConstants;
 import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.RowTablePanel;
@@ -68,7 +70,7 @@ public class PostgresUsersStep implements WizardStep {
     public static final String PRIMARY_LABEL = "Create users & Next";
     /** The per-row MigLayout columns: marker, account, status and actions. */
     private static final String ROW_COLUMNS =
-            "[12!][0:0:,grow,fill][0:0:,grow,fill][sizegroup actions][sizegroup actions][sizegroup actions]";
+            "[12!][0:0:,grow,fill][0:0:,grow,fill][sizegroup actions][sizegroup actions][sizegroup actions][]";
     /** The preset list of the per-database permission combo (PostgreSQL database-level privileges). */
     private static final String PRESET_ALL = "ALL PRIVILEGES";
     private static final String PRESET_CONNECT = "CONNECT";
@@ -169,12 +171,18 @@ public class PostgresUsersStep implements WizardStep {
     private final ServiceFactory serviceFactory;
 
     private JTextField newNameField;
+    private JLabel newStatus;
     private JTextField newHostField;
     private JPasswordField newPasswordField;
     private JButton globalSave;
+    private JButton resetSaved;
+    private JButton checkServer;
     private SearchMatchPanel search;
     private JCheckBox showUnsaved;
     private JCheckBox showSaved;
+    private JPanel header;
+    private JComponent[] headingComponents = new JComponent[0];
+    private JComponent filterRow;
     private WizardContext boundContext;
     private WizardContext renderedContext;
     private String renderedProfileName;
@@ -225,10 +233,11 @@ public class PostgresUsersStep implements WizardStep {
         javax.swing.JEditorPane intro = WizardTexts.responsiveInfo(
                 "Create the accounts that connect to your databases and choose what each may do.");
         intro.setMinimumSize(new Dimension(0, 0));
-        JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
+        header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
         header.setOpaque(false);
         header.add(title, "growx");
         header.add(intro, "growx");
+        headingComponents = new JComponent[] { title, intro };
         panel.add(header, BorderLayout.NORTH);
 
         JPanel body = new JPanel(new BorderLayout(0, 4));
@@ -237,25 +246,64 @@ public class PostgresUsersStep implements WizardStep {
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
         actions.setOpaque(false);
         actions.setAlignmentX(0f);
+        resetSaved = new JButton();
+        resetSaved.setName("users.resetSaved");
+        ConfigurationUtils.styleProfileIconButton(resetSaved, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+        resetSaved.setToolTipText("Reset to Saved: discard unsaved changes");
+        resetSaved.addActionListener(e -> resetToSaved());
+        resetSaved.setEnabled(false);
+        actions.add(resetSaved);
         globalSave = new JButton();
         globalSave.setName("users.saveAll");
-        ConfigurationUtils.styleProfileIconButton(globalSave, ProfileActionIcon.SAVE_PROFILE,
+        ConfigurationUtils.styleProfileIconButton(globalSave, FontAwesome.FLOPPY_O, GuiColors.getSaved(),
                 GuiConstants.getToolBarIconSize());
-        globalSave.setToolTipText("Save all unsaved account changes on the server");
+        globalSave.setToolTipText("Save all unsaved users");
         globalSave.addActionListener(e -> saveUsersInteractive());
         globalSave.setEnabled(false);
         actions.add(globalSave);
+        checkServer = new JButton();
+        checkServer.setName("users.checkServer");
+        ConfigurationUtils.styleProfileIconButton(checkServer, FontAwesome.REFRESH, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+        checkServer.setToolTipText("Refresh the selected user's direct grants from the server");
+        checkServer.addActionListener(e -> {
+            if (selectedUser != null) loadDirectPermissions(selectedUser);
+        });
+        checkServer.setEnabled(false);
+        actions.add(checkServer);
+        HelpButton actionsHelp = new HelpButton();
+        actionsHelp.setName("users.toolbar.help");
+        actionsHelp.setToolTipText("User actions information");
+        actionsHelp.addActionListener(e -> HelpDialog.show(actionsHelp, "PostgreSQL users",
+                HelpDialog.profileContent("User actions",
+                        "Reset to Saved discards unsaved account changes. Save creates or updates all unsaved "
+                                + "accounts on the server. Refresh reads the selected user's direct permissions "
+                                + "from the server.")));
+        actions.add(actionsHelp);
         search = new SearchMatchPanel("Filter by username or host.");
         search.setSearchTextListener(text -> applyFilter());
         CheckboxGroupPanel stateFilter = new CheckboxGroupPanel("Show values");
         showUnsaved = stateFilter.addCheckbox("Unsaved", GuiColors.getUnsaved(), true);
         showSaved = stateFilter.addCheckbox("Saved", GuiColors.getSaved(), true);
         stateFilter.setChangeListener(button -> applyFilter());
+        HelpButton valuesHelp = new HelpButton();
+        valuesHelp.setName("users.values.help");
+        valuesHelp.setToolTipText("Show values information");
+        valuesHelp.addActionListener(e -> HelpDialog.showValues(valuesHelp,
+                "Choose which users to show. A user is saved when it exists on the server with its current "
+                        + "settings; the search matches usernames and hosts.",
+                List.of(new HelpDialog.LegendItem(GuiColors.getUnsaved(), "Unsaved",
+                                "Not created yet or changed after the last save; marked with *."),
+                        new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
+                                "Created on the server and unchanged."))));
+        stateFilter.add(valuesHelp);
         JPanel toolbar = new JPanel();
         toolbar.setLayout(new BoxLayout(toolbar, BoxLayout.Y_AXIS));
         toolbar.setOpaque(false);
         toolbar.add(actions);
-        toolbar.add(ConfigurationUtils.compactSearchFilterRow(stateFilter, search));
+        filterRow = ConfigurationUtils.compactSearchFilterRow(stateFilter, search);
+        toolbar.add(filterRow);
         body.add(toolbar, BorderLayout.NORTH);
 
         rowsPanel.setLayout(new BoxLayout(rowsPanel, BoxLayout.Y_AXIS));
@@ -339,11 +387,34 @@ public class PostgresUsersStep implements WizardStep {
         add.add(newHostField, "w 0::, growx");
         add.add(newPasswordField, "w 0::, growx");
         add.add(generate);
-        add.add(addButton);
+        add.add(addButton, "wrap");
+        newStatus = new JLabel();
+        newStatus.setName("users.newStatus");
+        newStatus.setForeground(GuiColors.getContrastRed());
+        newStatus.setVisible(false);
+        add.add(newStatus, "span, growx");
         panel.add(add, BorderLayout.SOUTH);
     }
 
     /** Appends a visible account row (state PENDING until provisioned). */
+    /** Removes the wizard title and introduction when the step is hosted by a titled section. */
+    public void hideEmbeddedHeading() {
+        for (JComponent component : headingComponents) {
+            header.remove(component);
+        }
+        header.setVisible(false);
+        header.revalidate();
+    }
+
+    /** Applies the hosting panel's search text and state filter; the step's own filter row is hidden. */
+    public void setExternalFilter(String text, boolean showUnsavedRows, boolean showSavedRows) {
+        filterRow.setVisible(false);
+        showUnsaved.setSelected(showUnsavedRows);
+        showSaved.setSelected(showSavedRows);
+        search.getSearchField().setText(text == null ? "" : text);
+        applyFilter();
+    }
+
     private UserRow addUser(String name, String host, String password) {
         String accountName = name == null ? "" : name.trim();
         String accountHost = host == null || host.isBlank() ? "localhost" : host.trim();
@@ -382,6 +453,7 @@ public class PostgresUsersStep implements WizardStep {
         row.add(save);
         row.add(remove);
         row.add(editPassword);
+        row.add(rowHelp());
         row.setMinimumSize(new Dimension(0, 0));
         row.setAlignmentX(0f);
         row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
@@ -437,8 +509,50 @@ public class PostgresUsersStep implements WizardStep {
             globalSave.setEnabled(!loadFailed && !unsavedUsers().isEmpty()
                     && users.stream().noneMatch(row -> row.loadingGrants || row.needsReopen));
         }
+        if (resetSaved != null) {
+            resetSaved.setEnabled(!unsavedUsers().isEmpty());
+        }
+        updateCheckServer();
         fireChangeListeners();
         applyFilter();
+    }
+
+    private void updateCheckServer() {
+        if (checkServer != null) {
+            UserRow user = selectedUser;
+            checkServer.setEnabled(user != null && !loadFailed && user.existingAccount && !user.loadingGrants
+                    && user.state == RowState.CREATED && user.passwordButton.isEnabled());
+        }
+    }
+
+    /** Reverts unsaved accounts; a failed save may have changed the server, so it asks to reopen instead. */
+    private void resetToSaved() {
+        if (users.stream().anyMatch(row -> row.loadingGrants)) return;
+        if (users.stream().anyMatch(row -> row.state == RowState.FAILED)) {
+            showMessage(javax.swing.SwingUtilities.getWindowAncestor(panel),
+                    "A failed save may have changed the server. Reopen the profile and verify the account before retrying.",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        discardUnsavedUsers();
+    }
+
+    private HelpButton rowHelp() {
+        HelpButton help = new HelpButton();
+        help.setName("users.row.help");
+        help.setToolTipText("User information");
+        help.addActionListener(e -> {
+            JPanel content = HelpDialog.content();
+            content.add(HelpDialog.title("User"));
+            HelpDialog.addSubsection(content, "Account");
+            content.add(HelpDialog.paragraph("A PostgreSQL role (username) with the password set here. "
+                    + "Select a user to see and edit its database permissions."));
+            HelpDialog.addSubsection(content, "Actions");
+            content.add(HelpDialog.paragraph("Save creates or updates the account. The key changes the password. "
+                    + "Remove hides the row; a created account stays on the server."));
+            HelpDialog.show(help, "PostgreSQL users", content);
+        });
+        return help;
     }
 
     private void applyFilter() {
@@ -492,9 +606,12 @@ public class PostgresUsersStep implements WizardStep {
             }
         }
         if (error != null) {
-            JOptionPane.showMessageDialog(panel, error, "Add user", JOptionPane.WARNING_MESSAGE);
+            newStatus.setText(error);
+            newStatus.setVisible(true);
             return;
         }
+        newStatus.setText("");
+        newStatus.setVisible(false);
         UserRow added = addUser(name, newHostField.getText().trim(), new String(newPasswordField.getPassword()));
         selectUser(added);
         newNameField.setText("");
@@ -642,6 +759,7 @@ public class PostgresUsersStep implements WizardStep {
         }
         permissionsPanel.revalidate();
         permissionsPanel.repaint();
+        updateCheckServer();
     }
 
     private void addPermissionRow(UserRow user, String database) {

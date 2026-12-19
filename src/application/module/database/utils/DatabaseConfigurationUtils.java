@@ -626,7 +626,7 @@ public class DatabaseConfigurationUtils {
         // PostgreSQL defaults (pattern-based: the user-editable download patterns)
         JsonObject postgresqlSettings = new JsonObject();
         postgresqlSettings.addProperty("versionListUrl",
-                "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100");
+                application.module.database.api.PostgresWindowsReleases.RELEASE_PAGE);
         postgresqlSettings.addProperty("downloadBaseUrl",
                 "https://github.com/zonkyio/embedded-postgres-binaries/releases/download/");
         postgresqlSettings.addProperty("versionPattern", "v{version}");

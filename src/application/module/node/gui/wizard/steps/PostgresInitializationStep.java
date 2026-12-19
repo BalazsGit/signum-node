@@ -4,6 +4,7 @@ import application.module.database.profile.PostgresProfile;
 import application.module.node.gui.wizard.WizardContext;
 import application.module.node.gui.wizard.WizardStep;
 import application.module.node.gui.wizard.WizardTexts;
+import application.utils.gui.GuiColors;
 import jiconfont.icons.font_awesome.FontAwesome;
 import net.miginfocom.swing.MigLayout;
 import org.slf4j.Logger;
@@ -30,10 +31,12 @@ import java.util.function.Consumer;
 public class PostgresInitializationStep implements WizardStep {
     private static final Logger LOG = LoggerFactory.getLogger(PostgresInitializationStep.class);
     private final JPanel panel = new JPanel(new BorderLayout(0, 8));
+    private final JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
     private final JTextField port = new JTextField();
     private final JTextField admin = new JTextField();
     private final JPasswordField password = new JPasswordField();
-    private final JLabel status = new JLabel();
+    private final javax.swing.JTextArea status = new javax.swing.JTextArea();
+    private final javax.swing.JProgressBar busy = new javax.swing.JProgressBar();
     private final List<Consumer<WizardContext>> listeners = new ArrayList<>();
     private WizardContext context;
     private PostgresProfile profile;
@@ -45,7 +48,6 @@ public class PostgresInitializationStep implements WizardStep {
     public PostgresInitializationStep() {
         panel.setOpaque(false);
         panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
-        JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
         header.setOpaque(false);
         JComponent heading = WizardTexts.responsiveHeading("Initialize the database");
         heading.setMinimumSize(new Dimension(0, 0));
@@ -64,7 +66,18 @@ public class PostgresInitializationStep implements WizardStep {
         fields.add(admin, "growx");
         fields.add(new JLabel("Admin password"));
         fields.add(password, "growx");
-        fields.add(status, "span, growx");
+        status.setOpaque(false);
+        status.setEditable(false);
+        status.setFocusable(false);
+        status.setLineWrap(true);
+        status.setWrapStyleWord(true);
+        status.setBorder(null);
+        status.setMinimumSize(new Dimension(0, 0));
+        status.setFont(javax.swing.UIManager.getFont("Label.font"));
+        fields.add(status, "span, growx, wmin 0");
+        busy.setIndeterminate(true);
+        busy.setVisible(false);
+        fields.add(busy, "span, growx");
         panel.add(fields, BorderLayout.CENTER);
     }
 
@@ -72,6 +85,12 @@ public class PostgresInitializationStep implements WizardStep {
     @Override public String getTitle() { return "Initialize the database"; }
     @Override public FontAwesome getHeaderIcon() { return FontAwesome.COG; }
     @Override public JComponent getPanel() { return panel; }
+
+    /** Removes the wizard title and introduction when the step is hosted by a titled section. */
+    public void hideEmbeddedHeading() {
+        header.setVisible(false);
+        header.revalidate();
+    }
 
     @Override
     public boolean autoSkip(WizardContext context) {
@@ -95,11 +114,12 @@ public class PostgresInitializationStep implements WizardStep {
             admin.setText(profile.getAdminUsername());
             password.setText(profile.getAdminPassword());
             status.setText(profile.isStep2Completed() ? "Database initialized." : "Database not initialized.");
+            status.setForeground(GuiColors.getFaintText());
             setFieldsEnabled(!profile.isStep2Completed());
         } catch (IOException | IllegalArgumentException ex) {
             LOG.warn("Cannot load PostgreSQL profile for initialization", ex);
             loadError = "Cannot load the PostgreSQL profile: " + ex.getMessage();
-            status.setText(loadError);
+            showError(loadError);
             setFieldsEnabled(false);
         }
         fireChanged();
@@ -139,12 +159,12 @@ public class PostgresInitializationStep implements WizardStep {
         try {
             target.configureInitialization(admin.getText(), secret, Map.of(PostgresProfile.CFG_PORT, port.getText()));
         } catch (IllegalArgumentException | IllegalStateException | IOException ex) {
-            status.setText(ex.getMessage());
+            showError(ex.getMessage());
             return true;
         }
         running = true;
         setFieldsEnabled(false);
-        status.setText("Initializing database...");
+        showInfo("Initializing database...");
         fireChanged();
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws Exception {
@@ -155,13 +175,13 @@ public class PostgresInitializationStep implements WizardStep {
                 running = false;
                 try {
                     get();
-                    status.setText("Database initialized. Start this instance to continue.");
+                    showSuccess("Database initialized. Start this instance to continue.");
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    status.setText("Initialization was interrupted; inspect the data directory.");
+                    showError("Initialization was interrupted; inspect the data directory.");
                 } catch (java.util.concurrent.ExecutionException ex) {
                     LOG.error("PostgreSQL initialization failed", ex.getCause());
-                    status.setText("Initialization failed: " + ex.getCause().getMessage());
+                    showError("Initialization failed: " + ex.getCause().getMessage());
                     setFieldsEnabled(true);
                 }
                 fireChanged();
@@ -173,7 +193,7 @@ public class PostgresInitializationStep implements WizardStep {
     private void startInstance() {
         PostgresProfile target = profile;
         running = true;
-        status.setText("Starting database...");
+        showInfo("Starting database...");
         fireChanged();
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws Exception {
@@ -185,17 +205,35 @@ public class PostgresInitializationStep implements WizardStep {
                 try {
                     get();
                     started = true;
-                    status.setText("Database started.");
+                    showSuccess("Database started.");
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    status.setText("Starting the database was interrupted; check its state.");
+                    showError("Starting the database was interrupted; check its state.");
                 } catch (java.util.concurrent.ExecutionException ex) {
                     LOG.error("PostgreSQL startup failed", ex.getCause());
-                    status.setText("Could not start the database: " + ex.getCause().getMessage());
+                    showError("Could not start the database: " + ex.getCause().getMessage());
                 }
                 fireChanged();
             }
         }.execute();
+    }
+
+    private void showError(String text) {
+        status.setForeground(GuiColors.getContrastRed());
+        status.setText(text);
+        busy.setVisible(running);
+    }
+
+    private void showSuccess(String text) {
+        status.setForeground(GuiColors.getStatusConsistent());
+        status.setText(text);
+        busy.setVisible(running);
+    }
+
+    private void showInfo(String text) {
+        status.setForeground(GuiColors.getFaintText());
+        status.setText(text);
+        busy.setVisible(running);
     }
 
     @Override

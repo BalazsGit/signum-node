@@ -1,5 +1,6 @@
 package application.module.database.api;
 
+import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.database.utils.DatabaseConfigurationUtils.ProgressListener;
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -83,6 +84,24 @@ public final class PostgresWindowsReleases {
     }
 
     public static void download(Release release, Path target, ProgressListener listener) throws IOException {
+        download(release, target, listener, null);
+    }
+
+    /**
+     * Downloads a vendor archive, with cooperative cancellation.
+     * <p>
+     * When {@code token} is cancelled mid-transfer the read loop aborts with an
+     * {@link IOException}; the caller is responsible for removing the partial file.
+     * </p>
+     *
+     * @param release  the release to download (must be non-null and valid)
+     * @param target   the destination archive path (parent directory must exist)
+     * @param listener progress callback (may be null)
+     * @param token    cooperative cancellation token (may be null)
+     * @throws IOException if the request fails, the transfer is incomplete, or it is cancelled
+     */
+    public static void download(Release release, Path target, ProgressListener listener,
+            DatabaseConfigurationUtils.CancelToken token) throws IOException {
         validateRelease(release);
         HttpURLConnection connection = (HttpURLConnection) URI.create(release.archiveUrl()).toURL().openConnection();
         connection.setConnectTimeout(15000);
@@ -99,6 +118,9 @@ public final class PostgresWindowsReleases {
                 byte[] buffer = new byte[65536];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
+                    if (token != null && token.isCancelled()) {
+                        throw new IOException("PostgreSQL download cancelled");
+                    }
                     output.write(buffer, 0, count);
                     copied += count;
                     if (totalSize > 0) {

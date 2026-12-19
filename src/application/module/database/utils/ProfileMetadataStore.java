@@ -73,7 +73,7 @@ public final class ProfileMetadataStore {
     private static final Logger LOG = LoggerFactory.getLogger(ProfileMetadataStore.class);
 
     /** Pretty-printing writer for the profile metadata (the same style the profile classes use). */
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().serializeNulls().create();
 
     /** Prefix of the temporary replacement file (kept in the same directory as the target). */
     private static final String TEMP_PREFIX = ".profile-";

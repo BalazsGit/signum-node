@@ -31,10 +31,13 @@ class PostgreSQLConfigurationPanelTest {
     void vendorReleaseAppearsInVersionSelectorModel() {
         var release = new application.module.database.api.PostgresWindowsReleases.Release(
                 "17", "12", "4", "https://get.enterprisedb.com/postgresql/postgresql-17.12-4-windows-x64-binaries.zip");
-        var versions = PostgreSQLConfigurationPanel.vendorVersionModels(java.util.List.of(release));
+        var olderRevision = new application.module.database.api.PostgresWindowsReleases.Release(
+                "17", "12", "2", "https://get.enterprisedb.com/postgresql/postgresql-17.12-2-windows-x64-binaries.zip");
+        var versions = PostgreSQLConfigurationPanel.vendorVersionModels(java.util.List.of(release, olderRevision));
         assertEquals("17", versions.get(0).name);
         assertEquals("12", versions.get(0).subVersions.get(0).name);
         assertEquals("17.12.4.zip", versions.get(0).subVersions.get(0).downloads.get(0).file);
+        assertEquals("17.12.2.zip", versions.get(0).subVersions.get(0).downloads.get(1).file);
     }
 
     @Test
@@ -179,6 +182,17 @@ class PostgreSQLConfigurationPanelTest {
                 assertTrue(password.isEnabled());
                 assertEquals(port.getParent(), admin.getParent());
                 assertEquals(port.getParent(), password.getParent());
+                javax.swing.JButton reset = findNamedButton(panel, "initialization.resetSaved");
+                assertNotNull(reset);
+                assertFalse(reset.isEnabled());
+                assertEquals(GuiColors.getSaved(), password.getForeground());
+                password.setText("pending");
+                assertEquals(GuiColors.getUnsaved(), password.getForeground());
+                assertTrue(reset.isEnabled());
+                reset.doClick();
+                assertEquals(GuiColors.getSaved(), password.getForeground());
+                assertEquals("", new String(password.getPassword()));
+                assertFalse(reset.isEnabled());
                 admin.setText("custom_admin");
                 password.setText("");
                 org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
@@ -200,6 +214,44 @@ class PostgreSQLConfigurationPanelTest {
                 assertFalse(Files.exists(root.resolve("data")));
             } catch (java.io.IOException ex) {
                 throw new AssertionError(ex);
+            }
+        });
+    }
+
+    @Test
+    void engineControlsReflectInstallationState(@TempDir Path databaseDir) throws Exception {
+        Path root = Files.createDirectories(databaseDir.resolve("PostgreSQL").resolve("fixture"));
+        Path metadata = root.resolve("profile.json");
+        Files.writeString(metadata, "{\"step1Completed\":true,\"installedVersion\":\"17.6.4\"}");
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS);
+                    MockedStatic<application.module.database.utils.DatabaseReleaseConfig> releases =
+                            mockStatic(application.module.database.utils.DatabaseReleaseConfig.class)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                releases.when(() -> application.module.database.utils.DatabaseReleaseConfig.load(
+                        DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL))
+                        .thenReturn(new application.module.database.utils.DatabaseReleaseConfig(
+                                "invalid-url", "", null, null, java.util.List.of(), java.util.List.of(),
+                                "", "", "", "", ""));
+                IconFontSwing.register(FontAwesome.getIconFont());
+                PostgreSQLConfigurationPanel panel = PostgreSQLConfigurationPanel.forProfile("fixture");
+                assertTrue(hasVisibleLabel(panel, "Installed PostgreSQL version: 17.6.4"));
+                assertFalse(findComponent(panel, javax.swing.JButton.class, "Download & Install").isVisible());
+                assertTrue(findComponent(panel, javax.swing.JButton.class, "Remove & Uninstall").isVisible());
+                assertFalse(hasVisibleLabel(panel, "Version:"));
+                assertTrue(hasVisibleLabel(panel, "Profile Directory: " + root.toAbsolutePath()));
+                try {
+                    Files.writeString(metadata, "{}");
+                } catch (java.io.IOException ex) {
+                    throw new AssertionError(ex);
+                }
+                panel.bindProfile(PostgreSQLConfigurationPanel.readProfile("fixture"));
+                assertTrue(findComponent(panel, javax.swing.JButton.class, "Download & Install").isVisible());
+                assertFalse(findComponent(panel, javax.swing.JButton.class, "Remove & Uninstall").isVisible());
+                assertTrue(hasVisibleLabel(panel, "Version:"));
             }
         });
     }
@@ -335,6 +387,33 @@ class PostgreSQLConfigurationPanelTest {
     }
 
     @Test
+    void initializedProfileEmbedsTheWizardDatabaseAndUserSteps(@TempDir Path databaseDir) throws Exception {
+        Path root = databaseDir.resolve("PostgreSQL").resolve("embedded");
+        Files.createDirectories(root);
+        Files.writeString(root.resolve("profile.json"),
+                "{\"installedVersion\":\"17.0.0\",\"step2Completed\":true}");
+        SwingUtilities.invokeAndWait(() -> {
+            try (MockedStatic<application.utils.io.PathUtils> paths =
+                    mockStatic(application.utils.io.PathUtils.class, CALLS_REAL_METHODS)) {
+                paths.when(() -> application.utils.io.PathUtils.resolvePath(
+                        application.module.database.utils.DatabaseConfigurationUtils.DATABASE_BASE_DIR))
+                        .thenReturn(databaseDir);
+                IconFontSwing.register(FontAwesome.getIconFont());
+                PostgreSQLConfigurationPanel panel = PostgreSQLConfigurationPanel.forProfile("embedded");
+                assertNotNull(findNamedButton(panel, "databases.saveAll"));
+                assertNotNull(findNamedButton(panel, "users.saveAll"));
+                assertNotNull(findNamedButton(panel, "databases.resetSaved"));
+                assertNotNull(findNamedButton(panel, "users.resetSaved"));
+                assertNotNull(findNamedButton(panel, "users.checkServer"));
+                assertNotNull(findNamedButton(panel, "databases.adminToggle"));
+                assertFalse(hasVisibleLabel(panel, "Run Setup (Apply SQL)"));
+                assertFalse(hasVisibleLabel(panel, "Users and permissions"));
+                assertFalse(panel.hasUnsavedChanges());
+            }
+        });
+    }
+
+    @Test
     void profileSearchAndValueFiltersKeepTheOriginalEditor(@TempDir Path databaseDir) throws Exception {
         Path root = databaseDir.resolve("PostgreSQL").resolve("fixture");
         Files.createDirectories(root);
@@ -352,7 +431,10 @@ class PostgreSQLConfigurationPanelTest {
                 application.utils.gui.SearchMatchPanel search =
                         findComponent(panel, application.utils.gui.SearchMatchPanel.class, null);
                 search.getSearchField().setText("port");
+                assertTrue(search.getMatchIndicatorText().matches("1/\\d+"));
+                assertTrue(search.getMatchIndicatorLabel().isVisible());
                 search.getSearchField().setText("");
+                assertFalse(search.getMatchIndicatorLabel().isVisible());
                 assertEquals(originalParent, port.getParent());
                 javax.swing.JCheckBox unsaved = findComponent(panel, javax.swing.JCheckBox.class, "Unsaved");
                 port.setText("5544");
@@ -375,6 +457,21 @@ class PostgreSQLConfigurationPanelTest {
                 T found = findComponent(child, type, text);
                 if (found != null) {
                     return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static javax.swing.JButton findNamedButton(Component component, String name) {
+        if (component instanceof javax.swing.JButton button && name.equals(button.getName())) {
+            return button;
+        }
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                javax.swing.JButton button = findNamedButton(child, name);
+                if (button != null) {
+                    return button;
                 }
             }
         }
@@ -508,22 +605,51 @@ class PostgreSQLConfigurationPanelTest {
     }
 
     @Test
-    void versionListingUrlFallsBackToTheGithubDefaultWhenBlank() {
+    void versionListingUrlFallsBackToTheVendorWhenBlank() {
         application.module.database.utils.DatabaseReleaseConfig config = new application.module.database.utils.DatabaseReleaseConfig(
                 "", "", null, null,
                 java.util.List.of(), java.util.List.of(), "", "", "", "", "");
         String endpoint = PostgreSQLConfigurationPanel.resolveVersionListingUrl(config);
         assertNotNull(endpoint, "the endpoint must never be null");
-        assertTrue(endpoint.startsWith("https://api.github.com/repos/zonkyio/embedded-postgres-binaries"),
-                "a blank configuration must fall back to the built-in GitHub releases API, was: " + endpoint);
+        assertEquals(application.module.database.api.PostgresWindowsReleases.RELEASE_PAGE, endpoint);
     }
 
     @Test
     void versionListingUrlFallsBackWhenConfigIsNull() {
         assertEquals(
-                "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100",
+                application.module.database.api.PostgresWindowsReleases.RELEASE_PAGE,
                 PostgreSQLConfigurationPanel.resolveVersionListingUrl(null),
                 "a null configuration must fall back to the built-in default");
+    }
+
+    @Test
+    void historicalDefaultEndpointsUseTheVendorWithoutReplacingCustomEndpoints() {
+        for (String endpoint : java.util.List.of(
+                "https://example.com/api/postgresql/versions.json",
+                "https://api.github.com/repos/zonkyio/embedded-postgres-binaries/releases?per_page=100")) {
+            var config = new application.module.database.utils.DatabaseReleaseConfig(endpoint, "", null, null,
+                    java.util.List.of(), java.util.List.of(), "", "", "", "", "");
+            assertEquals(application.module.database.api.PostgresWindowsReleases.RELEASE_PAGE,
+                    PostgreSQLConfigurationPanel.resolveVersionListingUrl(config));
+        }
+    }
+
+    @Test
+    void legacySettingsFileSelectsVendorWithoutChangingSettings() throws Exception {
+        var settings = com.google.gson.JsonParser.parseString(
+                "{\"postgresql\":{\"versionListUrl\":\"https://example.com/api/postgresql/versions.json\"}}")
+                .getAsJsonObject();
+        var original = settings.deepCopy();
+        try (MockedStatic<application.module.database.utils.DatabaseConfigurationUtils> database =
+                mockStatic(application.module.database.utils.DatabaseConfigurationUtils.class)) {
+            database.when(application.module.database.utils.DatabaseConfigurationUtils::loadGlobalSettings)
+                    .thenReturn(settings);
+            var config = application.module.database.utils.DatabaseReleaseConfig.load(
+                    DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL);
+            assertEquals(application.module.database.api.PostgresWindowsReleases.RELEASE_PAGE,
+                    PostgreSQLConfigurationPanel.resolveVersionListingUrl(config));
+            assertEquals(original, settings);
+        }
     }
 
     @Test

@@ -109,6 +109,20 @@ class ProfileMetadataStoreTest {
     }
 
     @Test
+    void updatePreservesNullValuesInCommittedMetadata(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("profile.json");
+        Files.writeString(file, "{\"unrelated\":null,\"nested\":{\"value\":null}}");
+        JsonObject committed = ProfileMetadataStore.update(file, current -> {
+            current.add("installedVersion", com.google.gson.JsonNull.INSTANCE);
+            return current;
+        });
+        assertEquals(committed, ProfileMetadataStore.read(file));
+        assertTrue(committed.get("unrelated").isJsonNull());
+        assertTrue(committed.getAsJsonObject("nested").get("value").isJsonNull());
+        assertTrue(committed.get("installedVersion").isJsonNull());
+    }
+
+    @Test
     @DisplayName("update creates the file when it does not exist yet")
     void updateCreatesMissingFile(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("profile.json");

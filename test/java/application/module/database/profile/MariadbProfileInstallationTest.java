@@ -25,6 +25,38 @@ import static org.mockito.Mockito.mockStatic;
 
 class MariadbProfileInstallationTest {
     @Test
+    void uninstallAndReinstallWithSameProfileKeepsMetadataBaselineConsistent(@TempDir Path databaseDir)
+            throws IOException {
+        try (MockedStatic<PathUtils> paths = mockStatic(PathUtils.class, CALLS_REAL_METHODS)) {
+            paths.when(() -> PathUtils.resolvePath(DatabaseConfigurationUtils.DATABASE_BASE_DIR)).thenReturn(databaseDir);
+            MariadbProfile profile = new MariadbProfile("reinstall");
+            Path archive = databaseDir.resolve("MariaDB").resolve("reinstall").resolve("mariadb.zip");
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+                    zip.putNextEntry(new ZipEntry("mariadb/bin/test"));
+                    zip.write(1);
+                    zip.closeEntry();
+                }
+                profile.install("https://example.invalid/mariadb.zip", "11.4", "x64", null);
+                assertTrue(profile.isInstalled());
+                if (attempt == 0) {
+                    profile.addCreatedDatabase("old_db", "old_user", "ALL");
+                    profile.addCreatedUser("old_user", "password", "localhost", java.util.List.of());
+                    profile.setConfigFilePath("old-config");
+                    profile.saveToProfileJson(Map.of("createdDatabases", profile.getCreatedDatabases(),
+                            "configFilePath", "old-config"));
+                    profile.uninstall();
+                    assertFalse(profile.isInstalled());
+                    assertTrue(profile.getCreatedDatabases().isEmpty());
+                    assertTrue(profile.getCreatedUsers().isEmpty());
+                    assertNull(profile.getConfigFilePath());
+                }
+            }
+            assertTrue(new MariadbProfile("reinstall").isInstalled());
+        }
+    }
+
+    @Test
     void newProfileIsPublishedOnlyAfterSuccessfulInstallation(@TempDir Path databaseDir) throws IOException {
         Path archive = databaseDir.resolve("source.zip");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(archive))) {
