@@ -13,6 +13,8 @@ import application.utils.gui.HelpButton;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.IconFontCache;
 import application.utils.gui.RowTablePanel;
+import application.utils.gui.SearchMatchLabel;
+import application.utils.gui.SearchMatchNavigator;
 import application.utils.gui.SearchMatchPanel;
 import jiconfont.icons.font_awesome.FontAwesome;
 import net.miginfocom.swing.MigLayout;
@@ -95,9 +97,11 @@ public class PostgresInitializationStep implements WizardStep {
     private static final int STATUS_ICON_GAP_PX = 4;
     /** The minimum width of a value-suggestion dropdown (px, the MariaDB value-combo width). */
     private static final int VALUE_COMBO_MIN_WIDTH_PX = 80;
-    /** The row table's top headroom (px): the first row's hover band needs the same margin
-     *  above its content as the rows below it (the 2 px row gap plus half a separator). */
-    private static final int ROW_TABLE_TOP_INSET_PX = 4;
+    /** The step's left/right content inset (px): the visible margin around the
+     *  filter row, the rows and the status line (the configuration-panel style). */
+    private static final int STEP_SIDE_INSET_PX = 16;
+    /** The step's top/bottom border (px). */
+    private static final int STEP_BORDER_PX = 4;
 
     private final PostgresInitializationFeatures features;
     private final JPanel panel = new JPanel(new BorderLayout(0, 8)) {
@@ -112,7 +116,22 @@ public class PostgresInitializationStep implements WizardStep {
         }
     };
     private final JPanel header = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
-    private final JPanel content = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 6", "[grow]", ""));
+    private final JPanel content = new JPanel(new MigLayout("fillx, wrap, insets 0, gap 6 6", "[grow]", "")) {
+        @Override
+        public Dimension getMinimumSize() {
+            // MigLayout does not fold spanning children's minimum width into the
+            // container's minimum; anchor it to the widest visible child so the
+            // wizard's horizontal scrollbar can reach the right edge of every row.
+            Dimension size = super.getMinimumSize();
+            for (Component child : getComponents()) {
+                if (child.isVisible()) {
+                    Dimension min = child.getMinimumSize();
+                    size.width = Math.max(size.width, min.width);
+                }
+            }
+            return size;
+        }
+    };
     /** The shared row table (MariaDB-style): grid lines, hover and one uniform column set for every row. */
     private RowTablePanel rowTable;
     private final List<PropertyRow> rows = new ArrayList<>();
@@ -127,6 +146,9 @@ public class PostgresInitializationStep implements WizardStep {
     private JCheckBox showUnsaved;
     private JCheckBox showSaved;
     private JTextField search;
+    private SearchMatchPanel searchPanel;
+    private final SearchMatchNavigator searchNavigator = new SearchMatchNavigator();
+    private final List<SearchMatch> searchMatches = new ArrayList<>();
     private FilteredComboBoxModel<String> addNameModel;
     private JComboBox<String> addNameCombo;
     private JTextField addValueField;
@@ -153,7 +175,8 @@ public class PostgresInitializationStep implements WizardStep {
     public PostgresInitializationStep(PostgresInitializationFeatures features) {
         this.features = Objects.requireNonNull(features, "features");
         panel.setOpaque(false);
-        panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
+        panel.setBorder(BorderFactory.createEmptyBorder(STEP_BORDER_PX, STEP_SIDE_INSET_PX,
+                STEP_BORDER_PX, STEP_SIDE_INSET_PX));
         buildHeader();
         buildContent();
     }
@@ -181,9 +204,11 @@ public class PostgresInitializationStep implements WizardStep {
         }
         // The shared row table (the MariaDB "initialization.properties" pattern): a
         // single uniform column set for every row, grid lines and a hover band.
-        // The top inset is the first row's hover-band margin (see ROW_TABLE_TOP_INSET_PX).
-        rowTable = new RowTablePanel(new MigLayout("fillx, insets " + ROW_TABLE_TOP_INSET_PX + " 0 0 0, gap 5, hidemode 3",
-                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""), 0, RowTablePanel.RowSeparator.class);
+        // The layout and horizontal inset are the shared, single-place values the
+        // Node configuration panel uses, so the band length and row margins match.
+        rowTable = new RowTablePanel(new MigLayout(ConfigurationUtils.ROW_TABLE_PANEL_LAYOUT,
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS, ""),
+                ConfigurationUtils.ROW_TABLE_HORIZONTAL_INSET_PX, RowTablePanel.RowSeparator.class);
         rowTable.setName("initialization.properties");
         rowTable.setOpaque(false);
         rowTable.trackAncestorViewport();
@@ -271,17 +296,21 @@ public class PostgresInitializationStep implements WizardStep {
                                     "The value matches the saved value loaded from the profile."))));
             statuses.add(valuesHelp);
         }
-        SearchMatchPanel searchPanel = null;
         if (features.search()) {
             searchPanel = new SearchMatchPanel("Filter PostgreSQL parameter names; values are not searched.");
-            searchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40,grow,fill][][][]", ""));
             search = searchPanel.getSearchField();
             search.setName("initialization.search");
-            search.setMinimumSize(new Dimension(40, search.getMinimumSize().height));
+            // The search box keeps the configuration panel's FIXED width (the
+            // shared 16-column field): it must not stretch to the row width and
+            // it must not be compressed below it — below the row's minimum the
+            // wizard shows a horizontal scrollbar instead of clipping controls.
+            searchPanel.setMinimumSize(searchPanel.getPreferredSize());
             searchPanel.setSearchTextListener(ignored -> applyFilters());
+            searchPanel.setSearchNavigationListener(this::navigateSearch);
+            searchPanel.setEnterListener(() -> navigateSearch(true));
         }
         if (statuses != null && searchPanel != null) {
-            return ConfigurationUtils.stretchingSearchFilterRow(statuses, searchPanel);
+            return ConfigurationUtils.compactSearchFilterRow(statuses, searchPanel);
         }
         return statuses != null ? statuses : searchPanel;
     }
@@ -299,7 +328,7 @@ public class PostgresInitializationStep implements WizardStep {
      * @return the created row
      */
     private PropertyRow createRow(String key, String labelText, boolean password, boolean removable) {
-        JLabel label = new JLabel(labelText);
+        SearchMatchLabel label = new SearchMatchLabel(labelText);
         JComponent input = password ? new JPasswordField() : new JTextField();
         input.setName("initialization." + key);
         ConfigurationUtils.styleInputComponent(input);
@@ -624,14 +653,23 @@ public class PostgresInitializationStep implements WizardStep {
 
         @Override
         public Dimension minimumLayoutSize(Container parent) {
-            // The text can wrap down to any width — only the inline icon has
-            // a real minimum, so it must not inflate the step's minimum width.
+            // The status line is one sentence of information — it must never be
+            // clipped: the row's minimum is the text's full natural width (plus
+            // the inline icon), so below it the wizard offers a horizontal
+            // scrollbar instead of cutting the message off.
+            Component text = firstVisible(parent);
+            if (text == null) {
+                return new Dimension(0, 0);
+            }
+            Dimension textSize = text.getPreferredSize();
+            Dimension size = new Dimension(textSize.width, textSize.height);
             Component icon = nextVisible(parent);
             if (icon != null) {
                 Dimension iconSize = icon.getPreferredSize();
-                return new Dimension(STATUS_ICON_GAP_PX + iconSize.width, iconSize.height);
+                size.width += STATUS_ICON_GAP_PX + iconSize.width;
+                size.height = Math.max(size.height, iconSize.height);
             }
-            return new Dimension(0, 0);
+            return size;
         }
 
         @Override
@@ -1115,14 +1153,72 @@ public class PostgresInitializationStep implements WizardStep {
             return;
         }
         String query = search == null ? "" : search.getText().trim().toLowerCase(Locale.ROOT);
+        searchMatches.clear();
         for (PropertyRow row : rows) {
+            row.label.clearHighlightBands();
             boolean nameMatch = row.labelText.toLowerCase(Locale.ROOT).contains(query);
             boolean stateMatch = showUnsaved == null
                     || (isUnsaved(row.key) ? showUnsaved.isSelected() : showSaved.isSelected());
-            row.setVisible(nameMatch && stateMatch);
+            boolean visible = nameMatch && stateMatch;
+            row.setVisible(visible);
+            if (visible && !query.isEmpty()) {
+                collectMatches(row, query);
+            }
         }
+        searchNavigator.setMatchCount(searchMatches.size());
+        paintSearchMatches();
         rowTable.revalidate();
         rowTable.repaint();
+    }
+
+    private void collectMatches(PropertyRow row, String query) {
+        String text = row.labelText;
+        for (int offset = 0; offset <= text.length() - query.length(); ) {
+            if (text.regionMatches(true, offset, query, 0, query.length())) {
+                searchMatches.add(new SearchMatch(row, offset, query.length()));
+                offset += query.length();
+            } else {
+                offset++;
+            }
+        }
+    }
+
+    private void navigateSearch(boolean next) {
+        searchNavigator.navigate(next);
+        paintSearchMatches();
+        showActiveSearchMatch();
+    }
+
+    private void paintSearchMatches() {
+        Map<PropertyRow, List<SearchMatchLabel.HighlightBand>> bandsByRow = new LinkedHashMap<>();
+        for (int i = 0; i < searchMatches.size(); i++) {
+            SearchMatch match = searchMatches.get(i);
+            Color color = i == searchNavigator.activeIndex()
+                    ? GuiColors.getSearchActiveMatch() : GuiColors.getSearchMatch();
+            bandsByRow.computeIfAbsent(match.row(), ignored -> new ArrayList<>())
+                    .add(new SearchMatchLabel.HighlightBand(match.start(), match.length(), color));
+        }
+        for (PropertyRow row : rows) {
+            List<SearchMatchLabel.HighlightBand> bands = bandsByRow.get(row);
+            if (bands != null) {
+                row.label.setHighlightBands(bands);
+            } else {
+                row.label.clearHighlightBands();
+            }
+        }
+        if (searchPanel != null) {
+            searchPanel.setMatchIndicatorText(searchNavigator.indicator());
+            searchPanel.setChevronsVisible(searchNavigator.hasMatches());
+            searchPanel.setMinimumSize(searchPanel.getPreferredSize());
+        }
+    }
+
+    private void showActiveSearchMatch() {
+        if (!searchNavigator.hasMatches()) {
+            return;
+        }
+        PropertyRow row = searchMatches.get(searchNavigator.activeIndex()).row();
+        row.label.scrollRectToVisible(new java.awt.Rectangle(0, 0, row.label.getWidth(), row.label.getHeight()));
     }
 
     private List<String> availableCandidates() {
@@ -1360,11 +1456,14 @@ public class PostgresInitializationStep implements WizardStep {
         }
     }
 
+    private record SearchMatch(PropertyRow row, int start, int length) {
+    }
+
     /** One editor row: the label, the value input and its optional trailing controls. */
     private static final class PropertyRow {
         final String key;
         final String labelText;
-        final JLabel label;
+        final SearchMatchLabel label;
         /** The value field (the single source of truth: {@code JTextField} / {@code JPasswordField}). */
         final JComponent input;
         /** The optional suggestion dropdown wrapping the field (null for the password row). */
@@ -1375,7 +1474,7 @@ public class PostgresInitializationStep implements WizardStep {
         final RowTablePanel.RowSeparator separator;
         final boolean removable;
 
-        PropertyRow(String key, String labelText, JLabel label, JComponent input, JComboBox<String> valueCombo,
+        PropertyRow(String key, String labelText, SearchMatchLabel label, JComponent input, JComboBox<String> valueCombo,
                 JButton remove, JPanel actionPanel, HelpButton help, RowTablePanel.RowSeparator separator,
                 boolean removable) {
             this.key = key;

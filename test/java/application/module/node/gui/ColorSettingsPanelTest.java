@@ -120,7 +120,9 @@ class ColorSettingsPanelTest {
         int separatorY = (bottom + nextTop) / 2;
         int firstY = first.getY() + first.getHeight() / 2;
         int secondY = second.getY() + second.getHeight() / 2;
-        int right = rows.getWidth() - 11;
+        // Sample the row's "empty area" INSIDE the band's 4 px uniform inset (the band
+        // is no longer edge-to-edge), so the hover assertion hits the band, not the margin.
+        int right = rows.getWidth() - 20;
         Color gridColor = UIManager.getColor("Table.gridColor");
         int expectedGrid = (gridColor != null ? gridColor : GuiColors.getSeparator()).getRGB();
         BufferedImage normal = paintRows(rows);

@@ -314,12 +314,14 @@ public class SQLiteConfigurationPanel extends JPanel implements DatabaseEnginePa
 
         settingsContentPanel = new RowTablePanel(new MigLayout(
                 ConfigurationUtils.PROPERTY_PANEL_LAYOUT,
-                ConfigurationUtils.PROPERTY_PANEL_COLUMNS), 10, RowTablePanel.RowSeparator.class);
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS),
+                ConfigurationUtils.ROW_TABLE_HORIZONTAL_INSET_PX, RowTablePanel.RowSeparator.class);
         JScrollPane settingsScroll = createSettingsScrollPane(settingsContentPanel);
         contentContainer.add(settingsScroll, "SETTINGS");
 
         searchResultsPanel = new RowTablePanel(new MigLayout("fillx, insets 10, gap 5",
-                ConfigurationUtils.PROPERTY_PANEL_COLUMNS), 10, RowTablePanel.RowSeparator.class);
+                ConfigurationUtils.PROPERTY_PANEL_COLUMNS),
+                ConfigurationUtils.ROW_TABLE_HORIZONTAL_INSET_PX, RowTablePanel.RowSeparator.class);
         JScrollPane searchScroll = createSettingsScrollPane(searchResultsPanel);
         contentContainer.add(searchScroll, "SEARCH");
 

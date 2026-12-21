@@ -51,6 +51,52 @@ import static org.mockito.Mockito.*;
 
 class MariaDBInitializationPanelTest {
     @Test
+    void initializationSearchHighlightsMatchesAndNavigatesBetweenThem() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IconFontSwing.register(FontAwesome.getIconFont());
+            MariadbProfile profile = MariadbProfile.forInstallation("search-highlight-" + UUID.randomUUID());
+            MariaDBLegacyProfilePanel panel = MariaDBLegacyProfilePanel.initializeContentForProfile(profile);
+            JTextField search = named(panel, "initialization.search", JTextField.class);
+            SearchMatchPanel searchPanel = (SearchMatchPanel) search.getParent();
+            // "datadir" and "pid_file" both contain "d" — guaranteed multi-match in default rows.
+            search.setText("d");
+            String indicator = searchPanel.getMatchIndicatorText();
+            assertTrue(indicator.matches("1/\\d+"), "expected 1/N indicator, got '" + indicator + "'");
+            int total = Integer.parseInt(indicator.substring(2));
+            assertTrue(total >= 2, "expected at least 2 matches for 'd', got " + total);
+            assertTrue(searchPanel.getNextMatchButton().isVisible());
+            assertTrue(searchPanel.getPreviousMatchButton().isVisible());
+
+            long activeBands = panel.getAllPropertyRows().stream()
+                    .map(row -> row.label)
+                    .filter(application.utils.gui.SearchMatchLabel.class::isInstance)
+                    .map(application.utils.gui.SearchMatchLabel.class::cast)
+                    .flatMap(label -> label.getHighlightBands().stream())
+                    .filter(band -> GuiColors.getSearchActiveMatch().equals(band.color()))
+                    .count();
+            assertEquals(1, activeBands, "exactly one match must carry the active highlight color");
+
+            searchPanel.getNextMatchButton().doClick();
+            assertEquals("2/" + total, searchPanel.getMatchIndicatorText());
+            searchPanel.getPreviousMatchButton().doClick();
+            assertEquals("1/" + total, searchPanel.getMatchIndicatorText());
+            searchPanel.getPreviousMatchButton().doClick();
+            assertEquals(total + "/" + total, searchPanel.getMatchIndicatorText());
+
+            search.setText("");
+            assertEquals("", searchPanel.getMatchIndicatorText());
+            assertFalse(searchPanel.getNextMatchButton().isVisible());
+            long remainingBands = panel.getAllPropertyRows().stream()
+                    .map(row -> row.label)
+                    .filter(application.utils.gui.SearchMatchLabel.class::isInstance)
+                    .map(application.utils.gui.SearchMatchLabel.class::cast)
+                    .mapToLong(label -> label.getHighlightBands().size())
+                    .sum();
+            assertEquals(0, remainingBands, "clearing search must clear all highlight bands");
+        });
+    }
+
+    @Test
     void initializationHoverFollowsThePropertyRowIncludingAfterFiltering(@TempDir Path root) throws Exception {
         JDialog[] dialog = new JDialog[1];
         try {
@@ -484,9 +530,16 @@ class MariaDBInitializationPanelTest {
                     JTextField search = named(panel, "initialization.search", JTextField.class);
                     assertInstanceOf(SearchMatchPanel.class, search.getParent());
                     SearchMatchPanel searchPanel = (SearchMatchPanel) search.getParent();
+                    // The search field keeps its fixed shared 16-column width:
+                    // the panel is not compressed below it (a narrow wizard
+                    // offers a horizontal scrollbar instead of squashing it).
+                    int fixedWidth = search.getPreferredSize().width;
                     searchPanel.setSize(150, searchPanel.getPreferredSize().height);
                     searchPanel.doLayout();
-                    assertTrue(search.getWidth() > 0 && search.getX() + search.getWidth() <= 150);
+                    assertEquals(fixedWidth, search.getWidth(),
+                            "the search field must keep its fixed width, was " + search.getWidth());
+                    assertTrue(searchPanel.getMinimumSize().width >= fixedWidth,
+                            "the search box must not compress below the field's fixed width");
                     search.setText("3306");
                     assertFalse(visible(panel, "port"), "search matches names, not values");
                     search.setText("");

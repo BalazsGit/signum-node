@@ -297,27 +297,25 @@ public final class WizardTexts {
 
         @Override
         public Dimension getPreferredSize() {
-            try {
-                Document doc = getDocument();
-                String text = doc.getText(doc.getStartPosition().getOffset(), doc.getLength());
-                java.awt.FontMetrics fm = getFontMetrics(getFont());
-                List<String> lines = reflowedLines(text);
-                int natural = 0;
-                for (String line : lines) {
-                    natural = Math.max(natural, fm.stringWidth(line));
-                }
-                int width = Math.max(1, Math.min(capWidth, natural));
-                int lineCount = 0;
-                for (String line : lines) {
-                    lineCount += wrappedLineCount(line, fm, width);
-                }
-                if (lineCount == 0) {
-                    lineCount = 1;
-                }
-                return new Dimension(width, lineCount * fm.getHeight());
-            } catch (Exception e) {
+            if (getUI() == null) {
                 return super.getPreferredSize();
             }
+            java.awt.Insets insets = getInsets();
+            int horizontalInsets = insets.left + insets.right;
+            int verticalInsets = insets.top + insets.bottom;
+            javax.swing.text.View view = getUI().getRootView(this);
+            if (view == null) {
+                return super.getPreferredSize();
+            }
+            // Measure with the actual HTML view (not getFontMetrics(getFont()))
+            // so the assigned width matches what HTMLEditorKit renders and the
+            // last word never wraps onto a clipped second line.
+            view.setSize(Float.MAX_VALUE, Float.MAX_VALUE);
+            int natural = (int) Math.ceil(view.getPreferredSpan(javax.swing.text.View.X_AXIS)) + 1;
+            int width = Math.max(1, Math.min(capWidth, natural + horizontalInsets));
+            view.setSize(Math.max(1, width - horizontalInsets), Integer.MAX_VALUE);
+            int height = (int) Math.ceil(view.getPreferredSpan(javax.swing.text.View.Y_AXIS));
+            return new Dimension(width, Math.max(1, height + verticalInsets));
         }
     }
 }

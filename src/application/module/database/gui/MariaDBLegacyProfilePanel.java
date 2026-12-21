@@ -32,6 +32,8 @@ import application.utils.gui.HelpDialog;
 import application.utils.gui.NewProfileNameDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.gui.RowTablePanel;
+import application.utils.gui.SearchMatchLabel;
+import application.utils.gui.SearchMatchNavigator;
 import application.utils.gui.SearchMatchPanel;
 import application.utils.io.PathUtils;
 import jiconfont.icons.font_awesome.FontAwesome;
@@ -182,6 +184,11 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private final Map<String, String> initializationInitial = new LinkedHashMap<>();
     private JTextField initializationSearch;
     private SearchMatchPanel initializationSearchPanel;
+    private final SearchMatchNavigator initializationSearchNavigator = new SearchMatchNavigator();
+    private final List<InitializationSearchMatch> initializationSearchMatches = new ArrayList<>();
+
+    private record InitializationSearchMatch(PropertyRow row, int start, int length) {
+    }
     private JCheckBox initializationShowUnsaved;
     private JCheckBox initializationShowSaved;
     private CheckboxGroupPanel initializationStateFilter;
@@ -883,6 +890,27 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                 return mode == Mode.INITIALIZE_ONLY
                         ? new Dimension(super.getMinimumSize().width, size.height) : size;
             }
+
+            // MigLayout does not fold a spanning child's minimum into the
+            // container's minimum, so a long (unbreakable) row could still
+            // overflow the wizard's minimum width and be clipped. Anchor the
+            // minimum to the widest child's minimum for the embedded (wizard)
+            // surface so the dialog surfaces a horizontal scrollbar instead.
+            @Override
+            public Dimension getMinimumSize() {
+                Dimension size = super.getMinimumSize();
+                if (mode != Mode.INITIALIZE_ONLY) {
+                    return size;
+                }
+                for (Component child : getComponents()) {
+                    if (child.isVisible()) {
+                        Dimension min = child.getMinimumSize();
+                        size.width = Math.max(size.width, min.width);
+                        size.height = Math.max(size.height, min.height);
+                    }
+                }
+                return size;
+            }
         };
 
         // The installer and initializer share status and button state; the
@@ -894,12 +922,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         populateStep1Content(step1ContentPanel);
 
         MigLayout step2Layout = new MigLayout(
-                // The 4 px top inset leaves the first row's hover band its margin
-                // (the same headroom the PostgreSQL initialization step uses).
-                mode == Mode.INITIALIZE_ONLY ? "fillx, insets 4 0 0 0, gap 5, hidemode 3" : "fillx, insets 0 25 0 0, gap 5",
+                // The INITIALIZE_ONLY row table shares the Node panel's exact layout
+                // and horizontal inset (the single-place values in ConfigurationUtils),
+                // so its band length and row margins match the configuration panel.
+                mode == Mode.INITIALIZE_ONLY ? ConfigurationUtils.ROW_TABLE_PANEL_LAYOUT : "fillx, insets 0 25 0 0, gap 5",
                 ConfigurationUtils.PROPERTY_PANEL_COLUMNS, "");
         if (mode == Mode.INITIALIZE_ONLY) {
-            RowTablePanel table = new RowTablePanel(step2Layout, 0, RowTablePanel.RowSeparator.class);
+            RowTablePanel table = new RowTablePanel(step2Layout, ConfigurationUtils.ROW_TABLE_HORIZONTAL_INSET_PX, RowTablePanel.RowSeparator.class);
             table.setName("initialization.properties");
             table.trackAncestorViewport();
             this.step2ContentPanel = table;
@@ -948,15 +977,33 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         contentCardLayout = new CardLayout();
         contentContainer = new JPanel(contentCardLayout);
 
-        JScrollPane scrollPane = new application.module.node.gui.wizard.WizardScrollPane(dbSettingsPanel,
-                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        // The embedded (wizard) surface anchors the pane's minimum to the
+        // content's minimum: a plain JScrollPane reports a near-zero minimum,
+        // so a narrowed wizard would squeeze the pane below its content and
+        // clip the right edge with no scrollbar to recover it. The anchor
+        // makes the parent surface a horizontal scrollbar instead (the FULL
+        // editor keeps the plain minimum).
+        JScrollPane scrollPane = (mode == Mode.INITIALIZE_ONLY)
+                ? new JScrollPane(dbSettingsPanel,
+                        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER) {
+                    @Override
+                    public Dimension getMinimumSize() {
+                        Dimension size = super.getMinimumSize();
+                        JViewport viewport = getViewport();
+                        Component view = (viewport == null) ? null : viewport.getView();
+                        if (view != null) {
+                            size.width = Math.max(size.width, view.getMinimumSize().width);
+                            size.height = Math.max(size.height, view.getMinimumSize().height);
+                        }
+                        return size;
+                    }
+                }
+                : new application.module.node.gui.wizard.WizardScrollPane(dbSettingsPanel,
+                        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scrollPane.getVerticalScrollBar().setUnitIncrement(16);
         scrollPane.setBorder(BorderFactory.createEmptyBorder());
         scrollPane.setOpaque(false);
         scrollPane.getViewport().setOpaque(false);
-        if (mode == Mode.INITIALIZE_ONLY) {
-            scrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        }
 
         contentContainer.add(scrollPane, "SETTINGS");
 
@@ -1295,11 +1342,16 @@ public class MariaDBLegacyProfilePanel extends JPanel {
 
         if (initializationSearch == null) {
             initializationSearchPanel = new SearchMatchPanel("Filter MariaDB parameter names; values are not searched.");
-            initializationSearchPanel.setLayout(new MigLayout("insets 0 4 0 4, gap 4 0, hidemode 3", "[40,grow,fill][][][]", ""));
             initializationSearch = initializationSearchPanel.getSearchField();
             initializationSearch.setName("initialization.search");
-            initializationSearch.setMinimumSize(new Dimension(40, initializationSearch.getMinimumSize().height));
+            // The search box keeps the configuration panel's FIXED width (the
+            // shared 16-column field): it must not stretch to the row width and
+            // it must not be compressed below it — below the row's minimum the
+            // wizard shows a horizontal scrollbar instead of clipping controls.
+            initializationSearchPanel.setMinimumSize(initializationSearchPanel.getPreferredSize());
             initializationSearchPanel.setSearchTextListener(text -> applyInitializationFilter());
+            initializationSearchPanel.setSearchNavigationListener(this::navigateInitializationSearch);
+            initializationSearchPanel.setEnterListener(() -> navigateInitializationSearch(true));
         }
         CheckboxGroupPanel statuses = new CheckboxGroupPanel("Show values");
         initializationStateFilter = statuses;
@@ -1326,7 +1378,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
                         new HelpDialog.LegendItem(GuiColors.getSaved(), "Saved",
                                 "The editor value matches the entry in my.ini."))));
         statuses.add(valuesHelp);
-        JPanel filters = ConfigurationUtils.stretchingSearchFilterRow(statuses, initializationSearchPanel);
+        JPanel filters = ConfigurationUtils.compactSearchFilterRow(statuses, initializationSearchPanel);
         controls.add(filters, "growx");
         panel.add(controls, "span, growx, wrap");
     }
@@ -1358,9 +1410,13 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             return;
         }
         String query = initializationSearch.getText().trim().toLowerCase(java.util.Locale.ROOT);
+        initializationSearchMatches.clear();
         for (PropertyRow row : allPropertyRows) {
             if (row.originalParent != step2ContentPanel || row.propertyKey == null || row.input == null) {
                 continue;
+            }
+            if (row.label instanceof SearchMatchLabel matchLabel) {
+                matchLabel.clearHighlightBands();
             }
             boolean visible = row.propertyKey.toLowerCase(java.util.Locale.ROOT).contains(query)
                     && (isInitializationUnsaved(row.propertyKey)
@@ -1370,9 +1426,69 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             if (row.extra != null) row.extra.setVisible(visible);
             if (row.help != null) row.help.setVisible(visible);
             if (row.separator != null) row.separator.setVisible(visible);
+            if (visible && !query.isEmpty() && row.label instanceof SearchMatchLabel) {
+                collectInitializationMatches(row, query);
+            }
         }
+        initializationSearchNavigator.setMatchCount(initializationSearchMatches.size());
+        paintInitializationSearchMatches();
         step2ContentPanel.revalidate();
         step2ContentPanel.repaint();
+    }
+
+    private void collectInitializationMatches(PropertyRow row, String query) {
+        String text = row.propertyKey;
+        for (int offset = 0; offset <= text.length() - query.length(); ) {
+            if (text.regionMatches(true, offset, query, 0, query.length())) {
+                initializationSearchMatches.add(new InitializationSearchMatch(row, offset, query.length()));
+                offset += query.length();
+            } else {
+                offset++;
+            }
+        }
+    }
+
+    private void navigateInitializationSearch(boolean next) {
+        initializationSearchNavigator.navigate(next);
+        paintInitializationSearchMatches();
+        showActiveInitializationSearchMatch();
+    }
+
+    private void paintInitializationSearchMatches() {
+        Map<PropertyRow, List<SearchMatchLabel.HighlightBand>> bandsByRow = new LinkedHashMap<>();
+        for (int i = 0; i < initializationSearchMatches.size(); i++) {
+            InitializationSearchMatch match = initializationSearchMatches.get(i);
+            Color color = i == initializationSearchNavigator.activeIndex()
+                    ? GuiColors.getSearchActiveMatch() : GuiColors.getSearchMatch();
+            bandsByRow.computeIfAbsent(match.row(), ignored -> new ArrayList<>())
+                    .add(new SearchMatchLabel.HighlightBand(match.start(), match.length(), color));
+        }
+        for (PropertyRow row : allPropertyRows) {
+            if (row.originalParent != step2ContentPanel || !(row.label instanceof SearchMatchLabel matchLabel)) {
+                continue;
+            }
+            List<SearchMatchLabel.HighlightBand> bands = bandsByRow.get(row);
+            if (bands != null) {
+                matchLabel.setHighlightBands(bands);
+            } else {
+                matchLabel.clearHighlightBands();
+            }
+        }
+        if (initializationSearchPanel != null) {
+            initializationSearchPanel.setMatchIndicatorText(initializationSearchNavigator.indicator());
+            initializationSearchPanel.setChevronsVisible(initializationSearchNavigator.hasMatches());
+            initializationSearchPanel.setMinimumSize(initializationSearchPanel.getPreferredSize());
+        }
+    }
+
+    private void showActiveInitializationSearchMatch() {
+        if (!initializationSearchNavigator.hasMatches()) {
+            return;
+        }
+        PropertyRow row = initializationSearchMatches.get(initializationSearchNavigator.activeIndex()).row();
+        if (row.label != null) {
+            row.label.scrollRectToVisible(new Rectangle(0, 0, row.label.getWidth(), row.label.getHeight()));
+        }
     }
 
     private void setInitializationEditorValue(String key, String value) {
@@ -4061,7 +4177,8 @@ public class MariaDBLegacyProfilePanel extends JPanel {
     private void addPropertyInternal(JPanel panel, String propertyKey, String labelText, String[] options,
             boolean editable, JTextField existingTextField, JComboBox<String> existingComboBox) {
         PropertyRow row = new PropertyRow(propertyKey, labelText, panel);
-        JLabel label = new JLabel(labelText);
+        JLabel label = (mode == Mode.INITIALIZE_ONLY && panel == step2ContentPanel)
+                ? new SearchMatchLabel(labelText) : new JLabel(labelText);
         row.label = label;
         row.labelConstraints = "align label";
         panel.add(label, row.labelConstraints);

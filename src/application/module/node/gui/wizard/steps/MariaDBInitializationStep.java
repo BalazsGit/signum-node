@@ -12,8 +12,10 @@ import javax.swing.JComponent;
 import javax.swing.JEditorPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JViewport;
 import javax.swing.ScrollPaneConstants;
 import java.awt.BorderLayout;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Window;
 import java.util.ArrayList;
@@ -44,6 +46,12 @@ import java.util.function.Predicate;
  * </p>
  */
 public class MariaDBInitializationStep implements WizardStep {
+
+    /** The step's left/right content inset (px): the visible margin around the
+     *  embedded initialization content (the configuration-panel style). */
+    private static final int STEP_SIDE_INSET_PX = 16;
+    /** The step's top/bottom border (px). */
+    private static final int STEP_BORDER_PX = 4;
 
     private final JPanel panel = new JPanel(new BorderLayout(0, 8)) {
         @Override
@@ -81,9 +89,14 @@ public class MariaDBInitializationStep implements WizardStep {
         this.currentProfileCheck = currentProfileCheck;
 
         panel.setOpaque(false);
-        panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
+        panel.setBorder(BorderFactory.createEmptyBorder(STEP_BORDER_PX, STEP_SIDE_INSET_PX,
+                STEP_BORDER_PX, STEP_SIDE_INSET_PX));
 
-        JPanel introduction = new JPanel(new MigLayout("fillx, wrap, insets 0", "[grow]", "[]28[]"));
+        // The embedded row tables carry the shared 10 px content inset
+        // (ConfigurationUtils.ROW_TABLE_PANEL_LAYOUT), so the intro text keeps the
+        // same left inset: the heading, the status line and the property labels
+        // stay on one shared left edge instead of the text sitting 10 px left.
+        JPanel introduction = new JPanel(new MigLayout("fillx, wrap, insets 0 10", "[grow]", "[]28[]"));
         introduction.setOpaque(false);
         JEditorPane heading = WizardTexts.responsiveHeading("Initialize the database");
         heading.setMinimumSize(new Dimension(0, 0));
@@ -118,18 +131,31 @@ public class MariaDBInitializationStep implements WizardStep {
             oldPanel.setStateChangeCallback(null);
         }
         embeddedSlot.removeAll();
-        // The embedded content panel already carries its own inner vertical scroll
-        // surface (GuiUtils.createVerticalScrollPanel), so the outer scroll pane only
-        // needs to fill the window: no fixed preferred size (which would force a
-        // horizontal scrollbar) and the horizontal policy is NEVER. The border is
-        // removed so the content is not in a separate bordered panel.
+        // The embedded content panel already carries its own inner vertical
+        // scroll surface. The outer pane scrolls horizontally when the wizard
+        // is narrowed below the content's minimum width — its minimum tracks
+        // the content's minimum (a plain JScrollPane reports a near-zero one),
+        // so the dialog surfaces a horizontal scrollbar instead of squeezing
+        // the content and clipping its right edge.
         embeddedPanel = embeddedFactory.create(currentProfileName);
         if (embeddedPanel instanceof MariaDBLegacyProfilePanel mariaDBPanel) {
             mariaDBPanel.setStateChangeCallback(this::fireChangeListeners);
         }
         JScrollPane scroll = new JScrollPane(embeddedPanel,
                 ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
-                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED) {
+            @Override
+            public Dimension getMinimumSize() {
+                Dimension size = super.getMinimumSize();
+                JViewport viewport = getViewport();
+                Component view = (viewport == null) ? null : viewport.getView();
+                if (view != null) {
+                    size.width = Math.max(size.width, view.getMinimumSize().width);
+                    size.height = Math.max(size.height, view.getMinimumSize().height);
+                }
+                return size;
+            }
+        };
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.getViewport().setOpaque(false);
         embeddedSlot.add(scroll, BorderLayout.CENTER);

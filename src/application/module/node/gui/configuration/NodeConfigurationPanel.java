@@ -3696,7 +3696,7 @@ public class NodeConfigurationPanel extends JPanel {
         private final boolean capPreferredToMin;
 
         private ViewportWidthPanel(LayoutManager layout, boolean capPreferredToMin) {
-            super(layout, 10, RowTablePanel.RowSeparator.class);
+            super(layout, ConfigurationUtils.ROW_TABLE_HORIZONTAL_INSET_PX, RowTablePanel.RowSeparator.class);
             this.capPreferredToMin = capPreferredToMin;
         }
 

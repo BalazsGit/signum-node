@@ -326,6 +326,13 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         }
     }
 
+    @Override
+    public Dimension getPreferredSize() {
+        Dimension size = super.getPreferredSize();
+        // The wizard's viewport, not the embedded content, determines the width.
+        return downloadOnly ? new Dimension(0, size.height) : size;
+    }
+
     public PostgreSQLConfigurationPanel() {
         this(null, false, false);
     }
@@ -470,7 +477,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         pathLabel.setForeground(GuiColors.getFaintText());
         consoleTextPane = new JTextPane();
         add(content, BorderLayout.NORTH);
-        add(pathLabel, BorderLayout.SOUTH);
+        JPanel pathPanel = GuiUtils.createHorizontalOverflowPanel(pathLabel);
+        pathPanel.setBorder(new EmptyBorder(5, 0, 5, 0));
+        add(pathPanel, BorderLayout.SOUTH);
         updateUIFromData();
         updateDownloadSelection();
         updateMajorVersions();

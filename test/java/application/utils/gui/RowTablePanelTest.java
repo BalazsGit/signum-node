@@ -15,6 +15,7 @@ import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RowTablePanelTest {
     @Test
@@ -66,8 +67,13 @@ class RowTablePanelTest {
                 assertEquals(grid, paint(table).getRGB(1, 36));
                 field.dispatchEvent(new MouseEvent(field, MouseEvent.MOUSE_ENTERED,
                         1, 0, 1, 1, 0, 0, 0, false, MouseEvent.NOBUTTON));
-                assertEquals(GuiColors.getHoverRow().getRGB(), paint(table).getRGB(1, 26));
-                assertEquals(Color.WHITE.getRGB(), paint(table).getRGB(1, 48));
+                BufferedImage painted = paint(table);
+                int hover = GuiColors.getHoverRow().getRGB();
+                // The band is full-width: it reaches the left edge (x=0), the right edge and
+                // the row's content, all inside the first row's band.
+                assertEquals(hover, painted.getRGB(0, 20));
+                assertEquals(hover, painted.getRGB(painted.getWidth() - 1, 20));
+                assertEquals(hover, painted.getRGB(60, 20));
 
                 first.setVisible(false);
                 field.setVisible(false);
@@ -75,8 +81,10 @@ class RowTablePanelTest {
                 otherField.dispatchEvent(new MouseEvent(otherField, MouseEvent.MOUSE_ENTERED,
                         2, 0, 1, 1, 0, 0, 0, false, MouseEvent.NOBUTTON));
                 BufferedImage filtered = paint(table);
-                assertEquals(Color.WHITE.getRGB(), filtered.getRGB(1, 40));
-                assertEquals(GuiColors.getHoverRow().getRGB(), filtered.getRGB(1, 48));
+                // Hiding the first row promotes the second row to "first row": its full-width
+                // band is painted and the hidden first row's area stays blank.
+                assertEquals(hover, filtered.getRGB(0, 48));
+                assertEquals(hover, filtered.getRGB(60, 48));
             } finally {
                 layer.removeNotify();
             }
@@ -106,11 +114,10 @@ class RowTablePanelTest {
     }
 
     @Test
-    void firstRowHoverBandMatchesTheOtherRows() throws Exception {
+    void firstRowHoverBandExtendsUpAndIsFullWidth() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             // The delimiter-mode table with the same row geometry the
-            // property panels use: the 4 px top headroom, content rows and a
-            // 3 px separator with a 2 px gap above and below.
+            // property panels use: content rows and a 3 px separator.
             RowTablePanel table = new RowTablePanel(null, 0, RowTablePanel.RowSeparator.class);
             table.setOpaque(true);
             table.setBackground(Color.WHITE);
@@ -132,13 +139,27 @@ class RowTablePanelTest {
             JLayer<RowTablePanel> layer = table.createLayer();
             layer.addNotify();
             try {
+                int hover = GuiColors.getHoverRow().getRGB();
                 int[] first = bandRows(table, field1, 6);
                 int[] second = bandRows(table, field2, 27);
-                assertEquals(second[0] - 27, first[0] - 6,
-                        "the first row's hover band must have the same top margin as the second row's: "
-                                + (first[0] - 6) + " vs " + (second[0] - 27));
-                assertEquals(second[1] - second[0], first[1] - first[0],
-                        "the first row's hover band must have the same height as the second row's");
+                // The first row's band must extend above its content (a prominent top selection)
+                // and be taller than a normal row's band (which only covers its bounds).
+                assertTrue(first[0] < 6,
+                        "the first row's band must extend above its content top: got " + first[0]);
+                assertTrue(first[1] - first[0] > second[1] - second[0],
+                        "the first row's band must be taller than a normal row's: "
+                                + (first[1] - first[0]) + " vs " + (second[1] - second[0]));
+                // The first row's band must NOT hang over the row below: its bottom stays flush
+                // with the row's lower edge (it only extends upward, never downward).
+                assertTrue(first[1] <= second[0],
+                        "the first row's band must not hang over the row below: bottom "
+                                + first[1] + " vs " + second[0]);
+                // The band is full-width: it reaches the left and right panel edges.
+                field1.dispatchEvent(new MouseEvent(field1, MouseEvent.MOUSE_ENTERED,
+                        1, 0, 1, 1, 0, 0, 0, false, MouseEvent.NOBUTTON));
+                BufferedImage image = paint(table);
+                assertEquals(hover, image.getRGB(0, 10));
+                assertEquals(hover, image.getRGB(199, 10));
             } finally {
                 layer.removeNotify();
             }

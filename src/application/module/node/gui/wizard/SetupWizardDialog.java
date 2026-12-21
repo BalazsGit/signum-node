@@ -69,6 +69,9 @@ public class SetupWizardDialog extends JDialog {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SetupWizardDialog.class);
 
+    /** Horizontal outer inset of the wizard content pane (px, per side). */
+    private static final int DIALOG_HORIZONTAL_INSETS_PX = 16;
+
     /** Minimum dialog width (px) — below this the content is too narrow to be usable. */
     private static final int MIN_DIALOG_WIDTH_PX = 360;
 
@@ -90,6 +93,7 @@ public class SetupWizardDialog extends JDialog {
             ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     private final JLabel stepIndicator = new JLabel();
     private final JLabel headerIconLabel = new JLabel();
+    private final JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
     private final JButton backButton = new JButton("Back");
     private final JButton nextButton = new JButton("Next");
     private final JButton cancelButton = new JButton("Cancel");
@@ -154,7 +158,8 @@ public class SetupWizardDialog extends JDialog {
     }
 
     private void initialize() {
-        setLayout(new net.miginfocom.swing.MigLayout("fill, insets 12 16 12 16, wrap",
+        setLayout(new net.miginfocom.swing.MigLayout(
+                "fill, insets 12 " + DIALOG_HORIZONTAL_INSETS_PX + " 12 " + DIALOG_HORIZONTAL_INSETS_PX + ", wrap",
                 "[grow]", "[]8[grow]8[]"));
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         setSize(DEFAULT_DIALOG_WIDTH_PX, DEFAULT_DIALOG_HEIGHT_PX);
@@ -180,7 +185,6 @@ public class SetupWizardDialog extends JDialog {
         add(stepsScroll, "grow");
 
         // Row 3: action buttons
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         buttons.setOpaque(false);
         backButton.setFocusable(false);
         nextButton.setFocusable(false);
@@ -262,6 +266,26 @@ public class SetupWizardDialog extends JDialog {
         nextButton.setEnabled(custom == null || custom.isBlank()
                 || step.isPrimaryActionEnabled(navigation.getContext()));
         setTitle(fullTitle(navigation.getContext()));
+        updateMinimumDialogSize();
+    }
+
+    /**
+     * Keeps the wizard's minimum width large enough for the current action
+     * buttons so Back / primary / Cancel are never clipped when narrowed.
+     */
+    private void updateMinimumDialogSize() {
+        java.awt.Insets frameInsets = getInsets();
+        int buttonsMinWidth = buttons.getPreferredSize().width
+                + (DIALOG_HORIZONTAL_INSETS_PX * 2)
+                + frameInsets.left + frameInsets.right;
+        int minWidth = Math.max(MIN_DIALOG_WIDTH_PX, buttonsMinWidth);
+        Dimension currentMin = getMinimumSize();
+        if (currentMin == null || currentMin.width != minWidth || currentMin.height != MIN_DIALOG_HEIGHT_PX) {
+            setMinimumSize(new Dimension(minWidth, MIN_DIALOG_HEIGHT_PX));
+        }
+        if (isShowing() && getWidth() < minWidth) {
+            setSize(minWidth, getHeight());
+        }
     }
 
     private void handleNext() {

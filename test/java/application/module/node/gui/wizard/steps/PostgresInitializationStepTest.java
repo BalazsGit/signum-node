@@ -239,6 +239,109 @@ class PostgresInitializationStepTest {
     }
 
     @Test
+    void searchHighlightsMatchesAndNavigatesBetweenThem() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                JComponent panel = step.getPanel();
+
+                JTextField search = named(panel, "initialization.search", JTextField.class);
+                application.utils.gui.SearchMatchPanel searchPanel =
+                        (application.utils.gui.SearchMatchPanel) search.getParent();
+                search.setText("admin");
+
+                assertEquals("1/2", searchPanel.getMatchIndicatorText());
+                assertTrue(searchPanel.getPreviousMatchButton().isVisible());
+                assertTrue(searchPanel.getNextMatchButton().isVisible());
+
+                application.utils.gui.SearchMatchLabel adminLabel = labelFor(panel, "Admin user");
+                application.utils.gui.SearchMatchLabel passwordLabel = labelFor(panel, "Admin password");
+                assertNotNull(adminLabel);
+                assertNotNull(passwordLabel);
+                assertEquals(1, adminLabel.getHighlightBands().size());
+                assertEquals(1, passwordLabel.getHighlightBands().size());
+                assertEquals(GuiColors.getSearchActiveMatch(), adminLabel.getHighlightBands().get(0).color());
+                assertEquals(GuiColors.getSearchMatch(), passwordLabel.getHighlightBands().get(0).color());
+                assertEquals(0, adminLabel.getHighlightBands().get(0).start());
+                assertEquals(5, adminLabel.getHighlightBands().get(0).length());
+
+                searchPanel.getNextMatchButton().doClick();
+                assertEquals("2/2", searchPanel.getMatchIndicatorText());
+                assertEquals(GuiColors.getSearchMatch(), adminLabel.getHighlightBands().get(0).color());
+                assertEquals(GuiColors.getSearchActiveMatch(), passwordLabel.getHighlightBands().get(0).color());
+
+                searchPanel.getNextMatchButton().doClick();
+                assertEquals("1/2", searchPanel.getMatchIndicatorText());
+                assertEquals(GuiColors.getSearchActiveMatch(), adminLabel.getHighlightBands().get(0).color());
+
+                searchPanel.getPreviousMatchButton().doClick();
+                assertEquals("2/2", searchPanel.getMatchIndicatorText());
+                assertEquals(GuiColors.getSearchActiveMatch(), passwordLabel.getHighlightBands().get(0).color());
+
+                search.setText("");
+                assertEquals("", searchPanel.getMatchIndicatorText());
+                assertFalse(searchPanel.getNextMatchButton().isVisible());
+                assertTrue(adminLabel.getHighlightBands().isEmpty());
+                assertTrue(passwordLabel.getHighlightBands().isEmpty());
+            }
+        });
+    }
+
+    @Test
+    void shortStatusTextFitsOnOneLineWithoutClipping() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PostgresProfile profile = mockProfile("5544", "admin", "secret");
+            try (MockedStatic<PostgresProfile> loader = mockStatic(PostgresProfile.class)) {
+                loader.when(() -> PostgresProfile.loadExisting("fixture")).thenReturn(profile);
+                WizardContext context = new WizardContext();
+                context.setName("fixture");
+                PostgresInitializationStep step = new PostgresInitializationStep();
+                step.onEnter(context);
+                JEditorPane status = named(step.getPanel(), "initialization.status", JEditorPane.class);
+                assertNotNull(status);
+                Dimension pref = status.getPreferredSize();
+                javax.swing.text.View view = status.getUI().getRootView(status);
+                view.setSize(Float.MAX_VALUE, Float.MAX_VALUE);
+                float naturalX = view.getPreferredSpan(javax.swing.text.View.X_AXIS);
+                assertTrue(pref.width >= Math.ceil(naturalX),
+                        "status pane width " + pref.width + " must fit rendered text width " + naturalX);
+                view.setSize(pref.width, Integer.MAX_VALUE);
+                float renderedY = view.getPreferredSpan(javax.swing.text.View.Y_AXIS);
+                assertTrue(pref.height >= Math.ceil(renderedY),
+                        "status pane height " + pref.height + " must fit rendered text height " + renderedY);
+            }
+        });
+    }
+
+    private static application.utils.gui.SearchMatchLabel labelFor(JComponent root, String text) {
+        if (root instanceof application.utils.gui.SearchMatchLabel label && text.equals(label.getText())) {
+            return label;
+        }
+        if (root instanceof javax.swing.JLayer<?> layer && layer.getView() instanceof JComponent view) {
+            application.utils.gui.SearchMatchLabel found = labelFor(view, text);
+            if (found != null) {
+                return found;
+            }
+        }
+        if (root instanceof Container container) {
+            for (Component child : container.getComponents()) {
+                if (child instanceof JComponent component) {
+                    application.utils.gui.SearchMatchLabel found = labelFor(component, text);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    @Test
     void addedParameterIsPassedToConfigureInitialization() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             PostgresProfile profile = mockProfile("5544", "admin", "secret");

@@ -71,6 +71,29 @@ class MariaDBConfigurationPanelSearchTest {
     }
 
     @Test
+    void highlightedComboDoesNotThrowOnNarrowBaseline() {
+        onEdt(() -> {
+            MariaDBConfigurationPanel panel = buildPanel(true);
+            JComboBox<?> combo = findFirst(panel, JComboBox.class, c -> c.getItemCount() > 0 && c.getSelectedItem() != null);
+            assertNotNull(combo, "expected at least one populated combo box");
+            String item = String.valueOf(combo.getSelectedItem());
+            panel.getSearchPanel().setSearchText(item);
+            // Triggers BasicComboBoxUI.getBaseline -> BasicLabelUI.getBaseline ->
+            // negative inner size after subtracting insets -> BasicHTML.getHTMLBaseline
+            assertTrue(combo.getBaseline(0, 20) >= -1);
+            assertTrue(combo.getBaseline(1, 20) >= -1);
+            assertTrue(combo.getBaseline(10, 20) >= -1);
+            assertTrue(combo.getBaseline(10, 1) >= -1);
+            assertTrue(combo.getBaseline(10, 0) >= -1);
+            @SuppressWarnings("unchecked")
+            javax.swing.ListCellRenderer<Object> renderer = (javax.swing.ListCellRenderer<Object>) combo.getRenderer();
+            Component rendered = renderer.getListCellRendererComponent(new JList<>(), combo.getSelectedItem(), -1, false, false);
+            assertEquals(-1, rendered.getBaseline(0, 20));
+            assertEquals(-1, rendered.getBaseline(10, 0));
+        });
+    }
+
+    @Test
     void navigationWrapsAround() {
         onEdt(() -> {
             MariaDBConfigurationPanel panel = buildPanel(true);

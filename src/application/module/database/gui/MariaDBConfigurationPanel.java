@@ -893,6 +893,8 @@ public class MariaDBConfigurationPanel extends JPanel {
             return;
         }
         javax.swing.ListCellRenderer<? super T> original = combo.getRenderer();
+        LabelUI[] wrappedUi = new LabelUI[1];
+        JLabel[] wrappedLabel = new JLabel[1];
         javax.swing.ListCellRenderer<T> highlighted = (list, value, index, selected, focused) -> {
             Component rendered = original.getListCellRendererComponent(list, value, index, selected, focused);
             if (index == -1 && rendered instanceof JLabel label && label.getText() != null
@@ -907,12 +909,28 @@ public class MariaDBConfigurationPanel extends JPanel {
                     label.setText(markedText(label.getText(), matches));
                 }
             }
+            if (rendered instanceof JLabel label && javax.swing.plaf.basic.BasicHTML.isHTMLString(label.getText())) {
+                HtmlSearchLabelUI ui = htmlLabelUIs.get(label);
+                if (ui == null || label.getUI() != ui) {
+                    ui = new HtmlSearchLabelUI(label.getUI());
+                    htmlLabelUIs.put(label, ui);
+                    label.setUI(ui);
+                    wrappedUi[0] = ui.delegate;
+                    wrappedLabel[0] = label;
+                }
+            }
             return rendered;
         };
         combo.setRenderer(highlighted);
         comboRendererRestorers.put(combo, () -> {
             if (combo.getRenderer() == highlighted) {
                 combo.setRenderer(original);
+            }
+            if (wrappedLabel[0] != null) {
+                HtmlSearchLabelUI ui = htmlLabelUIs.remove(wrappedLabel[0]);
+                if (ui != null && wrappedLabel[0].getUI() == ui) {
+                    wrappedLabel[0].setUI(wrappedUi[0]);
+                }
             }
         });
     }
@@ -990,6 +1008,16 @@ public class MariaDBConfigurationPanel extends JPanel {
         @Override public java.awt.Dimension getMinimumSize(JComponent component) { return delegate.getMinimumSize(component); }
         @Override public java.awt.Dimension getMaximumSize(JComponent component) { return delegate.getMaximumSize(component); }
         @Override public int getBaseline(JComponent component, int width, int height) {
+            // BasicComboBoxUI and BasicLabelUI subtract insets (and combo arrow
+            // width) before calling BasicHTML.getHTMLBaseline, which throws
+            // IllegalArgumentException if the remaining width or height is < 0
+            // and aborts the enclosing BoxLayout (leaving xTotal null).
+            java.awt.Insets insets = component.getInsets();
+            int innerWidth = width - (insets == null ? 0 : insets.left + insets.right);
+            int innerHeight = height - (insets == null ? 0 : insets.top + insets.bottom);
+            if (innerWidth < 0 || innerHeight < 0) {
+                return -1;
+            }
             return delegate.getBaseline(component, width, height);
         }
         @Override public Component.BaselineResizeBehavior getBaselineResizeBehavior(JComponent component) {

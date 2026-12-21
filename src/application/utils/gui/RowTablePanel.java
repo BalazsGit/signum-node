@@ -29,6 +29,10 @@ import javax.swing.plaf.LayerUI;
 public class RowTablePanel extends JPanel {
     private static final String SECTION_HEADER = RowTablePanel.class.getName() + ".sectionHeader";
     private static final String ROW_START = RowTablePanel.class.getName() + ".rowStart";
+    /** The vertical extension (px) the first row's hover band gets above its bounds, so the
+     *  topmost row's highlight rises above the row (its bottom stays flush with the row's lower
+     *  edge and does not hang over the next row) rather than a tight stripe like the other rows. */
+    private static final int HOVER_BAND_EDGE_PX = 4;
     private final int componentsPerRow;
     private final int horizontalInset;
     private final Class<? extends Component> rowDelimiter;
@@ -136,24 +140,42 @@ public class RowTablePanel extends JPanel {
             return;
         }
         List<RowBounds> rows = rowBounds();
-        if (rows.isEmpty()) {
-            return;
-        }
-        int width = getWidth() - 2 * horizontalInset;
-        if (width <= 0) {
+        if (rows.isEmpty() || getWidth() <= 0) {
             return;
         }
         int hoveredRow = rowAt(hoverPoint, rows);
         if (hoveredRow >= 0) {
-            RowBounds bounds = rows.get(hoveredRow);
-            g.setColor(GuiColors.getHoverRow());
-            g.fillRect(horizontalInset, bounds.top() + 1, width, Math.max(0, bounds.bottom() - bounds.top() - 1));
+            paintHoverBand(g, rows.get(hoveredRow), hoveredRow == 0);
         }
+        // The separator (grid line) spans the full panel width, matching the hover band,
+        // so the row's lower edge is a full-width rule rather than an inset stripe.
         Color color = UIManager.getColor("Table.gridColor");
         g.setColor(color != null ? color : GuiColors.getSeparator());
         for (RowBounds row : rows) {
-            g.drawLine(horizontalInset, row.bottom(), horizontalInset + width - 1, row.bottom());
+            g.drawLine(0, row.bottom(), getWidth() - 1, row.bottom());
         }
+    }
+
+    /**
+     * Paints the hovered row's highlight as a full-width band that reaches both panel edges
+     * (ignoring {@code horizontalInset}, so it is wider than a content-only stripe). For the
+     * first row the band additionally extends {@link #HOVER_BAND_EDGE_PX} above its bounds, so
+     * the topmost row's highlight rises above the row — while its bottom stays flush with the
+     * row's lower edge and does not hang over the next row, unlike the other rows which only
+     * cover their bounds.
+     *
+     * @param g        the graphics context to paint into
+     * @param bounds   the hovered row's bounds (its top and bottom edges)
+     * @param firstRow whether this is the first row (enables the extra top extension)
+     */
+    private void paintHoverBand(Graphics g, RowBounds bounds, boolean firstRow) {
+        int top = firstRow ? Math.max(0, bounds.top() - HOVER_BAND_EDGE_PX) : bounds.top();
+        int bottom = bounds.bottom();
+        if (bottom <= top) {
+            return;
+        }
+        g.setColor(GuiColors.getHoverRow());
+        g.fillRect(0, top, getWidth(), bottom - top);
     }
 
     private int rowTop(int row) {
