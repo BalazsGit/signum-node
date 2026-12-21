@@ -8,6 +8,7 @@ import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -55,6 +56,28 @@ class WizardScrollPaneTest {
                 frame.dispose();
             }
         });
+    }
+
+    /**
+     * The {@code anchorMinimumToContent} flag anchors the pane's minimum to its view's
+     * minimum (the wizard's width-anchoring need); without it the pane keeps the small
+     * default minimum.
+     */
+    @Test
+    void anchorMinimumToContentAnchorsThePaneMinimumToTheView() {
+        JPanel view = new JPanel();
+        view.setMinimumSize(new Dimension(400, 300));
+        WizardScrollPane anchored = new WizardScrollPane(view,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER, true);
+        assertTrue(anchored.getMinimumSize().width >= 400,
+                "the anchored minimum width must reach the view's minimum width");
+        assertTrue(anchored.getMinimumSize().height >= 300,
+                "the anchored minimum height must reach the view's minimum height");
+
+        WizardScrollPane notAnchored = new WizardScrollPane(view,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        assertTrue(notAnchored.getMinimumSize().width < 400,
+                "the non-anchored minimum must stay at the small default, not the view's minimum");
     }
 
     private static void wheel(JScrollPane pane, int rotation, double preciseRotation) {

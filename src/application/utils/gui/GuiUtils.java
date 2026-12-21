@@ -237,8 +237,17 @@ public class GuiUtils {
      * @return the view and its automatically shown scrollbar
      */
     public static JPanel createHorizontalOverflowPanel(JComponent view) {
+        // VERTICAL_SCROLLBAR_NEVER: this panel never scrolls vertically, so a vertical
+        // wheel is forwarded to an enclosing scroll pane instead of being swallowed.
         JScrollPane scroll = new JScrollPane(view, JScrollPane.VERTICAL_SCROLLBAR_NEVER,
-                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER) {
+            @Override
+            protected void processMouseWheelEvent(java.awt.event.MouseWheelEvent event) {
+                if (!NestedScrollWheelSupport.forwardIfAtBoundary(this, event)) {
+                    super.processMouseWheelEvent(event);
+                }
+            }
+        };
         scroll.setBorder(null);
         scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);

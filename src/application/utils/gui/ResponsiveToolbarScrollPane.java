@@ -5,6 +5,7 @@ import javax.swing.BorderFactory;
 import java.awt.*;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.MouseWheelEvent;
 
 /**
  * A specialized JScrollPane for toolbars or single-row containers that
@@ -146,6 +147,20 @@ public class ResponsiveToolbarScrollPane extends JScrollPane {
                 }
             }
         });
+    }
+
+    /**
+     * Forwards a vertical wheel event to an enclosing scroll pane. This pane is
+     * horizontal-only ({@code VERTICAL_SCROLLBAR_NEVER}), so a vertical wheel can never
+     * scroll it; handing it to the nearest enclosing scroll keeps the outer surface
+     * scrollable while the cursor is over the toolbar. A horizontal (shift) wheel is
+     * left to the default handling so the toolbar's own overflow still works.
+     */
+    @Override
+    protected void processMouseWheelEvent(MouseWheelEvent event) {
+        if (!NestedScrollWheelSupport.forwardIfAtBoundary(this, event)) {
+            super.processMouseWheelEvent(event);
+        }
     }
 
     /**

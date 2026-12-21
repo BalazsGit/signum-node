@@ -1,57 +1,77 @@
 package application.module.node.gui.wizard;
 
+import application.utils.gui.NestedScrollWheelSupport;
 import java.awt.Component;
-import java.awt.Point;
+import java.awt.Dimension;
 import java.awt.event.MouseWheelEvent;
-import javax.swing.JScrollBar;
+import javax.swing.JViewport;
 import javax.swing.JScrollPane;
-import javax.swing.SwingUtilities;
 
-/** Scrolls an enclosing wizard when this pane reaches its vertical boundary. */
+/**
+ * A scroll pane that hands the mouse wheel to an enclosing scroll pane once it
+ * reaches its vertical boundary, so nested lists keep the outer surface scrollable.
+ * <p>
+ * The wheel-forwarding behaviour is shared with every other nested scroll surface via
+ * {@link NestedScrollWheelSupport}.
+ * </p>
+ *
+ * @see NestedScrollWheelSupport
+ */
 public final class WizardScrollPane extends JScrollPane {
+    /**
+     * Creates a scroll pane that forwards the wheel to an enclosing scroll pane at
+     * its vertical boundary.
+     *
+     * @param view            the scroll pane's view
+     * @param verticalPolicy  the vertical scroll-bar policy
+     * @param horizontalPolicy the horizontal scroll-bar policy
+     */
     public WizardScrollPane(Component view, int verticalPolicy, int horizontalPolicy) {
+        this(view, verticalPolicy, horizontalPolicy, false);
+    }
+
+    /**
+     * Creates a scroll pane that forwards the wheel to an enclosing scroll pane at its
+     * vertical boundary.
+     * <p>
+     * When {@code anchorMinimumToContent} is set the pane's minimum size is anchored to
+     * its content's minimum. A plain {@link JScrollPane} reports a near-zero minimum, so
+     * an embedding wizard could squeeze the pane below its content and clip the right
+     * edge with no horizontal scrollbar to recover it; the anchor makes the parent
+     * surface a horizontal scrollbar instead.
+     * </p>
+     *
+     * @param view                   the scroll pane's view
+     * @param verticalPolicy         the vertical scroll-bar policy
+     * @param horizontalPolicy       the horizontal scroll-bar policy
+     * @param anchorMinimumToContent whether to anchor the minimum size to the content's minimum
+     */
+    public WizardScrollPane(Component view, int verticalPolicy, int horizontalPolicy, boolean anchorMinimumToContent) {
         super(view, verticalPolicy, horizontalPolicy);
+        this.anchorMinimumToContent = anchorMinimumToContent;
+    }
+
+    private final boolean anchorMinimumToContent;
+
+    @Override
+    public Dimension getMinimumSize() {
+        Dimension size = super.getMinimumSize();
+        if (anchorMinimumToContent) {
+            JViewport viewport = getViewport();
+            Component view = (viewport == null) ? null : viewport.getView();
+            if (view != null) {
+                size.width = Math.max(size.width, view.getMinimumSize().width);
+                size.height = Math.max(size.height, view.getMinimumSize().height);
+            }
+        }
+        return size;
     }
 
     @Override
     protected void processMouseWheelEvent(MouseWheelEvent event) {
-        JScrollBar bar = getVerticalScrollBar();
-        double rotation = event.getPreciseWheelRotation();
-        boolean atBoundary = atBoundary(bar, rotation);
-        if (event.getWheelRotation() == 0 && rotation != 0 && !event.isShiftDown()) {
-            JScrollPane destination = this;
-            while (destination != null && atBoundary(destination.getVerticalScrollBar(), rotation)) {
-                destination = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, destination.getParent());
-            }
-            if (destination != null && destination.isWheelScrollingEnabled()) {
-                JScrollBar target = destination.getVerticalScrollBar();
-                int direction = rotation < 0 ? -1 : 1;
-                int increment = event.getScrollType() == MouseWheelEvent.WHEEL_BLOCK_SCROLL
-                        ? target.getBlockIncrement(direction) : target.getUnitIncrement(direction) * event.getScrollAmount();
-                int amount = Math.max(1, (int) Math.round(Math.abs(rotation) * increment));
-                target.setValue(target.getValue() + direction * amount);
-                event.consume();
-                return;
-            }
+        if (!NestedScrollWheelSupport.forwardIfAtBoundary(this, event)) {
+            super.processMouseWheelEvent(event);
         }
-        if (rotation != 0 && atBoundary && !event.isShiftDown()) {
-            JScrollPane outer = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, getParent());
-            if (outer != null) {
-                Point point = SwingUtilities.convertPoint(this, event.getPoint(), outer);
-                MouseWheelEvent forwarded = new MouseWheelEvent(outer, event.getID(), event.getWhen(),
-                        event.getModifiersEx(), point.x, point.y, event.getXOnScreen(), event.getYOnScreen(),
-                        event.getClickCount(), event.isPopupTrigger(), event.getScrollType(), event.getScrollAmount(),
-                        event.getWheelRotation(), rotation);
-                outer.dispatchEvent(forwarded);
-                event.consume();
-                return;
-            }
-        }
-        super.processMouseWheelEvent(event);
-    }
-
-    private static boolean atBoundary(JScrollBar bar, double rotation) {
-        return !bar.isVisible() || (rotation < 0 && bar.getValue() <= bar.getMinimum())
-                || (rotation > 0 && bar.getValue() + bar.getVisibleAmount() >= bar.getMaximum());
     }
 }
+

@@ -977,27 +977,17 @@ public class MariaDBLegacyProfilePanel extends JPanel {
         contentCardLayout = new CardLayout();
         contentContainer = new JPanel(contentCardLayout);
 
-        // The embedded (wizard) surface anchors the pane's minimum to the
-        // content's minimum: a plain JScrollPane reports a near-zero minimum,
-        // so a narrowed wizard would squeeze the pane below its content and
-        // clip the right edge with no scrollbar to recover it. The anchor
-        // makes the parent surface a horizontal scrollbar instead (the FULL
-        // editor keeps the plain minimum).
+        // The embedded (wizard) surface anchors the pane's minimum to the content's
+        // minimum: a plain JScrollPane reports a near-zero minimum, so a narrowed wizard
+        // would squeeze the pane below its content and clip the right edge with no
+        // scrollbar to recover it. The anchor (the WizardScrollPane's
+        // anchorMinimumToContent flag) makes the parent surface a horizontal scrollbar
+        // instead. The panes are WizardScrollPanes so the wheel is forwarded to the
+        // enclosing scroll surface (the wizard step or the configuration panel) once
+        // this pane reaches its boundary.
         JScrollPane scrollPane = (mode == Mode.INITIALIZE_ONLY)
-                ? new JScrollPane(dbSettingsPanel,
-                        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER) {
-                    @Override
-                    public Dimension getMinimumSize() {
-                        Dimension size = super.getMinimumSize();
-                        JViewport viewport = getViewport();
-                        Component view = (viewport == null) ? null : viewport.getView();
-                        if (view != null) {
-                            size.width = Math.max(size.width, view.getMinimumSize().width);
-                            size.height = Math.max(size.height, view.getMinimumSize().height);
-                        }
-                        return size;
-                    }
-                }
+                ? new application.module.node.gui.wizard.WizardScrollPane(dbSettingsPanel,
+                        JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER, true)
                 : new application.module.node.gui.wizard.WizardScrollPane(dbSettingsPanel,
                         JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scrollPane.getVerticalScrollBar().setUnitIncrement(16);
