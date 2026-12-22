@@ -189,6 +189,87 @@ class NodeConfigurationPanelDatabaseAutoLinkTest {
     }
 
     @Test
+    @DisplayName("an unchanged auto-linked profile shows no unsaved changes once the async load settles (no stale \"Database *\")")
+    void unchangedAutoLinkedProfileHasNoUnsavedChanges() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        final AtomicReference<NodeConfigurationPanel> panelRef = new AtomicReference<>();
+        final AtomicReference<JFrame> ownerRef = new AtomicReference<>();
+        final AtomicReference<Throwable> error = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                jiconfont.swing.IconFontSwing.register(
+                        jiconfont.icons.font_awesome.FontAwesome.getIconFont());
+                JFrame owner = new JFrame("db-autolink-unsaved-test-owner");
+                NodeConfigurationPanel panel = new NodeConfigurationPanel(null, "./conf", null, null, PROFILE);
+                owner.add(panel);
+                owner.setSize(900, 700);
+                owner.setVisible(true);
+                panelRef.set(panel);
+                ownerRef.set(owner);
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        assertNotNull(panelRef.get(), "the configuration panel must be constructable: " + error.get());
+        NodeConfigurationPanel panel = panelRef.get();
+        try {
+            // Wait for the async build AND the auto-link to settle.
+            long deadline = System.currentTimeMillis() + INIT_TIMEOUT_MS;
+            while (System.currentTimeMillis() < deadline
+                    && !("SQLite:" + PROFILE).equals(panel.getLinkedDbProfile())) {
+                Thread.sleep(100);
+            }
+            assertEquals("SQLite:" + PROFILE, panel.getLinkedDbProfile(),
+                    "the auto-link must settle before the dirty state is judged");
+
+            // Give any deferred (document-listener) dirty recomputations a chance
+            // to run, so we judge the FINAL settled state, not a transient one.
+            Thread.sleep(500);
+            SwingUtilities.invokeAndWait(() -> { /* EDT barrier */ });
+
+            // The node profile carries only the DB.Url (every other row is at its
+            // default) and the linked database profile reproduces that exact URL,
+            // so a correctly settled load must NOT leave the Database category tab
+            // flagged — a stale "Database *" from the pre-link-resolution build is
+            // exactly the reported defect.
+            assertFalse(databaseTabHasDirtyMarker(panel),
+                    "the Database category tab must not show a stale '*' after a clean reload "
+                            + "of an unchanged, auto-linked profile");
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                JFrame owner = ownerRef.get();
+                if (owner != null) {
+                    owner.dispose();
+                }
+            });
+        }
+    }
+
+    /** Whether the "Database" category tab title carries a trailing dirty marker (" *"). */
+    private static boolean databaseTabHasDirtyMarker(NodeConfigurationPanel panel) throws Exception {
+        final Object[] out = new Object[1];
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                java.lang.reflect.Field f = NodeConfigurationPanel.class.getDeclaredField("categoryTabbedPane");
+                f.setAccessible(true);
+                javax.swing.JTabbedPane tabs = (javax.swing.JTabbedPane) f.get(panel);
+                boolean marker = false;
+                for (int i = 0; i < tabs.getTabCount(); i++) {
+                    String title = tabs.getTitleAt(i);
+                    if (title != null && title.startsWith("Database")) {
+                        marker = title.endsWith(" *");
+                        break;
+                    }
+                }
+                out[0] = marker;
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        return (Boolean) out[0];
+    }
+
+    @Test
     @DisplayName("reload from disk re-derives the JDBC row: fresh discovery, the link checkbox follows the reloaded values")
     void reloadRederivesTheJdbcRowFromDisk() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");

@@ -512,6 +512,24 @@ public final class GuiIcons {
         return new ChevronIcon(size, color, false);
     }
 
+    /**
+     * Thin-line "clear" (close) icon: two diagonal round-capped strokes.
+     * <p>
+     * Like {@code PlusIcon} it is drawn programmatically and does not depend on
+     * the global GUI font, so a GUI font change cannot alter its appearance —
+     * only its size. It is tinted with the owning component's <i>foreground</i>
+     * at paint time (see {@link CrossIcon#paintIcon}), so used as a search
+     * field's trailing clear affordance it fades in with the typed text and out
+     * again with the placeholder / disabled state — the same tinting the
+     * leading magnifier gets from FlatLaf.
+     *
+     * @param size the icon size in pixels (square)
+     * @return a square thin-line cross {@link Icon}
+     */
+    public static Icon cross(int size) {
+        return new CrossIcon(size);
+    }
+
     // ====================================================================
     // Generic Builder - Custom icon with custom color
     // ====================================================================
@@ -703,6 +721,54 @@ public final class GuiIcons {
                     path.lineTo(cx + span, cy - dy);
                 }
                 g2.draw(path);
+            } finally {
+                g2.dispose();
+            }
+        }
+
+        @Override
+        public int getIconWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return size;
+        }
+    }
+
+    /**
+     * A thin "clear" (close) icon drawn as two diagonal antialiased, round-capped
+     * strokes (used by {@link #cross(int)}).
+     * <p>
+     * Unlike {@code PlusIcon} (a fixed color) this icon uses the owning
+     * component's <b>foreground</b> color at paint time, so as a search field's
+     * trailing clear affordance it tracks the field's text / placeholder tint and
+     * the disabled state automatically.
+     */
+    private static final class CrossIcon implements Icon {
+
+        private final int size;
+
+        private CrossIcon(int size) {
+            this.size = Math.max(MIN_ICON_SIZE, size);
+        }
+
+        @Override
+        public void paintIcon(Component c, Graphics g, int x, int y) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(c != null ? c.getForeground() : Color.GRAY);
+                float stroke = Math.max(1.5f, size * 0.13f);
+                g2.setStroke(new BasicStroke(stroke, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                float pad = Math.max(2f, size * 0.14f);
+                float x1 = x + pad;
+                float y1 = y + pad;
+                float x2 = x + size - pad;
+                float y2 = y + size - pad;
+                g2.draw(new java.awt.geom.Line2D.Float(x1, y1, x2, y2));
+                g2.draw(new java.awt.geom.Line2D.Float(x2, y1, x1, y2));
             } finally {
                 g2.dispose();
             }

@@ -129,6 +129,12 @@ public class MariadbProfile {
     private final List<DatabaseInfo> createdDatabases = new ArrayList<>();
     private final List<UserInfo> createdUsers = new ArrayList<>();
     private String configFilePath;
+    // Whether the application should start this database instance automatically
+    // when it launches (auto-start) and stop it automatically on shutdown
+    // (auto-stop). The database profile is the single source of truth for both;
+    // the Node Configuration panel edits the currently-linked profile's values.
+    private boolean autoStart;
+    private boolean autoStop;
     private boolean deferNewProfileCreation;
     private JsonObject metadataBaseline = new JsonObject();
     private boolean metadataBaselineValid = true;
@@ -253,6 +259,8 @@ public class MariadbProfile {
         this.appUserPassword = getString(json, "appUserPassword", null);
         this.appUserPermissions = getString(json, "appUserPermissions", null);
         this.configFilePath = getString(json, "configFilePath", null);
+        this.autoStart = getBoolean(json, "autoStart");
+        this.autoStop = getBoolean(json, "autoStop");
 
         // Configuration values are sourced from the config file when available.
         loadSettingsFromConfig();
@@ -322,6 +330,8 @@ public class MariadbProfile {
     public JsonObject toJsonObject() {
         JsonObject json = new JsonObject();
         json.addProperty("instanceInitialized", instanceInitialized);
+        json.addProperty("autoStart", autoStart);
+        json.addProperty("autoStop", autoStop);
 
         if (isInstalled()) {
             if (installedVersion != null)
@@ -428,6 +438,62 @@ public class MariadbProfile {
     // --- Getters ---
     public String getProfileName() {
         return profileName;
+    }
+
+    /**
+     * Whether the application starts this database instance automatically when
+     * it launches.
+     *
+     * @return {@code true} if auto-start is enabled for this profile
+     */
+    public boolean isAutoStart() {
+        return autoStart;
+    }
+
+    /**
+     * Sets whether the application starts this database instance automatically
+     * when it launches.
+     *
+     * @param autoStart the desired auto-start state (persist via {@link #saveToProfileJson})
+     */
+    public void setAutoStart(boolean autoStart) {
+        this.autoStart = autoStart;
+    }
+
+    /**
+     * Whether the application stops this database instance automatically on
+     * shutdown.
+     *
+     * @return {@code true} if auto-stop is enabled for this profile
+     */
+    public boolean isAutoStop() {
+        return autoStop;
+    }
+
+    /**
+     * Sets whether the application stops this database instance automatically on
+     * shutdown.
+     *
+     * @param autoStop the desired auto-stop state (persist via {@link #saveToProfileJson})
+     */
+    public void setAutoStop(boolean autoStop) {
+        this.autoStop = autoStop;
+    }
+
+    /**
+     * Persists the auto start/stop flags to this profile's metadata file (the
+     * single source of truth), updating the in-memory state and the on-disk
+     * document in one conflict-checked write.
+     *
+     * @param autoStart whether the application starts this instance at launch
+     * @param autoStop  whether the application stops this instance on shutdown
+     * @throws IOException if the metadata file cannot be read or written, or it
+     *                     changed concurrently
+     */
+    public void setAutoStartAndStop(boolean autoStart, boolean autoStop) throws IOException {
+        saveToProfileJson(Map.of("autoStart", autoStart, "autoStop", autoStop));
+        this.autoStart = autoStart;
+        this.autoStop = autoStop;
     }
 
     public Path getProfileRootPath() {
@@ -647,6 +713,51 @@ public class MariadbProfile {
         }
         adminUsername = username;
         adminPassword = password;
+    }
+
+    /**
+     * Re-reads this profile's metadata ({@code profile.json}) and its
+     * configuration file ({@code my.ini} / {@code my.cnf}) from disk into the
+     * existing instance, replacing the in-memory state (created databases,
+     * created users, admin credentials and the tracked configuration values).
+     * <p>
+     * Used by the configuration panel's Reload / Reset-to-Saved toolbar actions
+     * to re-anchor the editor on the on-disk source of truth. The write
+     * baseline is refreshed too, so subsequent saves conflict-check against the
+     * re-read content.
+     * </p>
+     *
+     * @throws IOException if the metadata file cannot be read
+     */
+    public synchronized void reloadFromDisk() throws IOException {
+        if (profileRootPath == null) {
+            return;
+        }
+        Path profileJson = profileRootPath.resolve("profile.json");
+        if (!Files.exists(profileJson)) {
+            return;
+        }
+        try (BufferedReader reader = Files.newBufferedReader(profileJson, StandardCharsets.UTF_8)) {
+            JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
+            createdDatabases.clear();
+            createdUsers.clear();
+            loadFromJson(json); // also re-reads the configuration file (loadSettingsFromConfig)
+            metadataBaseline = json.deepCopy();
+            metadataBaselineValid = true;
+        }
+    }
+
+    /**
+     * Resets the tracked instance configuration (the {@code my.ini} /
+     * {@code my.cnf} values) to the engine's built-in defaults, in memory only
+     * (the configuration file on disk is left untouched — this is an unsaved
+     * editor reset). Keys with no built-in default fall back to their default
+     * when the editor re-reads this profile.
+     */
+    public void resetConfigurationToDefaults() {
+        configuration.clear();
+        configuration.put(CFG_PORT, DEFAULT_PORT);
+        configuration.put(CFG_DATADIR, DEFAULT_DATA_DIR_RELATIVE);
     }
 
     /**
@@ -1141,7 +1252,7 @@ public class MariadbProfile {
                 merged.addProperty("profileName", profileName);
             }
             applyUpdates(merged, updates);
-            return merged;
+            return reorderAdminCredentials(merged);
         });
         if (seeded[0]) {
             metadataBaseline = committed.deepCopy();
@@ -1170,6 +1281,36 @@ public class MariadbProfile {
                 json.add(key, GSON.toJsonTree(val));
             }
         }
+    }
+
+    /**
+     * Reorders the metadata document so that {@code adminPassword} immediately
+     * follows {@code adminUsername}. The two credential keys are written at
+     * different points in the profile's lifecycle (a fresh profile starts
+     * without them, so their first insertion order — which follows the caller's
+     * {@code updates} map, often a {@link HashMap} — is not the desired pairing),
+     * so the on-disk order of the pair is not otherwise guaranteed. When either
+     * key is absent the document is returned unchanged.
+     *
+     * @param json the merged document
+     * @return a document with the admin credentials adjacent and correctly ordered
+     */
+    private static JsonObject reorderAdminCredentials(JsonObject json) {
+        if (!json.has("adminUsername") || !json.has("adminPassword")) {
+            return json;
+        }
+        com.google.gson.JsonElement password = json.get("adminPassword");
+        JsonObject ordered = new JsonObject();
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : json.entrySet()) {
+            if ("adminPassword".equals(entry.getKey())) {
+                continue; // re-placed right after adminUsername below
+            }
+            ordered.add(entry.getKey(), entry.getValue());
+            if ("adminUsername".equals(entry.getKey())) {
+                ordered.add("adminPassword", password);
+            }
+        }
+        return ordered;
     }
 
     /**
@@ -1365,7 +1506,7 @@ public class MariadbProfile {
                 writer.write(String.format("%s=%s%n", key, value));
             }
         }
-        this.configFilePath = configPath.toAbsolutePath().toString();
+        this.configFilePath = PathUtils.toRelative(configPath);
         keysInFile.clear();
         keysInFile.addAll(configuration.keySet());
     }
@@ -1457,7 +1598,7 @@ public class MariadbProfile {
         if (!existed && updates.values().stream().allMatch(java.util.Objects::isNull)) return;
         String updated = updateConfigContent(original, updates);
         writeFilePreservingAttributes(path, updated, existed, original);
-        configFilePath = path.toAbsolutePath().toString();
+        configFilePath = PathUtils.toRelative(path);
         keysInFile.clear();
         keysInFile.addAll(configKeys(updated));
     }
@@ -1692,7 +1833,7 @@ public class MariadbProfile {
         if (configPath == null || !Files.exists(configPath))
             return;
 
-        this.configFilePath = configPath.toAbsolutePath().toString();
+        this.configFilePath = PathUtils.toRelative(configPath);
 
         try (BufferedReader reader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
             String line;

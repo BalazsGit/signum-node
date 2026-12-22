@@ -147,6 +147,8 @@ public class JdbcConfigurationPanel extends RowTablePanel {
     private final JLabel validationLabel;
     private final JLabel missingDatabaseLabel, missingUserLabel;
     private JLabel previewLabel;
+    /** The JDBC URL preview row — the anchor above which the host's Auto Start/Stop row is inserted. */
+    private JPanel jdbcUrlRow;
 
     // --- Slot overlays (one visual row, two implementations) ---
     private final JPanel dbSlot;      // "FILE" = dbCombo, "TEXT" = databaseField
@@ -327,9 +329,9 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         addRow(passLabel, passField);
         // Keep the text and optional scrollbar at their full preferred height.
         previewLabel = label(rowLabel("JDBC URL"));
-        JPanel previewRow = scrollablePreview(previewLabel, previewField);
-        markRowStart(previewRow);
-        add(previewRow, "span 2, w 0::, h pref!, growx, wrap");
+        jdbcUrlRow = scrollablePreview(previewLabel, previewField);
+        markRowStart(jdbcUrlRow);
+        add(jdbcUrlRow, "span 2, w 0::, h pref!, growx, wrap");
 
         installListeners();
         installStateRenderers();
@@ -404,6 +406,30 @@ public class JdbcConfigurationPanel extends RowTablePanel {
         row.add(label);
         row.add(field);
         return GuiUtils.createHorizontalOverflowPanel(row);
+    }
+
+    /**
+     * Inserts the host's DB-engine Auto Start/Stop row directly above the JDBC URL
+     * preview. The row is owned by the host ({@code NodeConfigurationPanel}, which
+     * persists the node-profile flags) but is anchored here so it sits just above the
+     * URL rather than below the whole editor.
+     *
+     * @param row the Auto Start/Stop row (a full-width container holding the two boxes)
+     */
+    public void addAutoDbRow(JComponent row) {
+        // JDK 25 removed Container#getComponentIndex — locate the preview row's index manually.
+        java.awt.Component[] siblings = getComponents();
+        int previewIndex = siblings.length - 1;
+        for (int i = 0; i < siblings.length; i++) {
+            if (siblings[i] == jdbcUrlRow) {
+                previewIndex = i;
+                break;
+            }
+        }
+        // "wrap" is what keeps the JDBC URL preview on its own line BELOW the
+        // two checkboxes: without it, MigLayout drops the (span 2) preview row
+        // onto the same line, to the right of the boxes.
+        add(row, "span 2, gaptop 4, wrap", previewIndex);
     }
 
     /** A CardLayout slot: the named cards share one layout cell. */

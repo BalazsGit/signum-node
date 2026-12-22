@@ -2188,7 +2188,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             return;
         }
         try {
-            File configFile = new File(currentProfile.getConfigFilePath());
+            File configFile = PathUtils.resolvePath(currentProfile.getConfigFilePath()).toFile();
             if (configFile.exists()) {
                 Desktop.getDesktop().open(configFile);
             } else {
@@ -4085,7 +4085,7 @@ public class MariaDBLegacyProfilePanel extends JPanel {
             updateConfigFileBtn.setEnabled(!isNoProfileSelected && step2Completed);
         if (openConfigFileBtn != null) {
             String configPath = currentProfile.getConfigFilePath();
-            boolean configExists = configPath != null && !configPath.isEmpty() && new File(configPath).isFile();
+            boolean configExists = configPath != null && !configPath.isEmpty() && PathUtils.resolvePath(configPath).toFile().isFile();
             openConfigFileBtn.setVisible(configExists);
             openConfigFileBtn.setEnabled(configExists && !isNoProfileSelected);
         }

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -21,6 +22,8 @@ import javax.swing.UIManager;
 import javax.swing.border.Border;
 import javax.swing.border.EmptyBorder;
 import java.awt.Component;
+import java.awt.FlowLayout;
+import java.awt.GraphicsEnvironment;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,8 +31,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import org.mockito.MockedStatic;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -1130,6 +1135,61 @@ class JdbcConfigurationPanelTest {
                 "the preview must NOT carry the L&F text-box frame; got " + field.getBorder());
         assertEquals(ConfigurationUtils.standardControlHeight(), field.getPreferredSize().height,
                 "the preview must share the standard one-line height of the regular inputs");
+    }
+
+    @Test
+    @DisplayName("the Auto Start/Stop row sits on its own line above the JDBC URL preview")
+    void autoDbRowSitsOnItsOwnLineAboveThePreview() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "requires a display");
+        AtomicReference<Object[]> refs = new AtomicReference<>();
+        final Exception[] err = new Exception[1];
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                JdbcConfigurationPanel panel = buildPanel(linkChanges);
+                // The same row the host builds (NodeConfigurationPanel#autoDbRow).
+                JPanel autoRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+                autoRow.setOpaque(false);
+                autoRow.add(new JCheckBox("Auto Start Database"));
+                autoRow.add(new JCheckBox("Auto Stop Database"));
+                panel.addAutoDbRow(autoRow);
+                JFrame owner = new JFrame("jdbc-auto-row");
+                owner.add(panel);
+                owner.setSize(900, 700);
+                owner.setVisible(true);
+                refs.set(new Object[] { panel, autoRow, owner });
+            } catch (Throwable t) {
+                err[0] = new RuntimeException(t);
+            }
+        });
+        if (err[0] != null) {
+            throw err[0];
+        }
+        JdbcConfigurationPanel panel = (JdbcConfigurationPanel) refs.get()[0];
+        JPanel autoRow = (JPanel) refs.get()[1];
+        JFrame owner = (JFrame) refs.get()[2];
+        try {
+            for (int i = 0; i < 2; i++) {
+                Thread.sleep(300);
+                SwingUtilities.invokeAndWait(() -> { /* EDT barrier */ });
+            }
+            final int[] autoBottom = new int[1];
+            final int[] previewTop = new int[1];
+            SwingUtilities.invokeAndWait(() -> {
+                autoBottom[0] = autoRow.getY() + autoRow.getHeight();
+                // The preview field is nested (overflow panel -> row); walk up to the
+                // panel's direct child (the JDBC URL row) for a panel-relative Y.
+                Component row = panel.getPreviewField();
+                while (row.getParent() != null && row.getParent() != panel) {
+                    row = row.getParent();
+                }
+                previewTop[0] = row.getY();
+            });
+            assertTrue(autoBottom[0] <= previewTop[0] + 1,
+                    "the Auto Start/Stop row must be on its own line ABOVE the JDBC URL preview, "
+                            + "not beside it (autoBottom=" + autoBottom[0] + ", previewTop=" + previewTop[0] + ")");
+        } finally {
+            SwingUtilities.invokeAndWait(owner::dispose);
+        }
     }
 
     @Test

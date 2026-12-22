@@ -86,6 +86,15 @@ class NodeConfigurationPanelComboSearchTest {
                         .getListCellRendererComponent(list, "WAL", 0, true, false).getForeground());
                 assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
                         .getListCellRendererComponent(list, "DELETE", 1, true, false).getForeground());
+                // The CLOSED (main field) value carries the same selected blue the
+                // dropdown paints on the selected unsaved value — the cue is not
+                // only visible while the popup is open.
+                java.lang.reflect.Method updateColorMethod = NodeConfigurationPanel.class
+                        .getDeclaredMethod("updateColor", JComponent.class, String.class, String.class);
+                updateColorMethod.setAccessible(true);
+                updateColorMethod.invoke(panel[0], combo,
+                        Props.DB_SQLITE_JOURNAL_MODE.getName(), "NORMAL");
+                assertEquals(GuiColors.getSelected(), combo.getForeground());
                 ComboSearchHighlightRenderer searchRenderer = new ComboSearchHighlightRenderer();
                 searchRenderer.setDelegateRenderer(combo.getRenderer());
                 searchRenderer.setBand("of", Color.YELLOW);
@@ -102,6 +111,9 @@ class NodeConfigurationPanelComboSearchTest {
                 ConfigurationUtils.SHOW_SELECTED_COMBO_COLOR = false;
                 assertEquals(GuiColors.getUnsaved(), combo.getRenderer()
                         .getListCellRendererComponent(list, "OFF", -1, false, false).getForeground());
+                updateColorMethod.invoke(panel[0], combo,
+                        Props.DB_SQLITE_JOURNAL_MODE.getName(), "NORMAL");
+                assertEquals(GuiColors.getUnsaved(), combo.getForeground());
                 AtomicReference<List<HelpDialog.LegendItem>> legend = new AtomicReference<>();
                 try (org.mockito.MockedStatic<HelpDialog> dialogs = org.mockito.Mockito.mockStatic(HelpDialog.class)) {
                     dialogs.when(() -> HelpDialog.showValues(org.mockito.ArgumentMatchers.any(),

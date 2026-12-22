@@ -152,6 +152,9 @@ public final class ColorPaletteManager {
         colors.put("gui.contrast.red", new Color(255, 120, 120));
         colors.put("gui.status.consistent", new Color(0, 128, 0));
         colors.put("gui.help.icon", new Color(128, 128, 128));
+        // Validation-error text (e.g., profile-name live validation) — a distinct
+        // dark red, deliberately separate from the lighter contrast red above.
+        colors.put("gui.validation.error", new Color(0xC0, 0x39, 0x2B));
         // Node status SSOT colors (shared by tab header, info bar and toolbar).
         colors.put("gui.state.transition", new Color(255, 193, 7));
         colors.put("gui.state.ready", new Color(100, 149, 237));

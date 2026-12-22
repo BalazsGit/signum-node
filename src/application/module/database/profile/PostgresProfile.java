@@ -123,6 +123,12 @@ public class PostgresProfile {
     private final List<DatabaseInfo> createdDatabases = new ArrayList<>();
     private final List<UserInfo> createdUsers = new ArrayList<>();
     private String configFilePath;
+    // Whether the application should start this database instance automatically
+    // when it launches (auto-start) and stop it automatically on shutdown
+    // (auto-stop). The database profile is the single source of truth for both;
+    // the Node Configuration panel edits the currently-linked profile's values.
+    private boolean autoStart;
+    private boolean autoStop;
 
     private final Map<String, String> configuration = new LinkedHashMap<>();
     private final Set<String> visibleProperties = new LinkedHashSet<>();
@@ -192,6 +198,8 @@ public class PostgresProfile {
         this.adminUsername = getString(json, "adminUsername", "postgres");
         this.adminPassword = getString(json, "adminPassword", "");
         this.configFilePath = getString(json, "configFilePath", null);
+        this.autoStart = getBoolean(json, "autoStart");
+        this.autoStop = getBoolean(json, "autoStop");
 
         loadSettingsFromConfig();
 
@@ -237,12 +245,70 @@ public class PostgresProfile {
         return json.has(memberName) && !json.get(memberName).isJsonNull() && json.get(memberName).getAsBoolean();
     }
 
+    /**
+     * Whether the application starts this database instance automatically when
+     * it launches.
+     *
+     * @return {@code true} if auto-start is enabled for this profile
+     */
+    public boolean isAutoStart() {
+        return autoStart;
+    }
+
+    /**
+     * Sets whether the application starts this database instance automatically
+     * when it launches.
+     *
+     * @param autoStart the desired auto-start state (persist via {@link #saveToProfileJson})
+     */
+    public void setAutoStart(boolean autoStart) {
+        this.autoStart = autoStart;
+    }
+
+    /**
+     * Whether the application stops this database instance automatically on
+     * shutdown.
+     *
+     * @return {@code true} if auto-stop is enabled for this profile
+     */
+    public boolean isAutoStop() {
+        return autoStop;
+    }
+
+    /**
+     * Sets whether the application stops this database instance automatically on
+     * shutdown.
+     *
+     * @param autoStop the desired auto-stop state (persist via {@link #saveToProfileJson})
+     */
+    public void setAutoStop(boolean autoStop) {
+        this.autoStop = autoStop;
+    }
+
+    /**
+     * Persists the auto start/stop flags to this profile's metadata file (the
+     * single source of truth), updating the in-memory state and the on-disk
+     * document in one conflict-checked write.
+     *
+     * @param autoStart whether the application starts this instance at launch
+     * @param autoStop  whether the application stops this instance on shutdown
+     * @throws IOException if the metadata file cannot be read or written, or it
+     *                     changed concurrently
+     */
+    public void setAutoStartAndStop(boolean autoStart, boolean autoStop) throws IOException {
+        saveToProfileJson(Map.of("autoStart", autoStart, "autoStop", autoStop));
+        this.autoStart = autoStart;
+        this.autoStop = autoStop;
+    }
+
     public JsonObject toJsonObject() {
         JsonObject json = new JsonObject();
         json.addProperty("step1Completed", step1Completed);
         json.addProperty("step2Completed", step2Completed);
         json.addProperty("step3Completed", step3Completed);
         json.addProperty("isReady", isReady);
+        json.addProperty("autoStart", autoStart);
+        json.addProperty("autoStop", autoStop);
         if (installedVersion != null)
             json.addProperty("installedVersion", installedVersion);
         if (downloadedVersion != null)
@@ -620,7 +686,7 @@ public class PostgresProfile {
         loadSettingsFromConfig();
         saveConfiguration(initialConfiguration);
 
-        String initializedConfigPath = getConfigPath().toAbsolutePath().toString();
+        String initializedConfigPath = PathUtils.toRelative(getConfigPath());
         Map<String, Object> metadata = new HashMap<>();
         metadata.put("step2Completed", true);
         metadata.put("configFilePath", initializedConfigPath);
@@ -893,7 +959,7 @@ public class PostgresProfile {
                 else
                     json.add(k, GSON.toJsonTree(v));
             });
-            return json;
+            return reorderAdminCredentials(json);
         });
         if (checkMetadataConflicts) {
             for (String key : updates.keySet()) {
@@ -905,6 +971,36 @@ public class PostgresProfile {
                 }
             }
         }
+    }
+
+    /**
+     * Reorders the metadata document so that {@code adminPassword} immediately
+     * follows {@code adminUsername}. The two credential keys are written at
+     * different points in the profile's lifecycle (a fresh profile starts
+     * without them, so their first insertion order — which follows the caller's
+     * {@code updates} map, often a {@link HashMap} — is not the desired pairing),
+     * so the on-disk order of the pair is not otherwise guaranteed. When either
+     * key is absent the document is returned unchanged.
+     *
+     * @param json the merged document
+     * @return a document with the admin credentials adjacent and correctly ordered
+     */
+    private static JsonObject reorderAdminCredentials(JsonObject json) {
+        if (!json.has("adminUsername") || !json.has("adminPassword")) {
+            return json;
+        }
+        JsonElement password = json.get("adminPassword");
+        JsonObject ordered = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : json.entrySet()) {
+            if ("adminPassword".equals(entry.getKey())) {
+                continue; // re-placed right after adminUsername below
+            }
+            ordered.add(entry.getKey(), entry.getValue());
+            if ("adminUsername".equals(entry.getKey())) {
+                ordered.add("adminPassword", password);
+            }
+        }
+        return ordered;
     }
 
     void enableMetadataConflictChecks() {

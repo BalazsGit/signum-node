@@ -26,6 +26,11 @@ import javax.swing.border.Border;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.TitledBorder;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.text.Document;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -188,6 +193,48 @@ public class ConfigurationUtils {
     }
 
     /**
+     * Client-property key: set once the search field's clear (X) behavior has
+     * been installed. Guards against double-installing the listeners — the
+     * styling is re-applied on every L&amp;F / font change (see the
+     * {@link SearchMatchPanel} find field's {@code updateUI} override), so the
+     * install must be idempotent.
+     */
+    private static final String SEARCH_CLEAR_INSTALLED =
+            ConfigurationUtils.class.getName() + ".searchClearInstalled";
+
+    /**
+     * Client-property key holding the field's current clear (X) icon, refreshed
+     * on every {@link #applySearchFieldStyle} call so it tracks the current font
+     * size (an L&amp;F / font change yields a new-size icon).
+     */
+    private static final String SEARCH_CLEAR_ICON_KEY =
+            ConfigurationUtils.class.getName() + ".searchClearIcon";
+
+    /**
+     * Extra width (px) around the clear (X) icon that still counts as a hit —
+     * the field's right content inset (~6px, see {@link #padToStandardHeight})
+     * plus the L&amp;F border and a small tap margin, so the whole affordance is
+     * comfortably clickable.
+     */
+    private static final int CLEAR_HIT_MARGIN_PX = 10;
+
+    /**
+     * Client-property key holding the field's clear (X) {@link DocumentListener}
+     * (created once, then re-attached to the field's live document as needed).
+     */
+    private static final String SEARCH_CLEAR_DOC_LISTENER =
+            ConfigurationUtils.class.getName() + ".searchClearDocListener";
+
+    /**
+     * Client-property key: the {@link Document} the clear (X) listener is
+     * currently attached to — used to detect (and re-attach on) the document
+     * replacement that happens while the {@link SearchMatchPanel} field is
+     * still being constructed (see {@link #installSearchFieldClearBehavior}).
+     */
+    private static final String SEARCH_CLEAR_DOC =
+            ConfigurationUtils.class.getName() + ".searchClearDoc";
+
+    /**
      * Creates a search / filter text field with the FlatLaf search-field
      * look — the SAME recipe the FlatLaf demo's "Basic components" panel
      * uses for its search box: FlatLaf's leading magnifier icon (tinted
@@ -222,6 +269,9 @@ public class ConfigurationUtils {
      */
     public static void applySearchFieldStyle(JTextField field, String placeholderText) {
         field.putClientProperty(FlatClientProperties.TEXT_FIELD_LEADING_ICON, new FlatSearchIcon());
+        // Refresh the clear (X) icon so it tracks the current font size; the
+        // trailing affordance itself is shown/hidden from the live text below.
+        field.putClientProperty(SEARCH_CLEAR_ICON_KEY, GuiIcons.cross(GuiIcons.sizeSmall()));
         if (placeholderText != null && !placeholderText.isBlank()) {
             field.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, placeholderText);
         }
@@ -229,6 +279,125 @@ public class ConfigurationUtils {
         Border fieldBorder = UIManager.getBorder("TextField.border");
         field.setBorder(fieldBorder);
         padToStandardHeight(field, fieldBorder, 0);
+        installSearchFieldClearBehavior(field);
+    }
+
+    /**
+     * Installs the central one-click <b>clear (X)</b> behavior on a search field:
+     * a trailing close icon that appears while the field has text and, on a
+     * single click, clears the field and returns focus to it.
+     * <p>
+     * Idempotent: the listeners are added only once (the styling — and therefore
+     * this install — is re-applied on every L&amp;F / font change, see the
+     * {@link SearchMatchPanel} find field's {@code updateUI} override), but the
+     * trailing icon's visibility is re-synced from the current text on every
+     * call. Both {@link #createSearchField(String)} and the {@link SearchMatchPanel}
+     * find box route through here, so every search field in the node / database /
+     * logging / color panels gains the affordance in exactly one place.
+     *
+     * @param field the styled search field (must not be null)
+     */
+    public static void installSearchFieldClearBehavior(JTextField field) {
+        // The clear (X) MouseListener is added once (idempotent) — re-styling
+        // (an L&F / font change re-applies this) must not stack another listener.
+        if (!Boolean.TRUE.equals(field.getClientProperty(SEARCH_CLEAR_INSTALLED))) {
+            field.putClientProperty(SEARCH_CLEAR_INSTALLED, Boolean.TRUE);
+            field.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent e) {
+                    // Intercept the click only while the clear icon is actually
+                    // shown (the field has text); otherwise a click in the field's
+                    // right area should place the caret, not clear an empty box.
+                    if (!field.getText().isEmpty() && isOverClearIcon(field, e.getX(), e.getY())) {
+                        clearSearchField(field);
+                    }
+                }
+            });
+        }
+        // The clear (X) DocumentListener must live on the field's CURRENT document.
+        // During the SearchMatchPanel field's construction its updateUI() override
+        // re-runs this styling on a still-transient document, so a one-shot install
+        // would attach the listener to a document that is later replaced and left
+        // orphaned — the typed text would then never re-show the icon. Re-attach to
+        // the live document on every call; the construction's final call lands it on
+        // the document setText actually updates.
+        Document currentDoc = field.getDocument();
+        DocumentListener docListener = (DocumentListener) field.getClientProperty(SEARCH_CLEAR_DOC_LISTENER);
+        if (docListener == null) {
+            docListener = new DocumentListener() {
+                @Override
+                public void insertUpdate(DocumentEvent e) {
+                    syncSearchClearIcon(field);
+                }
+
+                @Override
+                public void removeUpdate(DocumentEvent e) {
+                    syncSearchClearIcon(field);
+                }
+
+                @Override
+                public void changedUpdate(DocumentEvent e) {
+                    syncSearchClearIcon(field);
+                }
+            };
+            field.putClientProperty(SEARCH_CLEAR_DOC_LISTENER, docListener);
+        }
+        if (currentDoc != null) {
+            Object attachedTo = field.getClientProperty(SEARCH_CLEAR_DOC);
+            if (attachedTo != currentDoc) {
+                if (attachedTo instanceof Document oldDoc) {
+                    oldDoc.removeDocumentListener(docListener);
+                }
+                currentDoc.addDocumentListener(docListener);
+                field.putClientProperty(SEARCH_CLEAR_DOC, currentDoc);
+            }
+        }
+        syncSearchClearIcon(field);
+    }
+
+    /**
+     * Clears a search field's text in one step and returns focus to it, so the
+     * user can immediately type a new query. The document listeners fire (the
+     * trailing icon hides and the owning panel re-derives its filtered state).
+     *
+     * @param field the search field to clear (must not be null)
+     */
+    public static void clearSearchField(JTextField field) {
+        field.setText("");
+        field.requestFocusInWindow();
+    }
+
+    /**
+     * Shows the trailing clear (X) icon while the field has text and hides it
+     * otherwise, so a fresh / cleared search box carries no affordance.
+     *
+     * @param field the styled search field (must not be null)
+     */
+    private static void syncSearchClearIcon(JTextField field) {
+        boolean hasText = !field.getText().isEmpty();
+        field.putClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON,
+                hasText ? field.getClientProperty(SEARCH_CLEAR_ICON_KEY) : null);
+    }
+
+    /**
+     * Hit-test for the trailing clear (X) icon: the icon sits in the field's
+     * right area (a square of the current icon size, inset from the right
+     * edge), so the whole trailing column of the field's height is the
+     * clickable region.
+     *
+     * @param field the styled search field (must not be null)
+     * @param x     the click x in the field's coordinate space
+     * @param y     the click y in the field's coordinate space
+     * @return {@code true} while the click lands on the trailing clear icon
+     */
+    static boolean isOverClearIcon(JTextField field, int x, int y) {
+        int width = field.getWidth();
+        int height = field.getHeight();
+        if (width <= 0 || y < 0 || y >= height) {
+            return false;
+        }
+        int iconSize = GuiIcons.sizeSmall();
+        return x >= width - iconSize - CLEAR_HIT_MARGIN_PX;
     }
 
     /**

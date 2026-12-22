@@ -10,13 +10,16 @@ import application.module.node.gui.wizard.steps.MariaDBUsersStep;
 import application.utils.gui.ConfigurationUtils;
 import application.utils.gui.CheckboxGroupPanel;
 import application.utils.gui.GuiColors;
+import application.utils.gui.GuiConstants;
 import application.utils.gui.GuiFontManager;
 import application.utils.gui.HelpButton;
+import application.utils.gui.ProfileActionIcon;
 import application.utils.gui.HelpDialog;
 import application.utils.gui.ResponsiveToolbarScrollPane;
 import application.utils.gui.SearchMatchLabel;
 import application.utils.gui.SearchMatchPanel;
 import application.utils.gui.SearchValueHighlight;
+import jiconfont.icons.font_awesome.FontAwesome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -131,6 +134,18 @@ public class MariaDBConfigurationPanel extends JPanel {
     private final MariaDBServerTasks.Listener stateListener;
     private boolean disposed;
     private Runnable dirtyStatusListener;
+    /** The host-level profile lifecycle (New / Delete) — set once the tab container builds this panel. */
+    private DatabaseProfileHost profileHost;
+    /** Profile toolbar: create a new profile (the wizard). */
+    private JButton newProfileBtn;
+    /** Profile toolbar: reset the instance editor to the engine's built-in defaults (unsaved). */
+    private JButton resetDefaultsBtn;
+    /** Profile toolbar: discard unsaved changes, restore the editor to the saved (on-disk) state. */
+    private JButton resetSavedBtn;
+    /** Profile toolbar: re-read the profile from disk (discarding unsaved changes). */
+    private JButton reloadProfileBtn;
+    /** Profile toolbar: permanently delete this profile (the host confirms + stops + removes). */
+    private JButton deleteProfileBtn;
     private final Map<JPanel, DisabledSection> disabledSections = new java.util.IdentityHashMap<>();
 
     /** The section stack (the vertical BoxLayout content below the search row). */
@@ -139,6 +154,10 @@ public class MariaDBConfigurationPanel extends JPanel {
     private final SearchMatchPanel searchPanel;
     private final JCheckBox showUnsaved;
     private final JCheckBox showSaved;
+    /** Auto-start with the application (persisted to the profile metadata SSOT). */
+    private JCheckBox autoStartCheck;
+    /** Auto-stop on shutdown (persisted to the profile metadata SSOT). */
+    private JCheckBox autoStopCheck;
     /** The live search matches (component + occurrence range), in display order. */
     private final List<Match> searchMatches = new ArrayList<>();
     private final Map<JComboBox<?>, Runnable> comboRendererRestorers = new java.util.IdentityHashMap<>();
@@ -233,7 +252,14 @@ public class MariaDBConfigurationPanel extends JPanel {
         JScrollPane searchScroll = new ResponsiveToolbarScrollPane(
                 searchWrap, new Insets(0, SEARCH_ROW_INSET_LR_PX, 0, SEARCH_ROW_INSET_R_PX), false);
         searchScroll.setBorder(new EmptyBorder(SEARCH_ROW_PADDING_PX, 0, SEARCH_ROW_PADDING_PX, 0));
-        add(searchScroll, BorderLayout.NORTH);
+        // The profile-action toolbar (the node/profile/configuration pattern) sits
+        // above the search row: New / Reset to Defaults / Reset to Saved / Reload /
+        // Delete / Help, driving this profile's lifecycle.
+        JPanel topArea = new JPanel(new BorderLayout(0, 0));
+        topArea.setOpaque(false);
+        topArea.add(buildProfileToolbar(), BorderLayout.NORTH);
+        topArea.add(searchScroll, BorderLayout.CENTER);
+        add(topArea, BorderLayout.NORTH);
         JScrollPane sectionsScroll = new WizardScrollPane(sectionsPanel,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         sectionsScroll.setName("configuration.sectionsScroll");
@@ -355,8 +381,49 @@ public class MariaDBConfigurationPanel extends JPanel {
                     + "offered (the Databases and Users sections become available)."));
             HelpDialog.show(help, "Instance", content);
         });
-        body.add(actionRow(initializeActionButton, help), BorderLayout.SOUTH);
+        JPanel instanceSouth = new JPanel(new BorderLayout(0, 4));
+        instanceSouth.setOpaque(false);
+        instanceSouth.add(actionRow(initializeActionButton, help), BorderLayout.NORTH);
+        instanceSouth.add(buildAutoLifecycleRow(), BorderLayout.SOUTH);
+        body.add(instanceSouth, BorderLayout.SOUTH);
         return titledSection("Instance", body);
+    }
+
+    /**
+     * The auto start/stop row of the Instance section. These two flags are the
+     * single source of truth for the application-managed lifecycle of this database
+     * instance (auto-start on launch, auto-stop on shutdown) and are persisted
+     * directly to the profile's metadata file; the Node Configuration panel edits
+     * the same flags for the currently-linked profile.
+     */
+    private JPanel buildAutoLifecycleRow() {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, ACTION_ROW_GAP_PX, 0));
+        row.setOpaque(false);
+        autoStartCheck = new JCheckBox("Auto-start with the application");
+        autoStopCheck = new JCheckBox("Auto-stop on shutdown");
+        autoStartCheck.setName("instance.autoStartCheck");
+        autoStopCheck.setName("instance.autoStopCheck");
+        autoStartCheck.setSelected(profile.isAutoStart());
+        autoStopCheck.setSelected(profile.isAutoStop());
+        autoStartCheck.setToolTipText("When checked, the application starts this MariaDB instance when it launches.");
+        autoStopCheck.setToolTipText("When checked, the application stops this MariaDB instance when it shuts down.");
+        autoStartCheck.addActionListener(ignored -> persistAutoLifecycle());
+        autoStopCheck.addActionListener(ignored -> persistAutoLifecycle());
+        row.add(autoStartCheck);
+        row.add(autoStopCheck);
+        return row;
+    }
+
+    /** Persists the current auto start/stop checkbox state to the profile metadata. */
+    private void persistAutoLifecycle() {
+        boolean start = autoStartCheck.isSelected();
+        boolean stop = autoStopCheck.isSelected();
+        try {
+            profile.setAutoStartAndStop(start, stop);
+        } catch (Exception e) {
+            LOGGER.warn("Could not save auto start/stop for MariaDB profile '{}': {}",
+                    profile.getProfileName(), e.getMessage());
+        }
     }
 
     /**
@@ -594,6 +661,174 @@ public class MariaDBConfigurationPanel extends JPanel {
 
     private void notifyDirtyStatusChanged() {
         if (constructed && !disposed && dirtyStatusListener != null) dirtyStatusListener.run();
+    }
+
+    // ── Profile toolbar (node/profile/configuration pattern) ────────────────
+
+    /**
+     * Sets the host-level profile lifecycle (the tab container drives New / Delete).
+     *
+     * @param host the owning engine panel (never {@code null} in normal use)
+     */
+    void setProfileHost(DatabaseProfileHost host) {
+        this.profileHost = host;
+    }
+
+    /**
+     * Builds the profile-action toolbar (the node/profile/configuration pattern):
+     * six icon buttons — New, Reset to Defaults, Reset to Saved, Reload, Delete and
+     * Help — sized, spaced and wrapped exactly like the shared profile toolbars
+     * (the SQLite / module-logging SSOT). New and Delete are driven by the host
+     * ({@link #profileHost}); the rest act on this profile's editor.
+     *
+     * @return the responsive toolbar scroll pane to add at the top of the panel
+     */
+    private JScrollPane buildProfileToolbar() {
+        JPanel row = ConfigurationUtils.createProfileToolbarRow();
+
+        newProfileBtn = new JButton();
+        newProfileBtn.setName("profileToolbar.newProfile");
+        newProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "New Profile<br><br>Creates a new MariaDB profile via the setup wizard "
+                        + "(engine install + optional database setup)."));
+        newProfileBtn.addActionListener(e -> openNewProfile());
+        row.add(newProfileBtn);
+
+        resetDefaultsBtn = new JButton();
+        resetDefaultsBtn.setName("profileToolbar.resetDefaults");
+        resetDefaultsBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Defaults<br><br>Copies the MariaDB engine's built-in default instance values "
+                        + "into the current editor (unsaved). Does not write the configuration file."));
+        resetDefaultsBtn.addActionListener(e -> resetToDefaults());
+        row.add(resetDefaultsBtn);
+
+        resetSavedBtn = new JButton();
+        resetSavedBtn.setName("profileToolbar.resetSaved");
+        resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Discards unsaved changes, restoring the editor to the profile's "
+                        + "saved (on-disk) content. Does not save."));
+        resetSavedBtn.addActionListener(e -> resetFromSaved());
+        row.add(resetSavedBtn);
+
+        reloadProfileBtn = new JButton();
+        reloadProfileBtn.setName("profileToolbar.reload");
+        reloadProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reload Configuration<br><br>Re-reads this profile from disk (e.g. after external edits). "
+                        + "Unsaved changes in the editor are discarded."));
+        reloadProfileBtn.addActionListener(e -> reloadProfile());
+        row.add(reloadProfileBtn);
+
+        deleteProfileBtn = new JButton();
+        deleteProfileBtn.setName("profileToolbar.delete");
+        deleteProfileBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Delete Profile<br><br>Permanently deletes this MariaDB profile. If the instance is running "
+                        + "it is stopped first, the profile directory is removed and the tab closed."));
+        deleteProfileBtn.addActionListener(e -> deleteProfile());
+        row.add(deleteProfileBtn);
+
+        // New / Reset to Defaults / Reload / Delete map to the profile-action icon
+        // catalog; Reset to Saved and Help are styled explicitly (the disk glyph in
+        // the saved color, the question-circle glyph in the button color).
+        ConfigurationUtils.configureProfileToolbar(newProfileBtn, null, null, null, deleteProfileBtn,
+                reloadProfileBtn, null, resetDefaultsBtn, null, null);
+        ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+
+        JButton helpBtn = new JButton();
+        helpBtn.setName("profileToolbar.help");
+        helpBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Help<br><br>Explains MariaDB profiles and the actions available in this toolbar."));
+        helpBtn.addActionListener(e -> showProfileHelp());
+        ConfigurationUtils.styleProfileIconButton(helpBtn, FontAwesome.QUESTION_CIRCLE, GuiColors.getButtonIcon(),
+                GuiConstants.getToolBarIconSize());
+        row.add(helpBtn);
+
+        return ConfigurationUtils.wrapProfileToolbarRow(row);
+    }
+
+    /** New Profile toolbar action — the host opens the engine's new-profile wizard. */
+    private void openNewProfile() {
+        if (profileHost != null) {
+            profileHost.openNewProfile();
+        }
+    }
+
+    /** Delete Profile toolbar action — the host confirms, stops (if running) and removes. */
+    private void deleteProfile() {
+        if (profileHost != null) {
+            profileHost.deleteProfile(profile.getProfileName());
+        }
+    }
+
+    /** Reset to Defaults — sets the instance settings to the engine defaults (unsaved). */
+    private void resetToDefaults() {
+        profile.resetConfigurationToDefaults();
+        initializer.updateUIFromData();
+        refresh();
+        notifyDirtyStatusChanged();
+    }
+
+    /** Reset to Saved — discards unsaved changes, restoring the editor to the saved state. */
+    private void resetFromSaved() {
+        refreshEditorFromProfile();
+    }
+
+    /** Reload — (confirming while dirty) re-reads the profile from disk and refreshes the editor. */
+    private void reloadProfile() {
+        if (hasUnsavedChanges()) {
+            Object[] options = { "Discard and Reload", "Cancel" };
+            int result = JOptionPane.showOptionDialog(this,
+                    "You have unsaved changes. Are you sure you want to reload from disk and discard these changes?",
+                    "Confirm Reload", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[1]);
+            if (result != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+        try {
+            profile.reloadFromDisk();
+        } catch (java.io.IOException e) {
+            LOGGER.error("Failed to reload MariaDB profile '{}'", profile.getProfileName(), e);
+            JOptionPane.showMessageDialog(this, "Failed to reload the profile: " + e.getMessage(),
+                    "Reload", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        refreshEditorFromProfile();
+    }
+
+    /** Re-reads the instance editor and the embedded server-backed steps from the profile, then re-gates. */
+    private void refreshEditorFromProfile() {
+        initializer.updateUIFromData();
+        databasesStep.onExit(context);
+        usersStep.onExit(context);
+        databasesStep.onEnter(context);
+        usersStep.onEnter(context);
+        refresh();
+        notifyDirtyStatusChanged();
+    }
+
+    /**
+     * Builds the structured help content for the Help button (the compact
+     * {@link HelpDialog} with the toolbar actions listed alongside their actual
+     * icons — the same pattern as the node configuration panel's help).
+     */
+    private void showProfileHelp() {
+        JComponent content = HelpDialog.profileContent("MariaDB Profiles",
+                "A MariaDB profile is a self-contained, portable MariaDB server (binaries, data and my.ini) "
+                        + "with its own databases and users. Use the toolbar to manage profiles.");
+        javax.swing.JTabbedPane tabs = HelpDialog.tabs();
+        tabs.addTab("Toolbar actions", HelpDialog.toolbarActionsTab(
+                new HelpDialog.ActionItem(newProfileBtn.getIcon(), "New Profile",
+                        "Creates a new MariaDB profile via the setup wizard."),
+                new HelpDialog.ActionItem(resetDefaultsBtn.getIcon(), "Reset to Defaults",
+                        "Copies the engine's built-in default instance values into the editor (unsaved)."),
+                new HelpDialog.ActionItem(resetSavedBtn.getIcon(), "Reset to Saved",
+                        "Discards unsaved changes, restoring the editor to the profile's saved content."),
+                new HelpDialog.ActionItem(reloadProfileBtn.getIcon(), "Reload Configuration",
+                        "Re-reads the profile from disk, discarding unsaved changes."),
+                new HelpDialog.ActionItem(deleteProfileBtn.getIcon(), "Delete Profile",
+                        "Permanently deletes this profile (the instance is stopped first if running).")));
+        content.add(tabs);
+        HelpDialog.show(this, "MariaDB Profiles", content);
     }
 
     // ── Unified configuration search (plan §3.2 / §3.3) ──────────────────────

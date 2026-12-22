@@ -1,6 +1,8 @@
 package application.module.node.gui.wizard;
 
 import application.module.database.gui.DatabaseConfigurationPanel.DatabaseEngine;
+import application.module.database.profile.MariadbProfile;
+import application.module.database.profile.PostgresProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.gui.configuration.JdbcConfigurationPanel;
 import application.utils.gui.ConfigurationUtils;
@@ -21,6 +23,7 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JComboBox;
@@ -364,6 +367,8 @@ public class ServerDatabaseProfileWizard extends JDialog {
     private final JLabel testStatus = new JLabel(" ");
     private final javax.swing.JEditorPane preview = WizardTexts.info("", TEXT_WRAP_WIDTH);
     private final javax.swing.JEditorPane status = WizardTexts.info(" ", TEXT_WRAP_WIDTH);
+    private JCheckBox autoStartCheck;
+    private JCheckBox autoStopCheck;
 
     /** The profile name created by a successful "Create" (null until then / on cancel). */
     private String createdProfileName = null;
@@ -447,6 +452,11 @@ public class ServerDatabaseProfileWizard extends JDialog {
         testRow.add(testButton);
         testRow.add(testStatus);
         content.add(testRow);
+        content.add(Box.createVerticalStrut(8));
+
+        // Auto start/stop: the flags that drive the application-managed lifecycle
+        // of the created profile (persisted to the profile's metadata file).
+        content.add(buildAutoLifecycleRow());
         content.add(Box.createVerticalStrut(10));
 
         // The live preview: the profile directory + the composed JDBC URL.
@@ -502,6 +512,43 @@ public class ServerDatabaseProfileWizard extends JDialog {
         JLabel l = new JLabel(text);
         GuiFontManager.applyDefaultFont(l);
         return l;
+    }
+
+    /**
+     * The auto start/stop row of the form. These flags drive the application-managed
+     * lifecycle of the created profile and are persisted to the profile's metadata
+     * file (the single source of truth).
+     */
+    private JComponent buildAutoLifecycleRow() {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(0f);
+        autoStartCheck = new JCheckBox("Auto-start with the application");
+        autoStopCheck = new JCheckBox("Auto-stop on shutdown");
+        autoStartCheck.setName("wizard.autoStartCheck");
+        autoStopCheck.setName("wizard.autoStopCheck");
+        autoStartCheck.setToolTipText("When checked, the application starts this "
+                + engine.getDisplayName() + " instance when it launches.");
+        autoStopCheck.setToolTipText("When checked, the application stops this "
+                + engine.getDisplayName() + " instance when it shuts down.");
+        row.add(autoStartCheck);
+        row.add(autoStopCheck);
+        return row;
+    }
+
+    /** Persists the auto start/stop flags onto the just-created profile metadata. */
+    private void persistAutoFlags(String name) {
+        boolean start = autoStartCheck != null && autoStartCheck.isSelected();
+        boolean stop = autoStopCheck != null && autoStopCheck.isSelected();
+        try {
+            if (engine == DatabaseEngine.MARIADB) {
+                new MariadbProfile(name).setAutoStartAndStop(start, stop);
+            } else if (engine == DatabaseEngine.POSTGRESQL) {
+                PostgresProfile.loadExisting(name).setAutoStartAndStop(start, stop);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Could not save auto start/stop for {} profile '{}'", engine, name, e);
+        }
     }
 
     private JPanel buildButtons() {
@@ -650,6 +697,8 @@ public class ServerDatabaseProfileWizard extends JDialog {
         }
         try {
             createdProfileName = createProfile(name, url, user, pass);
+            // Persist the auto start/stop flags onto the created profile (the SSOT).
+            persistAutoFlags(name);
         } catch (RuntimeException ex) {
             LOGGER.warn("Could not create the {} database profile '{}'", engine, name, ex);
             status.setForeground(GuiColors.getContrastRed());

@@ -274,6 +274,17 @@ public final class GuiColors {
         return ColorPaletteManager.getColor("gui.contrast.red");
     }
 
+    /**
+     * Gets the color for validation-error text (e.g., a field that fails live
+     * validation). A distinct dark red, separate from the lighter
+     * {@link #getContrastRed()}.
+     *
+     * @return The color for validation-error text.
+     */
+    public static Color getValidationError() {
+        return ColorPaletteManager.getColor("gui.validation.error");
+    }
+
     public static Color getStatusConsistent() {
         return ColorPaletteManager.getColor("gui.status.consistent");
     }

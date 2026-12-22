@@ -37,10 +37,16 @@ public class DatabaseModule implements Module {
             logMonitor = new MariaDBLogMonitor();
             logMonitor.start();
         }
+        // Bring up every database profile flagged for auto-start (non-blocking).
+        DatabaseAutoLifecycle.startAutoStartedDatabases();
     }
 
     @Override
     public void stop() {
+        // Stop every database profile flagged for auto-stop. This module has NORMAL
+        // priority, so it is stopped after the node module (HIGHEST) has released its
+        // connections; then stop tailing the database logs.
+        DatabaseAutoLifecycle.stopAutoStoppedDatabases();
         if (logMonitor != null) {
             logMonitor.close();
             logMonitor = null;

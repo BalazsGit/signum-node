@@ -1072,7 +1072,7 @@ public class PostgresInitializationStep implements WizardStep {
             return;
         }
         try {
-            java.awt.Desktop.getDesktop().open(new File(profile.getConfigFilePath()));
+            java.awt.Desktop.getDesktop().open(application.utils.io.PathUtils.resolvePath(profile.getConfigFilePath()).toFile());
         } catch (Exception ex) {
             LOG.warn("Cannot open the PostgreSQL configuration", ex);
             JOptionPane.showMessageDialog(panel, "Cannot open the PostgreSQL configuration: " + ex.getMessage(),

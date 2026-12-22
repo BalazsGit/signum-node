@@ -93,7 +93,7 @@ public final class ProfileSaveAsDialog {
         JTextField nameField = new JTextField(suggestedName == null ? "" : suggestedName);
         nameField.selectAll();
         JLabel errorLabel = new JLabel(" ");
-        errorLabel.setForeground(new Color(0xC0, 0x39, 0x2B));
+        errorLabel.setForeground(GuiColors.getValidationError());
 
         JButton saveAsBtn = new JButton("Save As",
                 IconFontSwing.buildIcon(FontAwesome.FILE_O, GuiConstants.getHelpIconSize(),

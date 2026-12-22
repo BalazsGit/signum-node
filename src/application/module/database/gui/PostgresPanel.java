@@ -195,6 +195,19 @@ public class PostgresPanel extends JPanel implements DatabaseEnginePanel {
             PostgresProfilePanel actualPanel = new PostgresProfilePanel(profileName);
             actualPanel.setTabIconRefresher(() -> updateTabIcon(profileName));
             actualPanel.getConfigurationContent().setOnDirtyStatusChanged(onDirtyStatusChanged);
+            // Wire the profile toolbar's host-level actions (New / Delete) so the
+            // configuration panel's toolbar drives this container's lifecycle.
+            actualPanel.getConfigurationContent().setProfileHost(new DatabaseProfileHost() {
+                @Override
+                public void openNewProfile() {
+                    PostgresPanel.this.openNewProfile();
+                }
+
+                @Override
+                public void deleteProfile(String name) {
+                    PostgresPanel.this.deleteProfileTabFromUi(name);
+                }
+            });
             SwingUtilities.invokeLater(() -> {
                 if (disposed || Boolean.TRUE.equals(placeholderReplaced.get(profileName))) { actualPanel.dispose(); return; }
                 Integer index = profileNameToTabIndex.get(profileName);
@@ -285,8 +298,29 @@ public class PostgresPanel extends JPanel implements DatabaseEnginePanel {
         profileNameToTabIndex.remove(profileName);
         profileTabbedPane.removeTabAt(index);
         rebuildProfileIndexMap();
+        // Delete the profile directory (the MariaDB counterpart does the same) so an
+        // explicit delete is final — otherwise the tab would reappear on the next
+        // profile rescan. (dispose() removes tabs via removeAll(), not here.)
+        deleteProfileDirectory(profileName);
         if (profileTabbedPane.getTabCount() == 0) { showOnboarding(); }
         refreshProfiles();
+    }
+
+    /**
+     * Deletes the profile directory (tolerating an already-deleted one).
+     *
+     * @param profileName the profile whose directory is deleted
+     */
+    private void deleteProfileDirectory(String profileName) {
+        java.nio.file.Path dir = profilesRoot.resolve(profileName);
+        if (!java.nio.file.Files.exists(dir)) {
+            return;
+        }
+        try {
+            DatabaseConfigurationUtils.deleteDirectoryRecursively(dir);
+        } catch (Exception e) {
+            LOGGER.error("Failed to delete profile directory for '{}'", profileName, e);
+        }
     }
 
     private void rebuildProfileIndexMap() {

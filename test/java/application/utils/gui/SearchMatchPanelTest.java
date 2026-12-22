@@ -1,5 +1,6 @@
 package application.utils.gui;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -9,8 +10,13 @@ import javax.swing.border.Border;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.LineBorder;
 import java.awt.Color;
+import java.util.ArrayList;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -46,5 +52,28 @@ class SearchMatchPanelTest {
         assertNotSame(stale, reset, "updateUI() must not leave the stale border in place");
         assertTrue(reset instanceof CompoundBorder,
                 "updateUI() re-applies the styled search border (CompoundBorder)");
+    }
+
+    @Test
+    @DisplayName("the search field's clear (X) icon clears the text and notifies the owner with an empty query")
+    void clearIconResetsSearchAndNotifiesOwner() throws Exception {
+        final SearchMatchPanel[] holder = new SearchMatchPanel[1];
+        final List<String> received = new ArrayList<>();
+        SwingUtilities.invokeAndWait(() -> {
+            holder[0] = new SearchMatchPanel("matches rows");
+            holder[0].setSearchTextListener(received::add);
+        });
+        JTextField field = holder[0].getSearchField();
+
+        SwingUtilities.invokeAndWait(() -> field.setText("port"));
+        assertNotNull(field.getClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON),
+                "the SearchMatchPanel field must show the clear (X) icon once text is typed");
+
+        SwingUtilities.invokeAndWait(() -> ConfigurationUtils.clearSearchField(field));
+        assertEquals("", field.getText(), "clearing the SearchMatchPanel field must empty it");
+        assertNull(field.getClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON),
+                "the clear (X) icon must be hidden after clearing");
+        assertEquals(List.of("port", ""), received,
+                "the owner must be notified of the cleared (empty) query");
     }
 }

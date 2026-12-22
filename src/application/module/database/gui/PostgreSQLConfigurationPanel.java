@@ -108,6 +108,12 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private JButton newProfileBtn, reloadProfileBtn, refreshProfilesBtn;
     private JButton initializeDatabaseBtn, updateConfigFileBtn, openConfigFileBtn;
     private JButton resetInstanceBtn;
+    /** Profile toolbar: reset the instance editor to the engine's built-in defaults (unsaved). */
+    private JButton profileResetDefaultsBtn;
+    /** Profile toolbar: discard unsaved changes, restore the editor to the saved (on-disk) state. */
+    private JButton profileResetSavedBtn;
+    /** The host-level profile lifecycle (New / Delete) — set once the tab container builds this panel. */
+    private DatabaseProfileHost profileHost;
     private JComboBox<String> profileComboBox;
     private JButton startDbBtn, stopDbBtn, restartDbBtn;
     private JTextPane consoleTextPane;
@@ -547,15 +553,33 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         profilePanel.add(profileComboBox);
 
         newProfileBtn = new JButton("New Profile");
-        newProfileBtn.addActionListener(e -> createNewProfile());
+        newProfileBtn.setName("profileToolbar.newProfile");
+        newProfileBtn.addActionListener(e -> openNewProfile());
         profilePanel.add(newProfileBtn);
+
+        profileResetDefaultsBtn = new JButton("Reset to Defaults");
+        profileResetDefaultsBtn.setName("profileToolbar.resetDefaults");
+        profileResetDefaultsBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Defaults<br><br>Copies the PostgreSQL engine's built-in default instance values "
+                        + "into the current editor (unsaved). Does not write the configuration file."));
+        profileResetDefaultsBtn.addActionListener(e -> resetProfileToDefaults());
+        profilePanel.add(profileResetDefaultsBtn);
+
+        profileResetSavedBtn = new JButton("Reset to Saved");
+        profileResetSavedBtn.setName("profileToolbar.resetSaved");
+        profileResetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Discards unsaved changes, restoring the editor to the profile's "
+                        + "saved (on-disk) content. Does not save."));
+        profileResetSavedBtn.addActionListener(e -> resetProfileToSaved());
+        profilePanel.add(profileResetSavedBtn);
 
         renameProfileBtn = new JButton("Rename Profile");
         renameProfileBtn.addActionListener(e -> renameProfile((String) profileComboBox.getSelectedItem()));
         profilePanel.add(renameProfileBtn);
 
         deleteProfileBtn = new JButton("Delete Profile");
-        deleteProfileBtn.addActionListener(e -> deleteProfile((String) profileComboBox.getSelectedItem()));
+        deleteProfileBtn.setName("profileToolbar.delete");
+        deleteProfileBtn.addActionListener(e -> deleteCurrentProfile());
         profilePanel.add(deleteProfileBtn);
 
         reloadProfileBtn = new JButton("Reload Profile");
@@ -780,7 +804,15 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         JPanel northPanel = new JPanel(new BorderLayout());
         northPanel.add(northTopPanel, BorderLayout.NORTH);
         northPanel.add(searchPanel, BorderLayout.SOUTH);
-        body.add(profileView ? createProfileSearch() : northPanel, BorderLayout.NORTH);
+        if (profileView) {
+            // Per-profile (tab) action toolbar — the node/profile/configuration
+            // pattern. Only the ACTION buttons are shown here (the profile
+            // SELECTOR is deliberately omitted: each tab shows one profile and
+            // the tab container drives switching).
+            body.add(buildProfileViewNorth(), BorderLayout.NORTH);
+        } else {
+            body.add(northPanel, BorderLayout.NORTH);
+        }
 
         // --- Settings Panel ---
         allPropertyRows.clear();
@@ -939,6 +971,84 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         JScrollPane scroll = new ResponsiveToolbarScrollPane(row, new Insets(0, 0, 0, 5), false);
         scroll.setBorder(new EmptyBorder(4, 0, 4, 0));
         return scroll;
+    }
+
+    /**
+     * Builds the per-profile (tab) NORTH area: the six-action profile toolbar
+     * (New, Reset to Defaults, Reset to Saved, Reload, Delete, Help — the
+     * node/profile/configuration pattern) above the search row. The profile
+     * SELECTOR is intentionally omitted: each tab shows one profile and the tab
+     * container drives switching. New and Delete are driven by the host
+     * ({@link #profileHost}); the rest act on this profile's editor.
+     *
+     * @return the NORTH component for the profile (tab) view
+     */
+    private JComponent buildProfileViewNorth() {
+        JPanel row = ConfigurationUtils.createProfileToolbarRow();
+
+        JButton newBtn = new JButton();
+        newBtn.setName("profileToolbar.newProfile");
+        newBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "New Profile<br><br>Creates a new PostgreSQL profile via the setup wizard "
+                        + "(engine install + optional database setup)."));
+        newBtn.addActionListener(e -> openNewProfile());
+        row.add(newBtn);
+
+        JButton resetDefaultsBtn = new JButton();
+        resetDefaultsBtn.setName("profileToolbar.resetDefaults");
+        resetDefaultsBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Defaults<br><br>Copies the PostgreSQL engine's built-in default instance values "
+                        + "into the current editor (unsaved). Does not write the configuration file."));
+        resetDefaultsBtn.addActionListener(e -> resetProfileToDefaults());
+        row.add(resetDefaultsBtn);
+
+        JButton resetSavedBtn = new JButton();
+        resetSavedBtn.setName("profileToolbar.resetSaved");
+        resetSavedBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reset to Saved<br><br>Discards unsaved changes, restoring the editor to the profile's "
+                        + "saved (on-disk) content. Does not save."));
+        resetSavedBtn.addActionListener(e -> resetProfileToSaved());
+        row.add(resetSavedBtn);
+
+        JButton reloadBtn = new JButton();
+        reloadBtn.setName("profileToolbar.reload");
+        reloadBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Reload Configuration<br><br>Re-reads this profile from disk (e.g. after external edits). "
+                        + "Unsaved changes in the editor are discarded."));
+        reloadBtn.addActionListener(e -> reloadProfile());
+        row.add(reloadBtn);
+
+        JButton deleteBtn = new JButton();
+        deleteBtn.setName("profileToolbar.delete");
+        deleteBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Delete Profile<br><br>Permanently deletes this PostgreSQL profile. If the instance is running "
+                        + "it is stopped first, the profile directory is removed and the tab closed."));
+        deleteBtn.addActionListener(e -> deleteCurrentProfile());
+        row.add(deleteBtn);
+
+        // New / Reset to Defaults / Reload / Delete use the shared profile-action
+        // icon catalog; Reset to Saved and Help are styled explicitly (the disk glyph
+        // in the saved color, the question-circle glyph in the button color).
+        ConfigurationUtils.configureProfileToolbar(newBtn, null, null, null, deleteBtn, reloadBtn, null, resetDefaultsBtn,
+                null, null);
+        ConfigurationUtils.styleProfileIconButton(resetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                GuiConstants.getToolBarIconSize());
+
+        JButton helpBtn = new JButton();
+        helpBtn.setName("profileToolbar.help");
+        helpBtn.setToolTipText(ConfigurationUtils.profileTooltip(
+                "Help<br><br>Explains PostgreSQL profiles and the actions available in this toolbar."));
+        helpBtn.addActionListener(e -> showProfileHelp());
+        ConfigurationUtils.styleProfileIconButton(helpBtn, FontAwesome.QUESTION_CIRCLE, GuiColors.getButtonIcon(),
+                GuiConstants.getToolBarIconSize());
+        row.add(helpBtn);
+
+        JScrollPane toolbarScroll = ConfigurationUtils.wrapProfileToolbarRow(row);
+        JPanel north = new JPanel(new BorderLayout(0, 0));
+        north.setOpaque(false);
+        north.add(toolbarScroll, BorderLayout.NORTH);
+        north.add(createProfileSearch(), BorderLayout.CENTER);
+        return north;
     }
 
     private static final class SearchHit {
@@ -1348,7 +1458,7 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         openConfigFileBtn.setVisible(profileView || currentProfile.isStep2Completed());
         openConfigFileBtn.addActionListener(e -> {
             try {
-                Desktop.getDesktop().open(new File(currentProfile.getConfigFilePath()));
+                Desktop.getDesktop().open(PathUtils.resolvePath(currentProfile.getConfigFilePath()).toFile());
             } catch (Exception ex) {
                 logger.warn("Cannot open PostgreSQL configuration", ex);
                 JOptionPane.showMessageDialog(this, "Cannot open the PostgreSQL configuration: " + ex.getMessage(),
@@ -1367,6 +1477,9 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
                                     + "is initialized.")));
             toolbar.add(toolbarHelp);
         }
+        if (profileView) {
+            actions.add(buildAutoLifecycleRow(), "growx, gaptop 5");
+        }
         step2ContentPanel.add(actions, "span, growx, wrap, gaptop 5");
 
         step2ContentPanel.revalidate();
@@ -1377,6 +1490,40 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private PostgresUsersStep embeddedUsersStep;
     private WizardContext embeddedContext;
     private String embeddedProfileName;
+
+    /**
+     * The auto start/stop row of the Instance section (profile view). These flags
+     * are the single source of truth for the application-managed lifecycle of this
+     * database instance and are persisted directly to the profile's metadata file;
+     * the Node Configuration panel edits the same flags for the linked profile.
+     */
+    private JPanel buildAutoLifecycleRow() {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        row.setOpaque(false);
+        JCheckBox autoStart = new JCheckBox("Auto-start with the application");
+        JCheckBox autoStop = new JCheckBox("Auto-stop on shutdown");
+        autoStart.setName("instance.autoStartCheck");
+        autoStop.setName("instance.autoStopCheck");
+        autoStart.setSelected(currentProfile.isAutoStart());
+        autoStop.setSelected(currentProfile.isAutoStop());
+        autoStart.setToolTipText("When checked, the application starts this PostgreSQL instance when it launches.");
+        autoStop.setToolTipText("When checked, the application stops this PostgreSQL instance when it shuts down.");
+        autoStart.addActionListener(e -> persistAutoLifecycle(autoStart, autoStop));
+        autoStop.addActionListener(e -> persistAutoLifecycle(autoStart, autoStop));
+        row.add(autoStart);
+        row.add(autoStop);
+        return row;
+    }
+
+    /** Persists the current auto start/stop state to the profile metadata. */
+    private void persistAutoLifecycle(JCheckBox autoStart, JCheckBox autoStop) {
+        try {
+            currentProfile.setAutoStartAndStop(autoStart.isSelected(), autoStop.isSelected());
+        } catch (Exception e) {
+            logger.warn("Could not save auto start/stop for PostgreSQL profile '{}': {}",
+                    currentProfile.getProfileName(), e.getMessage());
+        }
+    }
 
     /**
      * Profile view: the install wizard's own Databases and Users steps (SSOT) are embedded
@@ -1710,7 +1857,13 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
     private void updateProfileButtonsUI() {
         // The saveProfileBtn was removed, ensure this argument is null
         ConfigurationUtils.configureProfileToolbar(newProfileBtn, null, null, renameProfileBtn, deleteProfileBtn,
-                reloadProfileBtn, refreshProfilesBtn, null, null, null);
+                reloadProfileBtn, refreshProfilesBtn, profileResetDefaultsBtn, null, null);
+        // "Reset to Saved" carries the saved state color with the disk glyph (the SQLite /
+        // module-logging pattern).
+        if (profileResetSavedBtn != null) {
+            ConfigurationUtils.styleProfileIconButton(profileResetSavedBtn, FontAwesome.HDD_O, GuiColors.getSaved(),
+                    GuiConstants.getToolBarIconSize());
+        }
     }
 
     @Override
@@ -2026,6 +2179,51 @@ public class PostgreSQLConfigurationPanel extends JPanel implements DatabaseEngi
         ConfigurationUtils.styleInputComponent(tf);
         ConfigurationUtils.fixComponentSize(tf);
         return tf;
+    }
+
+    /**
+     * Sets the host-level profile lifecycle (the tab container drives New / Delete).
+     *
+     * @param host the owning engine panel (never {@code null} in normal use)
+     */
+    void setProfileHost(DatabaseProfileHost host) {
+        this.profileHost = host;
+        // The Delete action is only available when a host (the tab container)
+        // owns profile removal; reflect that in the button's enabled state.
+        if (deleteProfileBtn != null) {
+            deleteProfileBtn.setEnabled(host != null);
+        }
+    }
+
+    /** New Profile toolbar action — the host opens the engine's new-profile wizard. */
+    private void openNewProfile() {
+        if (profileHost != null) {
+            profileHost.openNewProfile();
+        }
+    }
+
+    /** Delete Profile toolbar action — the host confirms, stops (if running) and removes. */
+    private void deleteCurrentProfile() {
+        if (profileHost != null) {
+            profileHost.deleteProfile(loadedProfileName);
+        }
+    }
+
+    /** Reset to Defaults — sets the instance fields to the engine's built-in defaults (unsaved). */
+    private void resetProfileToDefaults() {
+        for (PropertyRow row : allPropertyRows) {
+            String defaultValue = INSTANCE_DEFAULTS.get(row.propertyKey);
+            if (row.originalParent == step2ContentPanel && defaultValue != null
+                    && row.input instanceof javax.swing.text.JTextComponent field
+                    && row.input.isVisible() && field.isEditable()) {
+                field.setText(defaultValue);
+            }
+        }
+    }
+
+    /** Reset to Saved — discards unsaved changes, restoring the editor to the saved (on-disk) state. */
+    private void resetProfileToSaved() {
+        reloadProfile();
     }
 
     private void createNewProfile() {

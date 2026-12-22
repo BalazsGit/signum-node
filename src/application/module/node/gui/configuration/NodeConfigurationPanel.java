@@ -20,6 +20,8 @@ import application.module.node.profile.ProfileRuntimeService;
 import application.module.node.profile.ProfileConfig;
 import application.module.node.profile.SqliteDatabasePaths;
 import application.module.database.gui.DatabaseConfigurationPanel;
+import application.module.database.profile.MariadbProfile;
+import application.module.database.profile.PostgresProfile;
 import application.module.database.utils.DatabaseConfigurationUtils;
 import application.module.node.Constants;
 import application.module.node.props.Prop;
@@ -1943,19 +1945,23 @@ public class NodeConfigurationPanel extends JPanel {
      * <ul>
      *   <li><b>server engines</b> (MariaDB/PostgreSQL): the explicit link is
      *       stored in {@code profiles.json} (a server URL cannot tell which
-     *       database profile it belongs to), and so are the auto start/stop
-     *       flags;</li>
+     *       database profile it belongs to). The auto start/stop flags live on
+     *       the <b>linked database profile</b> (its {@code profile.json}) — the
+     *       single source of truth — and are read from there; this surface
+     *       simply edits that profile's flags;</li>
      *   <li><b>SQLite</b> (file-based): the link is <b>derived</b> from the
      *       saved {@code DB.Url} convention path inside
-     *       {@link JdbcConfigurationPanel#loadInitial} — it is never stored;
-     *       the auto start/stop flags are N/A (embedded engine);</li>
+     *       {@link JdbcConfigurationPanel#loadInitial} — it is never stored,
+     *       and there is no database profile to carry the auto start/stop
+     *       flags (embedded engine), so both are left unchecked;</li>
      *   <li>legacy node metadata is migrated centrally into {@code profiles.json}
      *       before these values are read.</li>
      * </ul>
      * Afterwards the deterministic initial-link resolution populates the JDBC
-     * row and the row's colors/dirty state are re-settled against the
+     * row and the row's colors and dirty state are re-settled against the
      * baselines (this method runs asynchronously after the initial property
-     * load, so without the settle the load-time colors would stay stale).
+     * load, so without the settle the load-time colors and the category-tab
+     * markers would stay stale).
      */
     private void loadProfileLinks(String profileName) {
         isProgrammaticChange = true;
@@ -1965,15 +1971,6 @@ public class NodeConfigurationPanel extends JPanel {
 
             ProfileConfig profileConfig = new ProfileConfig();
             String dbLink = profileConfig.getDatabaseProfileLink(profileName);
-            Boolean autoStart = profileConfig.getDatabaseAutoStart(profileName);
-            Boolean autoStop = profileConfig.getDatabaseAutoStop(profileName);
-
-            if (autoStartDbCheck != null) {
-                autoStartDbCheck.setSelected(Boolean.TRUE.equals(autoStart));
-            }
-            if (autoStopDbCheck != null) {
-                autoStopDbCheck.setSelected(Boolean.TRUE.equals(autoStop));
-            }
 
             JdbcConfigurationPanel jdbc = jdbcPanel();
             if (jdbc != null) {
@@ -1992,6 +1989,9 @@ public class NodeConfigurationPanel extends JPanel {
                         modeSelector.setLinkedMode(jdbc.isLinkedMode());
                     }
                 }
+                // Load the auto start/stop flags from the linked database profile
+                // (the single source of truth); SQLite / no link leaves them off.
+                applyLinkedDbAutoFlags(jdbc);
             }
         } finally {
             isProgrammaticChange = false;
@@ -2010,6 +2010,83 @@ public class NodeConfigurationPanel extends JPanel {
         editorDbAutoStart = savedDbAutoStart;
         editorDbAutoStop = savedDbAutoStop;
         refreshUIColors();
+        // The link and every baseline above are now settled. Recompute the
+        // category-tab dirty markers here too: the initial build may have set a
+        // marker before the link resolved (a transient value), and without this
+        // settle a saved, unchanged profile would keep showing a stale "Database *"
+        // after a restart (refreshUIColors only settles the row colors).
+        updateDirtyStatus();
+    }
+
+    /**
+     * Loads the auto start/stop flags of the database profile the JDBC panel is
+     * currently linked to (the single source of truth) into the two checkboxes.
+     * A SQLite link or an unlinked panel leaves both unchecked.
+     */
+    private void applyLinkedDbAutoFlags(JdbcConfigurationPanel jdbc) {
+        boolean[] flags = readLinkedDbAutoFlags(jdbc);
+        if (autoStartDbCheck != null) {
+            autoStartDbCheck.setSelected(flags != null && flags[0]);
+        }
+        if (autoStopDbCheck != null) {
+            autoStopDbCheck.setSelected(flags != null && flags[1]);
+        }
+    }
+
+    /**
+     * Persists the given auto start/stop flags to the database profile the JDBC
+     * panel is linked to (the single source of truth). A SQLite link or an unlinked
+     * panel is a no-op.
+     */
+    private void writeLinkedDbAutoFlags(JdbcConfigurationPanel jdbc, boolean autoStart, boolean autoStop) {
+        if (jdbc == null) {
+            return;
+        }
+        DatabaseConfigurationPanel.DatabaseEngine engine = jdbc.getEngine();
+        String dbProfileName = jdbc.getProfileName();
+        if (dbProfileName == null || dbProfileName.isBlank()) {
+            return;
+        }
+        try {
+            if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
+                new MariadbProfile(dbProfileName).setAutoStartAndStop(autoStart, autoStop);
+            } else if (engine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL) {
+                PostgresProfile.loadExisting(dbProfileName).setAutoStartAndStop(autoStart, autoStop);
+            }
+        } catch (Exception e) {
+            nodeContextLogger().warn("Could not save auto start/stop to database profile '{}': {}",
+                    dbProfileName, e.getMessage());
+        }
+    }
+
+    /**
+     * Reads the auto start/stop flags of the database profile the JDBC panel is
+     * linked to. Returns {@code null} for a SQLite link, an unlinked panel or a
+     * profile that cannot be loaded.
+     */
+    private boolean[] readLinkedDbAutoFlags(JdbcConfigurationPanel jdbc) {
+        if (jdbc == null) {
+            return null;
+        }
+        DatabaseConfigurationPanel.DatabaseEngine engine = jdbc.getEngine();
+        String dbProfileName = jdbc.getProfileName();
+        if (dbProfileName == null || dbProfileName.isBlank()) {
+            return null;
+        }
+        try {
+            if (engine == DatabaseConfigurationPanel.DatabaseEngine.MARIADB) {
+                MariadbProfile profile = MariadbProfile.forInstallation(dbProfileName);
+                return new boolean[]{profile.isAutoStart(), profile.isAutoStop()};
+            }
+            if (engine == DatabaseConfigurationPanel.DatabaseEngine.POSTGRESQL) {
+                PostgresProfile profile = PostgresProfile.loadExisting(dbProfileName);
+                return new boolean[]{profile.isAutoStart(), profile.isAutoStop()};
+            }
+        } catch (Exception e) {
+            nodeContextLogger().warn("Could not read auto start/stop from database profile '{}': {}",
+                    dbProfileName, e.getMessage());
+        }
+        return null;
     }
 
     /** The unified JDBC panel of the DB.Url row (or {@code null} before the row is built). */
@@ -2246,13 +2323,9 @@ public class NodeConfigurationPanel extends JPanel {
         String db = !unresolved.isEmpty() ? unresolved
                 : (sqlite || !jdbc.isLinkedMode()) ? null : jdbc.getLink();
         profileConfig.setDatabaseProfileLink(profileName, db);
-        if (sqlite) {
-            profileConfig.setDatabaseAutoStart(profileName, null);
-            profileConfig.setDatabaseAutoStop(profileName, null);
-        } else {
-            profileConfig.setDatabaseAutoStart(profileName, autoStart);
-            profileConfig.setDatabaseAutoStop(profileName, autoStop);
-        }
+        // The auto start/stop flags live on the linked database profile (SSOT);
+        // the node profile only records the link itself.
+        writeLinkedDbAutoFlags(jdbc, autoStart, autoStop);
 
         savedDbAutoStart = autoStart;
         savedDbAutoStop = autoStop;
@@ -4673,8 +4746,8 @@ public class NodeConfigurationPanel extends JPanel {
         // [selector][+][?] — when the "+" create-profile button and the
         // question-mark help icon follow the selector, all three must sit on
         // the SAME row, vertically centered on that row (their MigLayout
-        // default center alignment). The editor + auto start/stop rows span
-        // the columns.
+        // default center alignment). The editor row spans the columns (the
+        // auto start/stop row lives INSIDE the editor, above the JDBC URL).
         JPanel wrapper = new JPanel(new MigLayout("insets 0, fillx, gap 2", "[grow][][]", "[]5[]"));
         wrapper.setOpaque(false);
 
@@ -4753,7 +4826,9 @@ public class NodeConfigurationPanel extends JPanel {
         autoDbRow.setOpaque(false);
         autoDbRow.add(autoStartDbCheck);
         autoDbRow.add(autoStopDbCheck);
-        wrapper.add(autoDbRow, "span 3, gaptop 4");
+        // The Auto Start/Stop row is anchored INSIDE the editor, directly above the
+        // JDBC URL preview (not below the whole card), so it stays with the link details.
+        jdbcPanel.addAutoDbRow(autoDbRow);
 
         // The host's database-URL source selector drives the panel's link
         // mode; the panel may auto-unlink itself (e.g. an unmaterializable
@@ -5631,6 +5706,18 @@ public class NodeConfigurationPanel extends JPanel {
                 ? valueStatus(comp instanceof JCheckBox, value, savedValue, applied)
                 : propertyValueStatus(prop, value, savedValue, applied));
         Color color = status.color();
+        // The "Selected" blue cue (SHOW_SELECTED_COMBO_COLOR): a NON-editable
+        // select must paint its CLOSED value the same blue its dropdown
+        // (stateAwareItemRenderer) paints on the selected unsaved value —
+        // otherwise the cue is only visible while the popup is open. It is a
+        // VALUE cue, so the row label keeps the state color and only the value
+        // (the combo's closed text) is recolored; editable selects and every
+        // other input keep the plain state color.
+        Color valueColor = color;
+        if (comp instanceof JComboBox<?> comboBox && !comboBox.isEditable()) {
+            valueColor = ConfigurationUtils.selectedComboColor(
+                    comboBox, comboBox.getSelectedItem(), color, status != ValueStatus.UNSAVED);
+        }
         String tooltip = buildValueTooltip(propName, value, defaultValue, status);
         // The state-aware select's dropdown follows the state: rebuild its
         // selectable baseline entries (saved / applied) after every
@@ -5668,7 +5755,7 @@ public class NodeConfigurationPanel extends JPanel {
             row.label.setToolTipText(buildLabelTooltip(propName, defaultValue, status));
         }
 
-        target.setForeground(color);
+        target.setForeground(valueColor);
         comp.setToolTipText(tooltip);
         if (comp instanceof JComboBox<?> comboBox && comboBox.isEditable()) {
             JComponent editorComponent = (JComponent) comboBox.getEditor().getEditorComponent();

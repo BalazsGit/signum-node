@@ -1,6 +1,7 @@
 package application.utils.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,6 +23,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import javax.swing.border.Border;
 import java.awt.Font;
+import java.awt.event.MouseEvent;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -466,6 +468,80 @@ class ConfigurationUtilsTest {
         assertTrue(field[0].getClientProperty(FlatClientProperties.TEXT_FIELD_LEADING_ICON)
                         instanceof FlatSearchIcon,
                 "the leading magnifier icon must be set regardless of the placeholder");
+    }
+
+    @Test
+    @DisplayName("createSearchField starts with no clear icon and shows one only while text is present")
+    void createSearchFieldClearIconTracksText() throws Exception {
+        final JTextField[] field = new JTextField[1];
+        SwingUtilities.invokeAndWait(() -> field[0] = ConfigurationUtils.createSearchField("Search..."));
+        assertNull(field[0].getClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON),
+                "an empty search field must not show a clear (X) icon");
+
+        SwingUtilities.invokeAndWait(() -> field[0].setText("aut"));
+        assertNotNull(field[0].getClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON),
+                "a search field with text must show the clear (X) icon");
+
+        SwingUtilities.invokeAndWait(() -> field[0].setText(""));
+        assertNull(field[0].getClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON),
+                "clearing the text must hide the clear (X) icon again");
+    }
+
+    @Test
+    @DisplayName("clearSearchField empties the field and hides the clear icon")
+    void clearSearchFieldClearsText() throws Exception {
+        final JTextField[] field = new JTextField[1];
+        SwingUtilities.invokeAndWait(() -> {
+            field[0] = ConfigurationUtils.createSearchField("Search...");
+            field[0].setText("aut");
+        });
+        SwingUtilities.invokeAndWait(() -> ConfigurationUtils.clearSearchField(field[0]));
+        assertEquals("", field[0].getText(), "clearSearchField must empty the field");
+        assertNull(field[0].getClientProperty(FlatClientProperties.TEXT_FIELD_TRAILING_ICON),
+                "after clearing, the clear (X) icon must be hidden");
+    }
+
+    @Test
+    @DisplayName("clicking the trailing clear icon clears the field; a click in the text area does not")
+    void clickingClearIconClearsField() throws Exception {
+        final JTextField[] field = new JTextField[1];
+        SwingUtilities.invokeAndWait(() -> {
+            field[0] = ConfigurationUtils.createSearchField("Search...");
+            field[0].setText("aut");
+            field[0].setSize(300, 30);
+        });
+
+        SwingUtilities.invokeAndWait(() -> field[0].dispatchEvent(new MouseEvent(field[0],
+                MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0,
+                field[0].getWidth() - 6, 10, 1, false, MouseEvent.BUTTON1)));
+        assertEquals("", field[0].getText(), "a click on the clear icon must clear the field");
+
+        SwingUtilities.invokeAndWait(() -> field[0].setText("aut"));
+        SwingUtilities.invokeAndWait(() -> field[0].dispatchEvent(new MouseEvent(field[0],
+                MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0, 20, 10, 1, false, MouseEvent.BUTTON1)));
+        assertEquals("aut", field[0].getText(), "a click in the text area must keep the text");
+    }
+
+    @Test
+    @DisplayName("isOverClearIcon hit-tests only the trailing column of the field")
+    void isOverClearIconHitTestsTrailingColumn() throws Exception {
+        final JTextField[] field = new JTextField[1];
+        SwingUtilities.invokeAndWait(() -> {
+            field[0] = ConfigurationUtils.createSearchField("Search...");
+            field[0].setSize(300, 30);
+        });
+        int width = field[0].getWidth();
+        int boundary = width - GuiIcons.sizeSmall() - 10; // matches CLEAR_HIT_MARGIN_PX
+        assertTrue(ConfigurationUtils.isOverClearIcon(field[0], width - 4, 10),
+                "a click at the far right is on the clear icon");
+        assertTrue(ConfigurationUtils.isOverClearIcon(field[0], boundary, 10),
+                "a click at the hit boundary is on the clear icon");
+        assertFalse(ConfigurationUtils.isOverClearIcon(field[0], boundary - 1, 10),
+                "a click just left of the boundary is NOT on the clear icon");
+        assertFalse(ConfigurationUtils.isOverClearIcon(field[0], 10, 10),
+                "a click in the middle is NOT on the clear icon");
+        assertFalse(ConfigurationUtils.isOverClearIcon(field[0], width - 4, -1),
+                "a click above the field is NOT on the clear icon");
     }
 
     /** The text field of a combo editor (the editor component itself with

@@ -344,6 +344,19 @@ public class MariaDBPanel extends JPanel implements DatabaseEnginePanel {
             if (onDirtyStatusChanged != null) {
                 actualPanel.setOnDirtyStatusChanged(onDirtyStatusChanged);
             }
+            // Wire the profile toolbar's host-level actions (New / Delete) so the
+            // configuration panel's toolbar drives this container's lifecycle.
+            actualPanel.getConfigurationContent().setProfileHost(new DatabaseProfileHost() {
+                @Override
+                public void openNewProfile() {
+                    MariaDBPanel.this.openNewProfile();
+                }
+
+                @Override
+                public void deleteProfile(String name) {
+                    MariaDBPanel.this.deleteProfileTabFromUi(name);
+                }
+            });
 
             SwingUtilities.invokeLater(() -> {
                 if (disposed || Boolean.TRUE.equals(placeholderReplaced.get(profileName))) {

@@ -65,6 +65,33 @@ public final class PathUtils {
     }
 
     /**
+     * Returns the given path relative to the application root (the directory that
+     * {@link #resolvePath(String)} resolves against), so it can be persisted in a
+     * portable, machine-independent form. The result uses forward slashes.
+     * <p>
+     * A {@code null} input yields {@code null}. A path outside the application root —
+     * or on a different volume, so it cannot be relativized — is returned in its
+     * absolute form, since such a path is inherently non-portable.
+     * </p>
+     *
+     * @param path the path to relativize (nullable)
+     * @return the portable relative form, or the absolute form when it cannot be relativized
+     */
+    public static String toRelative(Path path) {
+        if (path == null) {
+            return null;
+        }
+        Path abs = path.toAbsolutePath().normalize();
+        Path root = getApplicationRoot().toAbsolutePath().normalize();
+        try {
+            return root.relativize(abs).toString().replace(File.separatorChar, '/');
+        } catch (IllegalArgumentException e) {
+            // Different root/volume — relativization is impossible; keep absolute.
+            return abs.toString().replace(File.separatorChar, '/');
+        }
+    }
+
+    /**
      * Returns the application root directory.
      *
      * <p>Detection order:</p>
