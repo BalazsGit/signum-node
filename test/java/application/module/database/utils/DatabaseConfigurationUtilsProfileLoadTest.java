@@ -65,6 +65,45 @@ class DatabaseConfigurationUtilsProfileLoadTest {
     }
 
     @Test
+    void portableProfileListsUsersGrantedByDatabaseName(@TempDir Path temp) throws Exception {
+        // The provisioning service persists the grant's databaseId as the database NAME
+        // (not the DB id), so a user granted on "first" by name must still be listed for
+        // that instance — the form the Node Configuration panel actually reads.
+        String metadata = """
+                {
+                  "createdDatabases": [
+                    {"id":"db1","name":"first"},
+                    {"id":"db2","name":"second"}
+                  ],
+                  "createdUsers": [
+                    {"username":"node","password":"one","host":"localhost",
+                     "grants":[{"databaseId":"first","permissions":"SELECT"}]},
+                    {"username":"admin","password":"two","host":"%",
+                     "grants":[{"databaseId":"first","permissions":"ALL"},
+                                {"databaseId":"global","permissions":"ALL"}]}
+                  ]
+                }
+                """;
+        Path file = writeProfile(temp, "byname", metadata);
+        try (MockedStatic<PathUtils> paths = isolatedPaths(temp)) {
+            DatabaseConfigurationUtils.DbProfile profile =
+                    DatabaseConfigurationUtils.loadProfile(null, "MariaDB", "byname");
+            assertNotNull(profile);
+            assertEquals(2, profile.databases.size());
+            // "node" is granted on "first" BY NAME: listed on the first instance, absent
+            // from the second.
+            assertEquals(2, profile.databases.get(0).users.size());
+            assertEquals("node", profile.databases.get(0).users.get(0).username);
+            assertEquals(1, profile.databases.get(1).users.size());
+            assertEquals("admin", profile.databases.get(1).users.get(0).username);
+            // "admin" holds both a "first" name grant and a global grant: the global grant
+            // lists it on every instance, and the two matching grants collapse to one entry.
+            assertEquals("admin", profile.databases.get(0).users.get(1).username);
+            assertEquals(metadata, Files.readString(file));
+        }
+    }
+
+    @Test
     void invalidPortableMetadataDoesNotReturnPartiallyLoadedData(@TempDir Path temp) throws Exception {
         String metadata = """
                 {"createdDatabases":[{"id":"db1","name":"first"}],

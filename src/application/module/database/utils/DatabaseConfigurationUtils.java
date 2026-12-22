@@ -829,14 +829,27 @@ public class DatabaseConfigurationUtils {
 
                     for (MariadbProfile.UserInfo uInfo : mProfile.getCreatedUsers()) {
                         for (MariadbProfile.UserGrant grant : uInfo.grants) {
-                            if (grant.databaseId.equals("global") || grant.databaseId.equals(dbInfo.id)) {
-                                DbUser user = new DbUser();
-                                user.username = uInfo.username;
-                                user.password = uInfo.password;
-                                user.host = uInfo.host;
-                                user.permissions = grant.permissions;
+                            // The grant's databaseId is persisted as the database NAME by the
+                            // provisioning service (older writes used the DB id), so match either
+                            // form — mirroring the PostgreSQL branch — and keep the user to a
+                            // single entry when several of its grants cover this instance.
+                            boolean matches = grant.databaseId.equals(dbInfo.id)
+                                    || grant.databaseId.equals(dbInfo.name)
+                                    || grant.databaseId.equals("global");
+                            if (!matches) {
+                                continue;
+                            }
+                            DbUser user = instance.users.stream()
+                                    .filter(existing -> uInfo.username.equals(existing.username))
+                                    .findFirst().orElse(null);
+                            if (user == null) {
+                                user = new DbUser();
                                 instance.users.add(user);
                             }
+                            user.username = uInfo.username;
+                            user.password = uInfo.password;
+                            user.host = uInfo.host;
+                            user.permissions = grant.permissions;
                         }
                     }
                     profile.databases.add(instance);
