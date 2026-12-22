@@ -136,6 +136,15 @@ Signum Node is the reference implementation of the Signum blockchain - a cryptoc
 - The MariaDB profile has one Configuration tab; its installer and initialization
   editors are shared with the wizard. Administrator account changes require the
   verified running server and report non-transactional partial failures explicitly.
+- **Database auto lifecycle & boot ordering:** application-managed databases auto-start on a
+  background daemon (`DatabaseAutoLifecycle`); the node module never imports database-profile
+  classes — it reaches the database module only through the `DatabaseStartup` facade (start the
+  auto-started DBs, await readiness, or ask whether one linked DB is running). On boot,
+  `NodeModule.start()` triggers and (bounded, 120 s) awaits that routine before starting
+  autostart nodes, and the ServiceLoader list orders `DatabaseModule` before `NodeModule`.
+  Each node also re-checks its linked database at init (`Signum` Step 2.75): a linked
+  MariaDB/PostgreSQL that is not running fails fast with an actionable `NodeStartupException`
+  (SQLite / no linked DB is a no-op).
 
 ## Development Guidelines
 

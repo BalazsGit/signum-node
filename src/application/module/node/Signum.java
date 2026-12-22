@@ -1,5 +1,6 @@
 package application.module.node;
 
+import application.module.database.DatabaseStartup;
 import application.module.node.props.CaselessProperties;
 import application.module.node.props.PropertyService;
 import application.module.node.props.PropertyServiceImpl;
@@ -9,6 +10,7 @@ import application.module.node.instance.NodeStartupException;
 import application.module.node.profile.EffectiveNodeProps;
 import application.module.node.profile.NodeProfile;
 import application.module.node.profile.NodeProfileRepository;
+import application.module.node.profile.ProfileConfig;
 import application.utils.config.ModuleIds;
 import application.utils.config.PropertiesProfileLoader;
 import application.utils.io.PathUtils;
@@ -1213,6 +1215,10 @@ public final class Signum {
         // ── Step 2.5: Create profile-scoped ShutdownManager ──
         this.shutdownManager = new ShutdownManager(this.propertyService, profileName, this.loggers());
 
+        // ── Step 2.75: if the node's linked server DB (MariaDB/PostgreSQL) is not up, fail
+        // fast with a clear, actionable error (no-op for SQLite / no linked DB). ──
+        ensureLinkedDatabaseReachable();
+
         // ── Step 3: Database Foundation ──
         try {
             initDatabaseFoundation();
@@ -1246,6 +1252,41 @@ public final class Signum {
         // ── Step 4: Log initialization summary ──
         logger.info("Node profile '{}' initialization completed.", profileName);
         logger.info("Running network: {}", propertyService.getString(Props.NETWORK_NAME));
+    }
+
+    /**
+     * Side-effect-free pre-check (Step 2.75): if this profile is linked to a server database
+     * (MariaDB / PostgreSQL), that database must already be running before the JDBC connection
+     * is attempted. Otherwise fail fast with an actionable {@link NodeStartupException} instead
+     * of a cryptic JDBC timeout / {@code CommunicationsException}.
+     * <p>
+     * A {@code null}/blank link (no linked server) and a {@code SQLite:} link (no server process)
+     * are no-ops. This only checks — it never starts or stops a database, so manual start
+     * semantics are unchanged (see {@link DatabaseStartup#isDatabaseReachable(String)}).
+     * </p>
+     *
+     * @throws NodeStartupException if the linked server database is not running
+     * @see DatabaseStartup#isDatabaseReachable(String)
+     */
+    void ensureLinkedDatabaseReachable() {
+        final String link = linkedDatabaseProfile(this.profile.getName());
+        if (!DatabaseStartup.isDatabaseReachable(link)) {
+            throw new NodeStartupException(
+                    "The linked database '" + link + "' is not running. Start it before starting "
+                    + "this node (Database module > that profile > Start), or point this node at a "
+                    + "running database profile.");
+        }
+    }
+
+    /**
+     * Resolves this profile's linked database ({@code "Engine:<profile>"}) for the Step 2.75
+     * check. Package-private so tests can stub it without touching the on-disk profile config.
+     *
+     * @param profileName the node profile name
+     * @return the link value ({@code "Engine:<profile>"}) or {@code null} if no linked server DB
+     */
+    String linkedDatabaseProfile(String profileName) {
+        return new ProfileConfig().getDatabaseProfileLink(profileName);
     }
 
     /**

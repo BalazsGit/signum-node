@@ -59,3 +59,22 @@ The Signum Node uses a centralized, subscriber-based logging framework that repl
 | `ProfileLogContext` | Legacy subscriber registry | @Deprecated |
 
 **Migration Status:** Phase 1–4 Complete. Legacy classes marked `@Deprecated` with migration guidance. Full MDC bridge removal planned as Phase 4.5.
+
+### Boot Ordering (DB before Node)
+
+A node opens its JDBC connection during initialization, so its application-managed database
+(MariaDB / PostgreSQL) must be up first. This is enforced at two levels:
+
+1. **Boot-order gate** — `NodeModule.start()` (multi-node path) triggers the database auto-start
+   (`DatabaseStartup.startAutoStartedDatabases()`, idempotent) and blocks — bounded at 120 s — on
+   the auto-start routine finishing (`DatabaseStartup.awaitAutoStartedDatabasesReady`) before it
+   starts any autostart node. The ServiceLoader list orders `DatabaseModule` before `NodeModule`
+   as defense-in-depth.
+2. **Per-node check** — `Signum.doInitialize()` (Step 2.75) verifies, right before the JDBC
+   connection, that the node's linked server database is running
+   (`DatabaseStartup.isDatabaseReachable(link)`). If it is not, the node fails fast with an
+   actionable `NodeStartupException` naming the link (SQLite / no linked DB is a no-op).
+
+The node module stays free of database-profile knowledge: it only reads its node profile's
+`databaseProfileLink` string and calls the `DatabaseStartup` facade. All "how does a database
+start / is it up" logic lives in the database module (`DatabaseAutoLifecycle`).
