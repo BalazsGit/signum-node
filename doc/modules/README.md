@@ -51,6 +51,9 @@ The Signum Node uses a centralized, subscriber-based logging framework that repl
 | `LoggerImpl` (abstract) | Common subscriber management + dispatch | Active |
 | `SystemLogger` (singleton) | Global/system-level logging | Active |
 | `ProfileLogger` (per-profile) | Per-profile isolated logging | Active |
+| `ProfileLogMdc` | SSOT wrapper over the log4j2 `ThreadContext` profile tag | Active |
+| `ProfileAwareThreadFactory` | Tags a profile's HikariCP pool threads with the profile | Active |
+| `ThirdPartyProfileRouter` | Routes tagged 3rd-party DB lines to the owning profile | Active |
 | `ProfileLogRouter` | Legacy JUL→SLF4J bridge handler | @Deprecated |
 | `ProfileThreadContext` | Legacy MDC wrapper for routing | @Deprecated |
 | `ProfileLogContext` | Legacy subscriber registry | @Deprecated |

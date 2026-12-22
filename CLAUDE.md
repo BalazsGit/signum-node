@@ -101,6 +101,13 @@ Signum Node is the reference implementation of the Signum blockchain - a cryptoc
   even when the profile tab is closed; the profile and System display filters are
   independent. No separate Database logging profile is applied. Legacy Database logging files and
   assignments remain on disk but are ignored.
+- 3rd-party DB lines (HikariCP / jOOQ / JDBC drivers) are LEVEL-gated under `System`
+  (never per-profile), but their LINES are routed to the owning node profile: each
+  profile's HikariCP pool threads carry a log4j2 `ThreadContext` tag
+  (`ProfileLogMdc` / `ProfileAwareThreadFactory`), and `ThirdPartyProfileRouter`
+  (global context) forwards a tagged copy to the profile console while the single
+  System-Console line keeps the profile tag. Driver threads outside the pool are not
+  tagged and stay in the System console (documented boundary).
 - Profile files are **minimal overrides**: a key whose value equals the `Props`
   default is absent (a missing key means the default, never "no value").
   `ConfigurationUtils.savePropertiesPreservingFormat` (file) and

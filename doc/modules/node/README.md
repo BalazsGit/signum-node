@@ -75,6 +75,22 @@ The Node module uses the centralized logging framework (`ModuleLogger` hierarchy
 | `ProfileConsoleSubscriber` | `ProfileLogger` | Displays logs for a specific node profile only |
 | `NodeConsolePanel` | Both above | Tabbed console view in GUI |
 
+### 3rd-Party DB Line Routing (MDC / `ThreadContext`)
+
+The JVM-global 3rd-party DB loggers (HikariCP, jOOQ, JDBC drivers) are level-gated
+under the **System** scope, but their LINES are routed to the owning node profile so
+each profile's DB chatter shows on its own console:
+
+| Component | Role |
+|-----------|------|
+| `ProfileLogMdc` | SSOT wrapper over the log4j2 `ThreadContext` tag (`signum.profile`) |
+| `ProfileAwareThreadFactory` | Tags each of a profile's HikariCP pool worker threads with the profile at creation |
+| `ThirdPartyProfileRouter` | Global-context appender: reads the tag, forwards a scope-stamped copy to the owning `ProfileLogger` |
+
+A tagged line reaches the profile console AND the System Console (keeping the profile
+tag); untagged lines and driver threads outside the pool stay in the System console.
+No level policy changes (the 3rd-party levels remain under System).
+
 ### Deprecated (Legacy Bridge)
 
 The following classes are marked `@Deprecated` and retained for backward compatibility during the SLF4J→JUL bridge migration period:
