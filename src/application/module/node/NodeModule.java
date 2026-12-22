@@ -5,6 +5,7 @@ import application.api.Module;
 import application.api.ModuleContext;
 import application.api.ShutdownPriority;
 import application.api.Shutdownable;
+import application.module.database.DatabaseStartup;
 import application.module.node.gui.NodePanel;
 import application.module.node.logging.NodeLoggingProvider;
 import application.module.node.profile.NodeProfile;
@@ -64,6 +65,15 @@ public class NodeModule implements Module {
 
     public static final String ID = ModuleIds.NODE;
     public static final String DISPLAY_NAME = "Node";
+
+    /**
+     * Boot-order gate (db-before-node): how long {@link #start()} waits, before starting
+     * autostart nodes, for the application-managed database auto-start routine to finish.
+     * Bounded so a stuck database server cannot hang the node boot; on timeout the nodes
+     * still start and each re-checks its linked database at startup. 120 s is comfortably
+     * above a normal MariaDB/Postgres instance start while staying finite.
+     */
+    private static final long BOOT_DB_WAIT_TIMEOUT_MS = 120_000L;
 
     /** Singleton instance for static access (same pattern as Signum). */
     private static volatile NodeModule INSTANCE;
@@ -929,6 +939,19 @@ public class NodeModule implements Module {
                 LOGGER.warn("No node profiles configured. Create one: 'signum-node profile create <name>' (CLI) "
                         + "or use the setup wizard in the GUI.");
                 return;
+            }
+            // Boot-order gate (db-before-node): give the application-managed databases a
+            // chance to auto-start before any node opens a JDBC connection.
+            // startAutoStartedDatabases() is idempotent (the database module already
+            // triggered it at boot); the bounded wait only blocks until the autostart
+            // routine FINISHES, not until one specific server is confirmed up. On timeout
+            // we proceed anyway: each node re-checks its linked database at startup
+            // (Signum.ensureLinkedDatabaseReachable) and fails with an actionable message
+            // if it is still down.
+            DatabaseStartup.startAutoStartedDatabases();
+            if (!DatabaseStartup.awaitAutoStartedDatabasesReady(BOOT_DB_WAIT_TIMEOUT_MS)) {
+                LOGGER.warn("Database auto-start not confirmed after {} s; starting nodes anyway.",
+                        BOOT_DB_WAIT_TIMEOUT_MS / 1000);
             }
             int started = 0;
             for (NodeProfile profile : profiles) {
