@@ -1,6 +1,7 @@
 package application.module.logging;
 
 import application.module.logging.appender.SystemConsoleAppender;
+import application.module.logging.appender.ThirdPartyProfileRouter;
 import application.module.logging.context.NodeLoggingConfigResolver;
 import application.module.logging.context.NodeLoggingConfigWriter;
 import application.module.logging.context.NodeLoggingContextApplier;
@@ -202,6 +203,9 @@ public final class GlobalLoggingApplier {
             LoggerConfig root = global.loggerContext().getConfiguration().getRootLogger();
             // GUI System Console bridge (programmatic; NOT in the generated file).
             new SystemConsoleAppender().attach(global.loggerContext());
+            // 3rd-party DB-line profile router (programmatic; owns the tagged events -
+            // the SystemConsoleAppender defers them to it, so no duplicate System line).
+            new ThirdPartyProfileRouter().attach(global.loggerContext());
             // Terminal (stdout): programmatic, matching the node console appender (§10.2).
             if (!root.getAppenders().containsKey(GLOBAL_CONSOLE_NAME)) {
                 ConsoleAppender terminal = ConsoleAppender.newBuilder()
