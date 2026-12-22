@@ -1,6 +1,7 @@
 package application.module.node.db.sql.dialects;
 
 import application.module.logging.context.NodeLoggers;
+import application.module.node.db.sql.ProfileAwareThreadFactory;
 import application.module.node.props.PropertyService;
 import application.module.node.props.Props;
 import com.zaxxer.hikari.HikariConfig;
@@ -24,7 +25,7 @@ public abstract class DatabaseInstanceBaseImpl implements DatabaseInstance {
     private HikariConfig config = new HikariConfig();
     protected PropertyService propertyService;
 
-    protected DatabaseInstanceBaseImpl(PropertyService propertyService, NodeLoggers loggers) {
+    protected DatabaseInstanceBaseImpl(PropertyService propertyService, NodeLoggers loggers, String profileName) {
         this.propertyService = propertyService;
         this.logger = loggers.forClass(DatabaseInstanceBaseImpl.class);
         String dbUrl = propertyService.getString(Props.DB_URL);
@@ -41,6 +42,14 @@ public abstract class DatabaseInstanceBaseImpl implements DatabaseInstance {
         }
         config.setMaximumPoolSize(propertyService.getInt(Props.DB_CONNECTIONS));
         config = this.configureImpl(config);
+        // Tag this profile's HikariCP pool worker threads with the owning profile so the
+        // JVM-global 3rd-party DB lines they emit (HikariCP / jOOQ / JDBC driver) can be
+        // routed to this profile's console (see ProfileAwareThreadFactory, ProfileLogMdc).
+        // A null/blank profile name (unit tests, pre-node paths) keeps HikariCP's default
+        // factory in place - zero behavior change.
+        if (profileName != null && !profileName.isEmpty()) {
+            config.setThreadFactory(new ProfileAwareThreadFactory(profileName));
+        }
         dataSource = new HikariDataSource(config);
     }
 

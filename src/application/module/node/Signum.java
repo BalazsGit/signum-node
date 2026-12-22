@@ -1288,8 +1288,9 @@ public final class Signum {
         // ThreadPool
         this.threadPool = new ThreadPool(this.propertyService, this.loggers());
 
-        // Db.init + Dbs + Stores
-        this.dbContext = DbContext.create(this.propertyService, this.dbCacheManager, this.loggers());
+        // Db.init + Dbs + Stores (the profile name tags the pool threads for DB-log routing)
+        this.dbContext = DbContext.create(this.propertyService, this.dbCacheManager, this.loggers(),
+                this.getProfileName());
         this.dbs = this.dbContext.getDbsByDatabaseType();
 
         TransactionDb transactionDb = dbs.getTransactionDb();

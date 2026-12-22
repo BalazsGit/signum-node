@@ -20,7 +20,7 @@ public class DatabaseInstanceSqlite extends DatabaseInstanceBaseImpl {
     /** Per-class (SQLite FQCN) logger; shadows the base field (P3-B1). */
     private final Logger logger;
 
-    protected DatabaseInstanceSqlite(PropertyService propertyService, NodeLoggers loggers) {
+    protected DatabaseInstanceSqlite(PropertyService propertyService, NodeLoggers loggers, String profileName) {
         // Last line of defense: if the SQLite native library is not loaded in this
         // JVM, fail with an actionable error instead of letting HikariCP surface a
         // raw java.lang.UnsatisfiedLinkError at pool initialization. (sqlite-jdbc
@@ -33,7 +33,7 @@ public class DatabaseInstanceSqlite extends DatabaseInstanceBaseImpl {
                             + "Start a server-based profile (MariaDB/PostgreSQL), or restart the "
                             + "application and try again.");
         }
-        super(propertyService, loggers);
+        super(propertyService, loggers, profileName);
         this.logger = loggers.forClass(DatabaseInstanceSqlite.class);
     }
 

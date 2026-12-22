@@ -7,8 +7,8 @@ import org.jooq.SQLDialect;
 
 public class DatabaseInstancePostgres extends DatabaseInstanceBaseImpl {
 
-    protected DatabaseInstancePostgres(PropertyService propertyService, NodeLoggers loggers) {
-        super(propertyService, loggers);
+    protected DatabaseInstancePostgres(PropertyService propertyService, NodeLoggers loggers, String profileName) {
+        super(propertyService, loggers, profileName);
     }
 
     @Override

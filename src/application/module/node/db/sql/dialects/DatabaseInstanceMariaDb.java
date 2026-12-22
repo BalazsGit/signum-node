@@ -7,8 +7,8 @@ import org.jooq.SQLDialect;
 
 public class DatabaseInstanceMariaDb extends DatabaseInstanceBaseImpl {
 
-    protected DatabaseInstanceMariaDb(PropertyService propertyService, NodeLoggers loggers) {
-        super(propertyService, loggers);
+    protected DatabaseInstanceMariaDb(PropertyService propertyService, NodeLoggers loggers, String profileName) {
+        super(propertyService, loggers, profileName);
     }
 
     @Override

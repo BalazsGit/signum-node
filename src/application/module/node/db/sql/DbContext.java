@@ -139,15 +139,19 @@ public final class DbContext {
      * @param dbCacheManager   cache manager to associate with this context
      * @param nodeLoggers      the node's logger facade (P3-B1); may be null —
      *                         the context then falls back to the JVM-global context
+     * @param profileName the owning node profile name, used to tag this context's
+     *                    HikariCP pool worker threads so 3rd-party DB lines route to
+     *                    the profile console; may be null (the default pool factory is
+     *                    then kept)
      * @return a fully initialized DbContext ready for use
      * @throws RuntimeException if database initialization fails
      * @since 4.1
      */
     public static DbContext create(PropertyService propertyService, DBCacheManagerImpl dbCacheManager,
-            NodeLoggers nodeLoggers) {
+            NodeLoggers nodeLoggers, String profileName) {
         DbContext ctx = new DbContext();
         ctx.nodeLoggers = nodeLoggers;
-        ctx.init(propertyService, dbCacheManager);
+        ctx.init(propertyService, dbCacheManager, profileName);
         return ctx;
     }
 
@@ -156,16 +160,20 @@ public final class DbContext {
     // ========================================================================
 
     /**
-     * Initialises the database context: creates the dialect-specific instance,
-     * runs Flyway migrations, and stores the cache manager reference.
+     * Initialises the database context: creates the dialect-specific instance (tagging
+     * its HikariCP pool worker threads with {@code profileName} so 3rd-party DB lines
+     * route to the profile console), runs Flyway migrations, and stores the cache
+     * manager reference.
      *
      * @param propertyService  resolved properties for this profile
      * @param dbCacheManager   cache manager to associate with this context
+     * @param profileName      the owning node profile name, or {@code null} to keep the
+     *                         default HikariCP pool factory (no per-profile DB-log routing)
      */
-    public void init(PropertyService propertyService, DBCacheManagerImpl dbCacheManager) {
+    public void init(PropertyService propertyService, DBCacheManagerImpl dbCacheManager, String profileName) {
         try {
             this.dbCacheManager = dbCacheManager;
-            this.databaseInstance = DatabaseInstanceFactory.createInstance(propertyService, loggers());
+            this.databaseInstance = DatabaseInstanceFactory.createInstance(propertyService, loggers(), profileName);
             logger().info("Using SQL Backend with Dialect {} - Version {}", databaseInstance.getDialect().getName(),
                     getDatabaseVersion());
 
