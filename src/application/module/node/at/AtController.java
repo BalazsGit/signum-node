@@ -293,6 +293,11 @@ public abstract class AtController {
                     at.setWaitForNumberOfBlocks(at.getSleepBetween());
                     listCode(at, ctx, true, true);
                     runSteps(at, ctx);
+                    if (at.mintsExceedMaxSupply()) {
+                        // leaving an AT out of a block is valid at any height
+                        debugLog.debug("AT {} left out: its mints exceed the maximum asset supply", id);
+                        continue;
+                    }
                     indirectsCount = at.getIndirectsCount();
 
                     long fee = Convert.safeMultiply(at.getMachineState().steps,
