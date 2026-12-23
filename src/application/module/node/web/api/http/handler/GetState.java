@@ -13,6 +13,7 @@ import application.module.node.services.AliasService;
 import application.module.node.services.TimeService;
 
 import application.module.node.web.api.http.ApiServlet;
+import application.module.node.web.api.http.common.AdminKeys;
 import application.module.node.web.api.http.common.LegacyDocTag;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -23,8 +24,6 @@ import static application.module.node.web.api.http.common.Parameters.INCLUDE_COU
 import static application.module.node.web.api.http.common.JSONResponses.ERROR_NOT_ALLOWED;
 import static application.module.node.web.api.http.common.Parameters.API_KEY_PARAMETER;
 import static application.module.node.web.api.http.common.ResultFields.*;
-
-import java.util.List;
 
 public final class GetState extends ApiServlet.JsonRequestHandler {
 
@@ -39,7 +38,7 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
     private final BlockchainProcessor blockchainProcessor;
     private final AccountStore accountStore;
     private final PeerManager peerManager;
-    private final List<String> apiAdminKeyList;
+    private final AdminKeys adminKeys;
 
     public GetState(Blockchain blockchain, AssetExchange assetExchange, AccountService accountService,
             AliasService aliasService, TimeService timeService, ATService atService, Generator generator,
@@ -58,7 +57,7 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
         this.accountStore = accountStore;
         this.peerManager = peerManager;
 
-        apiAdminKeyList = propertyService.getStringList(Props.API_ADMIN_KEY_LIST);
+        adminKeys = AdminKeys.from(propertyService);
     }
 
     @Override
@@ -81,7 +80,7 @@ public final class GetState extends ApiServlet.JsonRequestHandler {
 
         if ("true".equalsIgnoreCase(req.getParameter(INCLUDE_COUNTS_PARAMETER))) {
             String apiKey = req.getParameter(API_KEY_PARAMETER);
-            if (!apiAdminKeyList.contains(apiKey)) {
+            if (!adminKeys.isAllowed(apiKey)) {
                 return ERROR_NOT_ALLOWED;
             }
 

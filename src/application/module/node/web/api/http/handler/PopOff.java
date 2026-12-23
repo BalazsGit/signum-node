@@ -4,9 +4,9 @@ import application.module.node.Block;
 import application.module.node.Blockchain;
 import application.module.node.BlockchainProcessor;
 import application.module.node.props.PropertyService;
-import application.module.node.props.Props;
 import application.module.node.services.BlockService;
 import application.module.node.web.api.http.ApiServlet;
+import application.module.node.web.api.http.common.AdminKeys;
 import application.module.node.web.api.http.common.JSONData;
 import application.module.node.web.api.http.common.LegacyDocTag;
 import com.google.gson.JsonArray;
@@ -29,7 +29,7 @@ public final class PopOff extends ApiServlet.JsonRequestHandler {
     private final Blockchain blockchain;
     private final BlockService blockService;
     private final PropertyService propertyService;
-    private final List<String> apiAdminKeyList;
+    private final AdminKeys adminKeys;
 
     public PopOff(BlockchainProcessor blockchainProcessor, Blockchain blockchain, BlockService blockService,
             PropertyService propertyService) {
@@ -39,14 +39,14 @@ public final class PopOff extends ApiServlet.JsonRequestHandler {
         this.blockService = blockService;
         this.propertyService = propertyService;
 
-        apiAdminKeyList = propertyService.getStringList(Props.API_ADMIN_KEY_LIST);
+        adminKeys = AdminKeys.from(propertyService);
     }
 
     @Override
     protected JsonElement processRequest(HttpServletRequest req) {
 
         String apiKey = req.getParameter(API_KEY_PARAMETER);
-        if (!apiAdminKeyList.contains(apiKey)) {
+        if (!adminKeys.isAllowed(apiKey)) {
             return ERROR_NOT_ALLOWED;
         }
 

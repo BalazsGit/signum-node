@@ -2,9 +2,9 @@ package application.module.node.web.api.http.handler;
 
 import application.module.node.TransactionProcessor;
 import application.module.node.props.PropertyService;
-import application.module.node.props.Props;
 
 import application.module.node.web.api.http.ApiServlet;
+import application.module.node.web.api.http.common.AdminKeys;
 import application.module.node.web.api.http.common.LegacyDocTag;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -16,25 +16,23 @@ import static application.module.node.web.api.http.common.Parameters.API_KEY_PAR
 import static application.module.node.web.api.http.common.ResultFields.DONE_RESPONSE;
 import static application.module.node.web.api.http.common.ResultFields.ERROR_RESPONSE;
 
-import java.util.List;
-
 public final class ClearUnconfirmedTransactions extends ApiServlet.JsonRequestHandler {
 
     private final TransactionProcessor transactionProcessor;
 
-    private final List<String> apiAdminKeyList;
+    private final AdminKeys adminKeys;
 
     public ClearUnconfirmedTransactions(TransactionProcessor transactionProcessor, PropertyService propertyService) {
         super(new LegacyDocTag[] { LegacyDocTag.ADMIN }, API_KEY_PARAMETER);
         this.transactionProcessor = transactionProcessor;
 
-        apiAdminKeyList = propertyService.getStringList(Props.API_ADMIN_KEY_LIST);
+        adminKeys = AdminKeys.from(propertyService);
     }
 
     @Override
     protected JsonElement processRequest(HttpServletRequest req) {
         String apiKey = req.getParameter(API_KEY_PARAMETER);
-        if (!apiAdminKeyList.contains(apiKey)) {
+        if (!adminKeys.isAllowed(apiKey)) {
             return ERROR_NOT_ALLOWED;
         }
 
