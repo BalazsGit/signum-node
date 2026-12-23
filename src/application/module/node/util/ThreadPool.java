@@ -190,6 +190,8 @@ public final class ThreadPool {
                     inner.run();
                 } catch (Exception e) {
                     logger.warn("Uncaught exception while running background thread " + name, e);
+                } catch (Throwable t) {
+                    logger.error("Uncaught error while running background thread " + name, t);
                 } finally {
                     activeThreadsStartTime.remove(currentThread);
                     activeThreadsJobName.remove(currentThread);
@@ -217,6 +219,8 @@ public final class ThreadPool {
                     inner.run();
                 } catch (Exception e) {
                     logger.warn("Uncaught exception while running background thread " + name, e);
+                } catch (Throwable t) {
+                    logger.error("Uncaught error while running background thread " + name, t);
                 } finally {
                     activeThreadsStartTime.remove(currentThread);
                     activeThreadsJobName.remove(currentThread);

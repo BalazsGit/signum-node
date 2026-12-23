@@ -3,9 +3,14 @@ package application.module.node.util;
 import application.module.logging.context.NodeLoggers;
 import application.module.node.props.CaselessProperties;
 import application.module.node.props.PropertyServiceImpl;
+import application.module.node.props.Props;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,6 +34,13 @@ class ThreadPoolRunningFlagTest {
 
     private ThreadPool newPool() {
         return new ThreadPool(new PropertyServiceImpl(new CaselessProperties()), NodeLoggers.global());
+    }
+
+    /** A pool pinned to one core so a scheduled multi-core job has exactly one worker (deterministic). */
+    private ThreadPool newPoolWithOneCore() {
+        CaselessProperties props = new CaselessProperties();
+        props.put(Props.CPU_NUM_CORES.getName(), "1");
+        return new ThreadPool(new PropertyServiceImpl(props), NodeLoggers.global());
     }
 
     @Test
@@ -76,5 +88,43 @@ class ThreadPoolRunningFlagTest {
 
         poolB.shutdown();
         assertFalse(ThreadPool.running.get(), "running must be false after the last pool stopped");
+    }
+
+    @Test
+    @DisplayName("a scheduled job that throws an Error keeps running (not permanently cancelled)")
+    void scheduledJobSurvivesAnError() throws InterruptedException {
+        ThreadPool pool = newPoolWithOneCore();
+        CountDownLatch ranAgain = new CountDownLatch(1);
+        AtomicInteger runs = new AtomicInteger();
+        pool.scheduleThread("Test", () -> {
+            if (runs.incrementAndGet() == 1) {
+                throw new OutOfMemoryError("Java heap space");
+            }
+            ranAgain.countDown();
+        }, 1, TimeUnit.MILLISECONDS);
+
+        pool.start(1);
+
+        assertTrue(ranAgain.await(5, TimeUnit.SECONDS), "job was not run again after an Error");
+        pool.shutdown();
+    }
+
+    @Test
+    @DisplayName("a multi-core job that throws an Error keeps running (not permanently cancelled)")
+    void coreJobSurvivesAnError() throws InterruptedException {
+        ThreadPool pool = newPoolWithOneCore();
+        CountDownLatch ranAgain = new CountDownLatch(1);
+        AtomicInteger runs = new AtomicInteger();
+        pool.scheduleThreadCores(() -> {
+            if (runs.incrementAndGet() == 1) {
+                throw new OutOfMemoryError("Java heap space");
+            }
+            ranAgain.countDown();
+        }, 1, TimeUnit.MILLISECONDS);
+
+        pool.start(1);
+
+        assertTrue(ranAgain.await(5, TimeUnit.SECONDS), "multi-core job was not run again after an Error");
+        pool.shutdown();
     }
 }
