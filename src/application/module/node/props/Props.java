@@ -208,6 +208,7 @@ public class Props {
     public static final Prop<String> API_ALLOWED = new Prop<>("API.allowed",
             "127.0.0.1; localhost; [0:0:0:0:0:0:0:1];");
     public static final Prop<String> API_ADMIN_KEY_LIST = new Prop<>("API.adminKeyList", "");
+    public static final Prop<Integer> API_BLOCKS_MAX_TRANSACTIONS = new Prop<>("API.BlocksMaxTransactions", 10000);
 
     public static final Prop<Boolean> API_ACCEPT_SURPLUS_PARAMS = new Prop<>("API.AcceptSurplusParams", false);
 

@@ -79,6 +79,7 @@ class GetAccountBlocksTest extends AbstractUnitTest {
         try (MockedStatic<Signum> mocked = mockStatic(Signum.class)) {
             PropertyService propertyService = mock(PropertyService.class);
             doReturn((int) Constants.ONE_SIGNA).when(propertyService).getInt(eq(Props.ONE_COIN_NQT));
+            doReturn(10000).when(propertyService).getInt(eq(Props.API_BLOCKS_MAX_TRANSACTIONS));
 
             t = new GetAccountBlocks(blockchainMock, parameterServiceMock, blockServiceMock, propertyService);
 
