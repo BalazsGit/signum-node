@@ -8,6 +8,7 @@ import application.module.node.util.Observable;
 import com.google.gson.JsonObject;
 import application.module.node.util.Listener;
 
+import java.math.BigInteger;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -342,7 +343,7 @@ public interface BlockchainProcessor extends Observable<Block, BlockchainProcess
 
     void setSyncPaused(boolean paused);
 
-    void generateBlock(String secretPhrase, byte[] publicKey, Long nonce)
+    void generateBlock(String secretPhrase, byte[] publicKey, Long nonce, long previousBlockId, BigInteger deadline)
             throws BlockNotAcceptedException;
 
     void shutdown();

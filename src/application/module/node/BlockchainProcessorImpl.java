@@ -3369,6 +3369,15 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
         return !restoring;
     }
 
+    /**
+     * The deadline condition used before forging: the elapsed time since the previous block
+     * must exceed the generator's deadline (matches the generation-signature deadline check).
+     */
+    static boolean isDeadlinePassed(int blockTimestamp, Block previousBlock, BigInteger deadline) {
+        long elapsedTime = (long) blockTimestamp - previousBlock.getTimestamp();
+        return BigInteger.valueOf(elapsedTime).compareTo(deadline) > 0;
+    }
+
     private void pushBlock(final Block block) throws BlockNotAcceptedException {
         pushBlock(block, false);
     }
@@ -4170,7 +4179,7 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
     }
 
     @Override
-    public void generateBlock(String secretPhrase, byte[] publicKey, Long nonce) throws BlockNotAcceptedException {
+    public void generateBlock(String secretPhrase, byte[] publicKey, Long nonce, long previousBlockId, BigInteger deadline) throws BlockNotAcceptedException {
         synchronized (downloadCache) {
             if (consistencyState.get() == ConsistencyState.INCONSISTENT) {
                 logger.warn("block generation with an inconsistent database, might make you to mine alone in a fork");
@@ -4189,7 +4198,17 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
             int indirectsCount = 0;
 
             final Block previousBlock = blockchain.getLastBlock();
+            if (previousBlock.getId() != previousBlockId) {
+                logger.debug("Not generating a block: the last block changed since the nonce was submitted");
+                downloadCache.unlockCache();
+                return;
+            }
             final int blockTimestamp = timeService.getEpochTime();
+            if (!isDeadlinePassed(blockTimestamp, previousBlock, deadline)) {
+                logger.debug("Not generating a block: the deadline has not passed at the block timestamp");
+                downloadCache.unlockCache();
+                return;
+            }
             final int blockHeight = previousBlock.getHeight() + 1;
 
             // this is just an validation. which collects all valid transactions, which fit
