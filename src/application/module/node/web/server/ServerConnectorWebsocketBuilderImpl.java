@@ -2,6 +2,8 @@ package application.module.node.web.server;
 
 import application.module.node.props.PropertyService;
 import application.module.node.props.Props;
+import application.module.node.web.api.ws.BlockchainEventNotifier;
+import application.module.node.web.api.ws.WebSocketConnectionAdapter;
 import application.module.node.web.api.ws.WebSocketConnectionCreator;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
@@ -33,7 +35,10 @@ public class ServerConnectorWebsocketBuilderImpl extends AbstractServerConnector
         JettyWebSocketServletContainerInitializer.configure(servletContextHandler, (servletContext, wsContainer) -> {
             wsContainer.setMaxTextMessageSize(2 * 1024);
             wsContainer.setIdleTimeout(Duration.ofSeconds(propertyService.getInt(Props.BLOCK_TIME)));
-            wsContainer.addMapping("/events", new WebSocketConnectionCreator(context));
+            wsContainer.addMapping("/events", new WebSocketConnectionCreator(
+                    propertyService.getInt(Props.API_WEBSOCKET_MAX_CONNECTIONS),
+                    () -> BlockchainEventNotifier.getInstance(context).getConnectionCount(),
+                    () -> new WebSocketConnectionAdapter(context)));
         });
         logger.info("[Experimental] WebSockets server enabled for {}:{}", connector.getHost(), connector.getPort());
         return connector;
