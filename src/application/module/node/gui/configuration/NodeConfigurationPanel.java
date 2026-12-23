@@ -813,10 +813,12 @@ public class NodeConfigurationPanel extends JPanel {
         addProperty(apiPanel, Props.API_WEBSOCKET_ENABLE, "Enable WebSockets");
         addProperty(apiPanel, Props.API_WEBSOCKET_PORT, "WebSocket Port");
         addProperty(apiPanel, Props.API_WEBSOCKET_HEARTBEAT_INTERVAL, "WebSocket Heartbeat Interval");
+        addProperty(apiPanel, Props.API_WEBSOCKET_MAX_CONNECTIONS, "Max WebSocket Connections");
         addListProperty(apiPanel, Props.API_ALLOWED_ORIGINS, "CORS Allowed Origins");
         addProperty(apiPanel, Props.API_ACCEPT_SURPLUS_PARAMS, "Accept Surplus Params");
         addProperty(apiPanel, Props.API_SERVER_ENFORCE_POST, "Enforce POST");
         addProperty(apiPanel, Props.API_SERVER_IDLE_TIMEOUT, "Idle Timeout");
+        addProperty(apiPanel, Props.API_BLOCKS_MAX_TRANSACTIONS, "Max Transactions per Page");
         addProperty(apiPanel, Props.API_SSL_KEY_STORE_PATH, "SSL KeyStore Path");
         addPasswordProperty(apiPanel, Props.API_SSL_KEY_STORE_PASSWORD, "SSL KeyStore Password");
         addProperty(apiPanel, Props.API_SSL_LETSENCRYPT_PATH, "SSL LetsEncrypt Path");
@@ -1042,6 +1044,15 @@ public class NodeConfigurationPanel extends JPanel {
         addProperty(netPanel, Props.PK_API_BLOCK, "PK API Block");
         addProperty(netPanel, Props.SMART_ALIASES_HEIGHT, "Smart Aliases Start");
         addProperty(netPanel, Props.DEV_NEXT_FORK_BLOCK_HEIGHT, "Dev Next Fork Start");
+        addProperty(netPanel, Props.HARDENING_HEIGHT, "Hardening Start");
+        // Consensus-critical start height: fixed by the protocol for the whole
+        // chain, so the field is shown gray (non-editable). Letting a single
+        // node override it would desynchronize its consensus view from the
+        // rest of the network, so it is display-only here.
+        JComponent hardeningStartInput = propertyComponents.get(Props.HARDENING_HEIGHT.getName());
+        if (hardeningStartInput != null) {
+            hardeningStartInput.setEnabled(false);
+        }
         finalizeCategoryPanel(netPanel);
         categoryTabbedPane.addTab("Network Constants", createScrollPane(netPanel));
         nodeContextLogger().debug("initUI - Network tab done");
