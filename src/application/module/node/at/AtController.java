@@ -383,6 +383,7 @@ public abstract class AtController {
                 at.setgBalance(atAccountBalance);
                 listCode(at, ctx, true, true);
                 runSteps(at, ctx);
+                checkMints(at, blockHeight, fluxCapacitor);
 
                 long fee = Convert.safeMultiply(at.getMachineState().steps,
                         atConstants.stepFee(at.getVersion()));
@@ -418,6 +419,16 @@ public abstract class AtController {
         processedATs.forEach(at -> at.saveState(ctx));
         AT.saveMapUpdates(ctx, blockHeight, generatorId);
         return new AtBlock(totalFee, totalAmount, new byte[1]);
+    }
+
+    /**
+     * HARDENING on: rejects an AT run whose mints push the asset supply past the maximum
+     * ({@code Constants.MAX_ASSET_QUANTITY_QNT}); several mints can together exceed it.
+     */
+    private static void checkMints(AtMachineState at, int blockHeight, FluxCapacitor fluxCapacitor) throws AtException {
+        if (fluxCapacitor.getValue(FluxValues.HARDENING, blockHeight) && at.mintsExceedMaxSupply()) {
+            throw new AtException("AT mints exceed the maximum asset supply");
+        }
     }
 
     public static LinkedHashMap<Long, byte[]> getATsFromBlock(byte[] blockATs) throws AtException {

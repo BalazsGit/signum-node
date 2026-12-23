@@ -1402,7 +1402,7 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                                     if (!block.isVerified()) {
                                         blockService.preVerify(block, blockchain.getLastBlock());
                                     }
-                                    pushBlock(block);
+                                    pushBlock(block, true);
                                     restoreBlocksCount.set(myPoppedOffBlocks.size());
                                     notifyForkCacheStats();
                                 } catch (InterruptedException e) {
@@ -3357,7 +3357,23 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
         }
     }
 
+    /**
+     * Pre-verification does not check the generation signature or the deadline. From
+     * {@link FluxValues#HARDENING} on, every block except a restored one is checked; below it, as before,
+     * only blocks that were not pre-verified.
+     */
+    boolean mustVerifyGenerationSignature(Block block, int height, boolean restoring) {
+        if (!fluxCapacitor.getValue(FluxValues.HARDENING, height)) {
+            return !block.isVerified();
+        }
+        return !restoring;
+    }
+
     private void pushBlock(final Block block) throws BlockNotAcceptedException {
+        pushBlock(block, false);
+    }
+
+    private void pushBlock(final Block block, boolean restoring) throws BlockNotAcceptedException {
         long totalStartTime = System.nanoTime();
         long validationTime = 0;
         long txLoopTime = 0;
@@ -3417,7 +3433,8 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                 if (block.getId() == 0L || blockDb.hasBlock(block.getId())) {
                     throw new BlockNotAcceptedException("Duplicate block or invalid id for block " + block.getHeight());
                 }
-                if (!block.isVerified() && !blockService.verifyGenerationSignature(block)) {
+                if (mustVerifyGenerationSignature(block, previousLastBlock.getHeight() + 1, restoring)
+                        && !blockService.verifyGenerationSignature(block)) {
                     throw new GenerationSignatureException(
                             "Generation signature verification failed for block " + block.getHeight());
                 }
@@ -3909,7 +3926,7 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                                 blockchain.setLastBlock(block);
                                 logger.warn("Database could be inconsistent after popping block at height {}.",
                                         beforeRollbackHeight.get() - 1);
-                                logger.warn("Cancelling pop-off process to prevent database consistency.");
+                                logger.warn("Cancelling pop-off process to prevent database inconsistency.");
                                 logger.warn("Setting blockchain height back to {}.", block.getHeight());
                                 break;
                             } else {
@@ -3936,7 +3953,7 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                     block = blockDb.findLastBlock();
                     blockchain.setLastBlock(block);
                     logger.error("Error occurred during pop-off at height {}.", block.getHeight(), e);
-                    logger.error("Cancelling pop-off process to prevent database consistency.");
+                    logger.error("Cancelling pop-off process to prevent database inconsistency.");
                     logger.error("Setting blockchain height back to {}.", block.getHeight());
                 } catch (Error e) {
                     manualPopOffBlocksCount.set(0);
@@ -3946,7 +3963,7 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
                     block = blockDb.findLastBlock();
                     blockchain.setLastBlock(block);
                     logger.error("Critical error during pop-off, transaction rolled back.", e);
-                    logger.error("Cancelling pop-off process to prevent database consistency.");
+                    logger.error("Cancelling pop-off process to prevent database inconsistency.");
                     logger.error("Setting blockchain height back to {}.", block.getHeight());
                 } finally {
                     dbCacheManager.flushCache();
@@ -3966,7 +3983,7 @@ public final class BlockchainProcessorImpl implements BlockchainProcessor {
             block = blockDb.findLastBlock();
             blockchain.setLastBlock(block);
             logger.error("Unhandled exception during pop-off", e);
-            logger.error("Cancelling pop-off process to prevent database consistency.");
+            logger.error("Cancelling pop-off process to prevent database inconsistency.");
             logger.error("Setting blockchain height back to {}.", block.getHeight());
         } finally {
             logger.info("Blocks popped off: {} ", poppedBlocks);
